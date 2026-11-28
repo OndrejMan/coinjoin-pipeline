@@ -133,19 +133,39 @@ pre_cleanup_running_containers() {
   fi
 
   local kept=()
+  local container_name owner
+  local owner_pattern='^.*[-_]([0-9]{3,7})(-(server|agent)-[0-9]+|-serverlb|-tools)?$'
   mapfile -t kept < <("${CONTAINER_RUNTIME}" ps -q --filter "label=${PRE_CLEANUP_KEEP_LABEL}")
-  mapfile -t container_ids < <(
-    "${CONTAINER_RUNTIME}" ps -q | grep -vxF -f <(printf '%s\n' "${kept[@]}") || true
-  )
   if [[ "${#kept[@]}" -gt 0 ]]; then
     echo "Keeping ${#kept[@]} container(s) labelled ${PRE_CLEANUP_KEEP_LABEL}."
   fi
+  # The runner is shared with CI jobs and local suites, so a running container
+  # may belong to a live test. Test containers end their name with the owner's
+  # PID (pbs-mainnet-sync-<pid>, k3d-cj-s3-<pid>-agent-0); kill only those
+  # whose owner has exited and leave every other container alone.
+  while read -r container_id container_name; do
+    [[ -n "${container_id}" ]] || continue
+    if printf '%s\n' "${kept[@]}" | grep -qxF "${container_id}"; then
+      continue
+    fi
+    if [[ ! "${container_name}" =~ ${owner_pattern} ]]; then
+      echo "Keeping running container ${container_name}: no owner PID in its name."
+      continue
+    fi
+    owner="${BASH_REMATCH[1]}"
+    if [[ -d "/proc/${owner}" ]]; then
+      echo "Keeping running container ${container_name}: owner PID ${owner} is alive."
+      continue
+    fi
+    container_ids+=("${container_id}")
+    echo "Killing ${container_name}: owner PID ${owner} is gone."
+  done < <("${CONTAINER_RUNTIME}" ps --format '{{.ID}} {{.Names}}')
+
   if [[ "${#container_ids[@]}" -eq 0 ]]; then
-    echo "No running ${CONTAINER_RUNTIME} containers to kill before test."
+    echo "No orphaned ${CONTAINER_RUNTIME} containers to kill before test."
     return 0
   fi
 
-  echo "Killing ${#container_ids[@]} running ${CONTAINER_RUNTIME} container(s) before test..."
   for container_id in "${container_ids[@]}"; do
     "${CONTAINER_RUNTIME}" kill "${container_id}" >/dev/null 2>&1 || true
   done
