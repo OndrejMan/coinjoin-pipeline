@@ -163,6 +163,18 @@ source "$repo/tests/support/pbs/pbs-env.sh"
 make_config() {
   "$python" "$repo/tests/support/mainnet_sync_e2e.py" config "$work" "$endpoint" "$1" "$mode" "$2"
 }
+# A failing qstat reads as a pending job, so a killed PBS or MinIO container
+# would otherwise hold the test until its generation timeout.
+services_running() {
+  local name state
+  for name in "$pbs" "$minio"; do
+    state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.FinishedAt}}' "$name" 2>&1) || state="missing: $state"
+    if [[ "$state" != running* ]]; then
+      echo "Container $name is not running ($state)" >&2
+      return 1
+    fi
+  done
+}
 run_generation() {
   run=$1
   make_config "$run" "$2"
@@ -171,6 +183,7 @@ run_generation() {
   deadline=$((SECONDS + generation_timeout))
   while (( SECONDS < deadline )); do
     "$python" "$repo/tests/support/mainnet_sync_e2e.py" guard "$work" "$mode" "$max_data_mb"
+    services_running || return 1
     pending=0
     for marker in "$work/runs/$run/.pbs/"*.jobid; do
       job=$(cat "$marker")
@@ -205,6 +218,7 @@ refused_generation() {
   producer=$(cat "$work/runs/$run/.pbs/mainnet-producer.jobid")
   deadline=$((SECONDS + 600))
   while (( SECONDS < deadline )); do
+    services_running || return 1
     info=$(qstat -xf "$producer" 2>/dev/null || true)
     if [[ "$info" =~ Exit_status[[:space:]]*=[[:space:]]*(-?[0-9]+) ]]; then
       [[ "${BASH_REMATCH[1]}" != 0 ]] || { echo "$run: the producer accepted the dataset" >&2; return 1; }
