@@ -88,6 +88,12 @@ K3D_BTC_NODE_IMAGE="coinjoin-btc-node-s3-e2e:${RUN_TOKEN}"
 # local tag store, so local images are exported into the PBS shared workspace.
 PBS_BLOCKSCI_LOCAL_IMAGE="${PBS_BLOCKSCI_LOCAL_IMAGE:-}"
 PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE="${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE:-}"
+# The Dumplings stage runs only when both of its images are local builds: the published
+# Dumplings image may predate its regtest options.
+PBS_DUMPLINGS_LOCAL_IMAGE="${PBS_DUMPLINGS_LOCAL_IMAGE:-}"
+PBS_DUMPLINGS_CORE_LOCAL_IMAGE="${PBS_DUMPLINGS_CORE_LOCAL_IMAGE:-}"
+DUMPLINGS_STAGE=0
+[[ -n "${PBS_DUMPLINGS_LOCAL_IMAGE}" && -n "${PBS_DUMPLINGS_CORE_LOCAL_IMAGE}" ]] && DUMPLINGS_STAGE=1
 # The report job runs in a stock public Python image. Unlike the two analyzers
 # it has no local build here, so pull it once on the host and hand Apptainer a
 # docker-archive: otherwise every run of this test depends on a Docker Hub pull
@@ -264,6 +270,14 @@ fi
 if [[ -n "${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE}" ]]; then
   export_pbs_docker_archive \
     "${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE}" coinjoin-analysis pbs.coinjoin_analysis_image
+fi
+if (( DUMPLINGS_STAGE )); then
+  export_pbs_docker_archive "${PBS_DUMPLINGS_LOCAL_IMAGE}" dumplings dumplings.image
+  export_pbs_docker_archive "${PBS_DUMPLINGS_CORE_LOCAL_IMAGE}" dumplings-core dumplings.core_image
+  PBS_IMAGE_ARGS+=(stages.dumplings=true)
+else
+  # A full-run over S3 scans with Dumplings by default; without both local images it is left out.
+  PBS_IMAGE_ARGS+=(stages.dumplings=false)
 fi
 if [[ -n "${PBS_UNIFIED_REPORT_LOCAL_IMAGE}" ]]; then
   docker image inspect "${PBS_UNIFIED_REPORT_LOCAL_IMAGE}" >/dev/null 2>&1 \
@@ -560,14 +574,14 @@ for artifact in liquidity_dataset.json liquidity_events.csv; do
   s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoinPipeline_data/${artifact}" "${WORK_ROOT}/results/${artifact}" >/dev/null
 done
 
-python3 - "${WORK_ROOT}/results" "${EXPECTED_SCENARIO}" "${EXPECTED_COINJOIN_TYPE}" <<'PY'
+python3 - "${WORK_ROOT}/results" "${EXPECTED_SCENARIO}" "${EXPECTED_COINJOIN_TYPE}" "${DUMPLINGS_STAGE}" <<'PY'
 import json
 import math
 import sys
 from pathlib import Path
 
 results = Path(sys.argv[1])
-expected_scenario, expected_type = sys.argv[2:]
+expected_scenario, expected_type, dumplings_stage = sys.argv[2:]
 report = json.loads((results / "unified_report.json").read_text())
 baseline = json.loads((results / "coinjoin_tx_info.json").read_text())
 run = report.get("run") or {}
@@ -608,6 +622,17 @@ if summary.get("blocksci_detected_coinjoins", 0) < 1:
     raise SystemExit("FAIL: BlockSci detected no CoinJoin transactions")
 if "blocksci_agreement_rate" not in summary:
     raise SystemExit("FAIL: report has no analyzer agreement metrics")
+if dumplings_stage == "1":
+    dumplings = evaluations.get("dumplings")
+    comparison = report.get("dumplings") or {}
+    if not isinstance(dumplings, dict) or not comparison:
+        raise SystemExit("FAIL: the Dumplings stage left no evaluation in the report")
+    if dumplings.get("false_positives") != 0 or dumplings.get("true_positives", 0) < 1:
+        raise SystemExit(f"FAIL: Dumplings over the exported chain: {dumplings!r}")
+    print(
+        f"PASS: Dumplings found {dumplings['true_positives']} CoinJoins, "
+        f"{comparison.get('matched_by_blocksci')} of them also BlockSci"
+    )
 print(
     f"PASS: {expected_type} via Kubernetes→S3 (MinIO)→PBS full-run; "
     f"baseline={len(baseline_coinjoins)}, blocksci={summary['blocksci_detected_coinjoins']}"

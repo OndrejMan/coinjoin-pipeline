@@ -93,6 +93,51 @@
       "coinjoin_pipeline/execution/pbs/stage_runtime.py"
     ]
   },
+  "dumplings": {
+    "directives": [
+      "#PBS -N dumplings_s3",
+      "#PBS -l select=1:ncpus=2:mem=8gb:scratch_ssd=10gb",
+      "#PBS -l walltime=02:00:00",
+      "#PBS -j oe",
+      "#PBS -o localhost:/dev/null"
+    ],
+    "settings": {
+      "core_image": "docker://ghcr.io/ondrejman/bitcoin-block-archive:latest",
+      "credentials": "/storage/brno2/home/<login>/.aws/credentials",
+      "dumplings_image": "docker://ghcr.io/ondrejman/dumplings:latest",
+      "endpoint": "https://s3.cl4.du.cesnet.cz",
+      "job": "dumplings",
+      "job_log": "dumplings.pbs.log",
+      "log_prefix": "s3://your-bucket/runs/2026-07-28-wasabi-k8s-s3-06/logs",
+      "min_ww2_inputs": 10,
+      "ncpus": 2,
+      "profile": "coinjoin",
+      "run_id": "2026-07-28-wasabi-k8s-s3-06",
+      "run_prefix": "s3://your-bucket/runs/2026-07-28-wasabi-k8s-s3-06",
+      "stage": "dumplings"
+    },
+    "shipped_files": [
+      "settings.json",
+      "run.py",
+      "coinjoin_pipeline/__init__.py",
+      "coinjoin_pipeline/storage/__init__.py",
+      "coinjoin_pipeline/storage/s5client.py",
+      "coinjoin_pipeline/execution/__init__.py",
+      "coinjoin_pipeline/execution/pbs/__init__.py",
+      "coinjoin_pipeline/execution/pbs/index_store.py",
+      "coinjoin_pipeline/execution/pbs/apptainer.py",
+      "exporters/__init__.py",
+      "exporters/artifact_paths.py",
+      "coinjoin_pipeline/execution/pbs/stage_settings.py",
+      "coinjoin_pipeline/execution/pbs/stage.py",
+      "coinjoin_pipeline/execution/pbs/analyzer_jobs.py",
+      "coinjoin_pipeline/execution/pbs/blocksci_index.py",
+      "coinjoin_pipeline/execution/pbs/blocksci_jobs.py",
+      "coinjoin_pipeline/execution/pbs/blocksci_analysis_jobs.py",
+      "coinjoin_pipeline/execution/pbs/stage_runtime.py",
+      "coinjoin_pipeline/execution/pbs/dumplings_jobs.py"
+    ]
+  },
   "unified-report": {
     "directives": [
       "#PBS -N unified_report_s3",
@@ -108,7 +153,8 @@
         ".pipeline/exporters",
         "coinjoin_emulator_data",
         "coinjoin-analysis_data",
-        "blocksci-analysis_data"
+        "blocksci-analysis_data",
+        "dumplings_data"
       ],
       "endpoint": "https://s3.cl4.du.cesnet.cz",
       "image": "docker://ghcr.io/example/unified-report:fixed",

@@ -366,3 +366,21 @@ def test_an_invalid_experiment_is_refused(values, tmp_path):
 def test_read_only_analysis_rules_name_the_violation(case, message):
     with pytest.raises(ValueError, match=re.escape(message)):
         resolve_configuration(PipelineConfiguration.from_paths(INVALID[case]))
+
+
+@pytest.mark.parametrize(
+    "case,enabled",
+    [
+        ("S3 full-run", True),
+        ("S3 emulation", False),
+        ("Dumplings added to a finished S3 run", True),
+        ("reusable parse from a bitcoin-blocks URI", False),
+    ],
+)
+def test_dumplings_is_on_by_default_only_for_a_new_s3_full_run(case, enabled, tmp_path):
+    assert resolve_configuration(experiment_file(VALID[case], tmp_path)).stages.dumplings is enabled
+
+
+def test_a_full_run_can_turn_dumplings_off(tmp_path):
+    values = {**VALID["S3 full-run"], "stages.dumplings": False}
+    assert resolve_configuration(experiment_file(values, tmp_path)).stages.dumplings is False

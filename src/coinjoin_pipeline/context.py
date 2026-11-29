@@ -45,6 +45,16 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
         if config.action != "mainnet-sync" and getattr(config.pbs, stage).configured and path not in provided:
             config = replace_path(config, path, True)
             provided.add(path)
+    # Dumplings reads only the emulation upload and takes seconds, so a new S3 full-run with an
+    # analyzer scans with it unless the file turns it off. It is not marked as provided: the
+    # option rules apply to stages a file asks for.
+    if (
+        config.action == "full-run"
+        and config.artifacts.backend == "s3"
+        and (config.stages.analysis or config.stages.blocksci)
+        and "stages.dumplings" not in provided
+    ):
+        config = replace_path(config, "stages.dumplings", True)
     if config.action in {"pbs-from-s3", "mainnet-sync"}:
         if "artifacts.backend" in provided and config.artifacts.backend != "s3":
             raise ConfigurationError(
