@@ -560,6 +560,14 @@ This mappings-only form expects
 `coinjoin-analysis_data/coinjoin_tx_info.json` to already exist in the run
 prefix and does not regenerate the unified report by itself.
 
+`stages.dumplings: true` adds a second detector that sees only the chain: the
+Dumplings scanner over the emulation's exported regtest chain, scored like BlockSci
+against the producer labels (`detector_evaluations.dumplings` and the report's
+`dumplings` section). It uses the run's `min_input_count` as its minimum Wasabi 2
+input count. A `pbs-from-s3` with only `stages.dumplings` (and the same
+`min_input_count` as the run) adds it to a finished run and rebuilds the report.
+`dumplings.image` and `dumplings.core_image` name the scanner and the Bitcoin Core image.
+
 ### Saved BlockSci index
 
 All S3 PBS parsing workflows publish the same

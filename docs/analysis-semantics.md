@@ -214,10 +214,11 @@ Every key is present in every report; one that does not apply is `null`.
 | `warnings` | `[{code, message}]`; today only `wasabi_production_threshold_zero_detections`: no Wasabi detections at regtest heights under the production input threshold. |
 | `integration_diagnostics` | Image provenance, chain height and exported-target checks of the BlockSci analysis. |
 | `scenario`, `emulator_data` | The scenario and the producer-label summary and provenance. |
-| `detector_evaluations`, `evaluation_scope` | Confusion matrices of both analyzers against producer labels, and which comparison the metrics stand for. |
+| `detector_evaluations`, `evaluation_scope` | Confusion matrices of both analyzers against producer labels, and which comparison the metrics stand for; `detector_evaluations.dumplings` when the run has the Dumplings stage. |
 | `clustering_evaluation` | Pairwise precision and recall of BlockSci clusters against wallet ground truth. |
 | `blocksci_subset_matching` | JoinMarket emulator runs only: the deprecated subset-matching scan against coinjoin-analysis and the protocol heuristic, with the transactions its search gave up on. Its confusion matrix is `detector_evaluations.blocksci_subset_matching`. |
 | `coinjoin_mappings` | Wasabi mappings and Sake results, when the run computed them. |
+| `dumplings` | Dumplings over the exported regtest chain next to BlockSci, when the run has the Dumplings stage: its parameters, protocol counts and the txids only one of the two found. Only CoinJoins Dumplings gave the run's protocol count as detected (`wasabi2`; JoinMarket rounds are Dumplings' `other`); rounds it gave another protocol are listed in `other_protocol_txids`. |
 | `coverage` | External mode only: the BlockSci scan window and how much of the baseline falls in it. |
 | `baseline_filter` | The false-positive lists applied to the baseline and the transactions they removed. |
 | `liquidity_evaluation` | Pool liquidity from ground truth, coinjoin-analysis and BlockSci, and fin of large wallets and groups. |

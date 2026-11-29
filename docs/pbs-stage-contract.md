@@ -36,6 +36,7 @@ jobs run the enumerator and Sake from `templates/mappings_run.sh`.
 | S3 analyzer variants | `pbs-from-s3`, `full-run` with `artifacts.backend: s3` | `analyzer_jobs.py` (`coinjoin_analysis`), `blocksci_jobs.py` (`blocksci`) |
 | S3 mainnet baseline | `pbs-from-s3`, `stages.analysis` and `dumplings_uri` | `analyzer_jobs.py` (`dumplings_baseline`) |
 | S3 `coinjoin-mappings` | Wasabi `stages.mappings` | `analyzer_jobs.py` (`coinjoin_mappings`) running `mappings_run.sh` |
+| S3 `dumplings` | `stages.dumplings` | `dumplings_jobs.py` (`dumplings`), shipped only with this job |
 | S3 `blocksci-parse` | reusable BlockSci workflow | `blocksci_jobs.py` (`blocksci_parse`) |
 | S3 `blocksci-update` | versioned incremental cache update from a coin directory or the block archive | `blocksci_jobs.py` (`blocksci_update`) |
 | S3 cached work | `detect`, `script`, `external` or `notebook` over a reusable parse | `blocksci_analysis_jobs.py` (`blocksci_analysis`) |
@@ -90,6 +91,19 @@ selected, report assembly is decoupled and depends on coinjoin-analysis,
 BlockSci, and mappings so `coinjoin_mappings.json` is included in the report.
 A mappings-only `pbs-from-s3` submission consumes an existing baseline and does
 not create a report.
+
+With `stages.dumplings`, the S3 Dumplings job downloads only
+`coinjoin_emulator_data/data/btc-node/`, rebuilds each raw block from the exported
+`getblock` JSON (the rebuilt header must hash to the exported hash), submits blocks
+1..tip to a fresh regtest Core started with `-networkactive=0`, and runs
+`Dumplings.Cli sync --network=regtest --startheight=1 --include-tip --frozen-height=<tip>`.
+On regtest Dumplings applies every protocol rule from block 0, and the run's
+`min_input_count` becomes `--min-ww2-inputs`, so it uses BlockSci's threshold (unset:
+Dumplings' own 15). It uploads `dumplings_data/` (`dumplings_detection.json`, `Scanner/`,
+`logs/`) even when the scan fails, and waits only for the emulation upload. The report job
+then also downloads `dumplings_data/`. A `pbs-from-s3` with `stages.dumplings` alone adds
+Dumplings to a finished run: it needs the baseline and the BlockSci analysis already in the
+run prefix and resubmits only the report after Dumplings.
 
 Every S3 parser publishes
 `blocksci-parse_data/{blocksci_index.tar.zst,blocksci_index.tar.zst.sha256,manifest.json}`;

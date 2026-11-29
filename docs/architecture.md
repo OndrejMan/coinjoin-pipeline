@@ -267,12 +267,13 @@ dependencies from it, the wait its order and its cancellation policy, and
 ```text
 kubernetes-emulation ─┬─ coinjoin-analysis ─┬─ coinjoin-mappings ─┐
   (Kubernetes Job)    │                     └─────────────────────┤
-                      └─ blocksci … ──────────────────────────────┴─ unified-report
+                      ├─ blocksci … ──────────────────────────────┤
+                      └─ dumplings ───────────────────────────────┴─ unified-report
 ```
 
 Only the emulation is not a PBS job: `full-run` waits for its upload before the
 first `qsub`, and `pbs-from-s3` assumes it. The two analyzers are independent;
-the report depends on both and on the mappings when they are enabled. The
+the report depends on both and on the mappings and Dumplings when they are enabled. The
 BlockSci part depends on `blocksci.workflow` and `blocksci.task`:
 
 | Selection | Stages |
@@ -340,6 +341,7 @@ from `pipeline/exporters/artifact_paths.py`.
 | `blocksci-analysis_data/` | BlockSci analysis | `blocksci_analysis.json`, the only BlockSci input of the report |
 | `blocksci-custom-analysis_data/`, `blocksci-notebooks_data/` | `script` and `notebook` tasks | their outputs |
 | `coinjoin-mappings_data/` | mappings | `coinjoin_mappings.json` |
+| `dumplings_data/` | Dumplings (`stages.dumplings`) | `dumplings_detection.json`, the scanner's `Scanner/` and the Core and Dumplings logs |
 | `coinjoinPipeline_data/` | report | `unified_report.json` and `.md`, `emulator_data.json`, `liquidity_dataset.json`, `liquidity_events.csv` |
 | `logs/` | PBS stages | `<stage>.pbs.log`, the whole output of each job; under a fixed state prefix `logs/<run-id>/` |
 | `.pbs/` | PBS stages | `<stage>.jobid`, `<stage>.done`, `<stage>.failed` |
