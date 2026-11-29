@@ -560,7 +560,8 @@ This mappings-only form expects
 `coinjoin-analysis_data/coinjoin_tx_info.json` to already exist in the run
 prefix and does not regenerate the unified report by itself.
 
-`stages.dumplings: true` adds a second detector that sees only the chain: the
+A full-run over S3 that runs an analyzer also runs `stages.dumplings` unless the file sets it
+to `false`. It adds a second detector that sees only the chain: the
 Dumplings scanner over the emulation's exported regtest chain, scored like BlockSci
 against the producer labels (`detector_evaluations.dumplings` and the report's
 `dumplings` section). It uses the run's `min_input_count` as its minimum Wasabi 2

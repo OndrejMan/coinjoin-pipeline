@@ -92,7 +92,9 @@ BlockSci, and mappings so `coinjoin_mappings.json` is included in the report.
 A mappings-only `pbs-from-s3` submission consumes an existing baseline and does
 not create a report.
 
-With `stages.dumplings`, the S3 Dumplings job downloads only
+`stages.dumplings` is on by default for a `full-run` over S3 that runs an analyzer
+(`context.resolve_configuration`; a file can set it to `false`) and off for `pbs-from-s3`.
+With it, the S3 Dumplings job downloads only
 `coinjoin_emulator_data/data/btc-node/`, rebuilds each raw block from the exported
 `getblock` JSON (the rebuilt header must hash to the exported hash), submits blocks
 1..tip to a fresh regtest Core started with `-networkactive=0`, and runs
