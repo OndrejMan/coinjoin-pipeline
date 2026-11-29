@@ -40,7 +40,7 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
         raise ConfigurationError(f"invalid run timezone: {config.run_timezone}") from error
     config = replace(config, runs_root=str(runs_root(config)))
     provided = set(config.provided)
-    for stage in ("analysis", "blocksci", "mappings"):
+    for stage in ("analysis", "blocksci", "mappings", "dumplings"):
         path = f"stages.{stage}"
         if config.action != "mainnet-sync" and getattr(config.pbs, stage).configured and path not in provided:
             config = replace_path(config, path, True)

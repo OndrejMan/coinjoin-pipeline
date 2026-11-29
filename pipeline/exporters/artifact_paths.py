@@ -21,6 +21,8 @@ COINJOIN_ANALYSIS_DIR = "coinjoin-analysis_data"
 COINJOIN_ANALYSIS_TOOLS_DIR = "coinjoin-analysis-tools_data"
 EMULATOR_DIR = "coinjoin_emulator_data"
 MAPPINGS_DIR = "coinjoin-mappings_data"
+#: The Dumplings scanner over the emulation's exported regtest chain, a second chain-only detector.
+DUMPLINGS_DIR = "dumplings_data"
 #: S3 runs only: the emulator's Bitcoin datadir, which the BlockSci parse reads.
 BITCOIN_DATA_DIR = "bitcoin_data"
 #: S3 runs only: the exporters staged into the run prefix for the BlockSci and report jobs.
@@ -47,6 +49,7 @@ BLOCKSCI_CONFIG_FILE = BLOCKSCI_DIR + "/config.json"
 ANALYSIS_ARTIFACT_NAME = "blocksci_analysis.json"
 ANALYSIS_ARTIFACT_FILE = BLOCKSCI_ANALYSIS_DIR + "/" + ANALYSIS_ARTIFACT_NAME
 MAPPINGS_FILE = MAPPINGS_DIR + "/coinjoin_mappings.json"
+DUMPLINGS_FILE = DUMPLINGS_DIR + "/dumplings_detection.json"
 REPORT_JSON = "unified_report.json"
 REPORT_MARKDOWN = "unified_report.md"
 LIQUIDITY_DATASET = "liquidity_dataset.json"
@@ -84,6 +87,7 @@ REPORT_INPUT_FILES = (
     DUMPLINGS_SNAPSHOT_FILE,
     ANALYSIS_ARTIFACT_FILE,
     MAPPINGS_FILE,
+    DUMPLINGS_FILE,
 )
 
 

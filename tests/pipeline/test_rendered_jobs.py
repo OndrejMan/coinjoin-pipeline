@@ -130,6 +130,13 @@ CASES: dict[str, dict] = {
         network="bitcoin_regtest",
         max_block=300,
     ),
+    "dumplings-over-a-finished-run": {
+        "action": "pbs-from-s3",
+        "run_id": "dumplings-later",
+        "artifacts": S3,
+        "min_input_count": 10,
+        "stages": {"dumplings": True},
+    },
     "coinjoin-analysis-program": {
         "action": "pbs-from-s3",
         "run_id": "tools",

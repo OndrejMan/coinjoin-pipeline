@@ -28,6 +28,13 @@ from coinjoin_pipeline.execution.pbs import analyzer_jobs, blocksci_analysis_job
 from coinjoin_pipeline.execution.pbs.stage import Stage, StageFailure, with_job_log
 from coinjoin_pipeline.execution.pbs.stage_settings import StageSettings
 
+def dumplings(stage: Stage) -> None:
+    """Shipped only with this job (templates_s3.DUMPLINGS_JOBS), so every other job stays smaller."""
+    from coinjoin_pipeline.execution.pbs import dumplings_jobs  # pylint: disable=import-outside-toplevel
+
+    dumplings_jobs.dumplings(stage)
+
+
 JOBS: dict[str, Callable[[Stage], None]] = {
     "blocksci-parse": blocksci_jobs.blocksci_parse,
     "blocksci-update": blocksci_jobs.blocksci_update,
@@ -35,6 +42,7 @@ JOBS: dict[str, Callable[[Stage], None]] = {
     "blocksci-backup": blocksci_jobs.blocksci_backup,
     "blocksci": blocksci_jobs.blocksci,
     "coinjoin-mappings": analyzer_jobs.coinjoin_mappings,
+    "dumplings": dumplings,
     "unified-report": analyzer_jobs.unified_report,
     "coinjoin-analysis": analyzer_jobs.coinjoin_analysis,
     "coinjoin-tools": analyzer_jobs.coinjoin_tools,

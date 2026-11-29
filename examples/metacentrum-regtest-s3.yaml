@@ -23,6 +23,8 @@ artifacts:
 
 stages:
   mappings: true
+  # A second chain-only detector: Dumplings over the exported regtest chain.
+  dumplings: true
 
 blocksci:
   # Parse once and run detection from the checksummed reusable cache.

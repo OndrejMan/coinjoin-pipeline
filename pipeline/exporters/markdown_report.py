@@ -176,6 +176,7 @@ def render_emulator_detection(report: JsonObject, explorer_base_url: str) -> lis
         "blocksci": "BlockSci",
         "coinjoin_analysis": "coinjoin-analysis",
         "blocksci_subset_matching": "BlockSci subset matching (deprecated)",
+        "dumplings": "Dumplings",
     }
     evaluation_rows = []
     for detector, matrix in detector_evaluations.items():
@@ -791,6 +792,39 @@ def render_integration_diagnostics(report: JsonObject) -> list[str]:
     return lines
 
 
+def render_dumplings(report: JsonObject) -> list[str]:
+    dumplings = report.get("dumplings") or {}
+    if not dumplings:
+        return []
+    parameters = dumplings.get("parameters") or {}
+    chain = dumplings.get("chain") or {}
+    lines = section(
+        "Dumplings Next to BlockSci",
+        *key_values(
+            [
+                ["protocol compared", dumplings.get("protocol")],
+                ["minimum Wasabi 2 inputs", parameters.get("min_ww2_inputs")],
+                ["scanned chain height", chain.get("height")],
+                ["detected with the run's protocol", dumplings.get("detected_transactions")],
+                ["also detected by BlockSci", dumplings.get("matched_by_blocksci")],
+                ["only Dumplings", len(dumplings.get("dumplings_only_txids") or [])],
+                ["only BlockSci", len(dumplings.get("blocksci_only_txids") or [])],
+                ["detected as another protocol", len(dumplings.get("other_protocol_txids") or [])],
+            ]
+        ),
+    )
+    for title, key in (
+        ("Only Dumplings", "dumplings_only_txids"),
+        ("Only BlockSci", "blocksci_only_txids"),
+        ("Dumplings gave another protocol", "other_protocol_txids"),
+    ):
+        txids = dumplings.get(key) or []
+        if txids:
+            lines.extend(["", f"{title}:"])
+            lines.extend(f"- `{txid}`" for txid in txids)
+    return lines
+
+
 def render_coinjoin_mappings(report: JsonObject) -> list[str]:
     mappings = report.get("coinjoin_mappings") or {}
     if not mappings:
@@ -1056,6 +1090,7 @@ def render_report(report: JsonObject, explorer_base_url: str = "http://localhost
         *render_run_manifest(report),
         *render_coinjoin_mappings(report),
         *render_emulator_detection(report, explorer_base_url),
+        *render_dumplings(report),
         *render_subset_matching(report, explorer_base_url),
         *render_clustering_evaluation(report),
         *render_liquidity_evaluation(report),

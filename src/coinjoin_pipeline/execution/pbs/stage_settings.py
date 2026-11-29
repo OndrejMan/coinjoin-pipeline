@@ -161,6 +161,15 @@ class MappingsSettings(TypedDict):
     sake_image: str
 
 
+class DumplingsSettings(TypedDict):
+    """Bitcoin Core and Dumplings over the exported regtest chain."""
+
+    core_image: str
+    dumplings_image: str
+    # The run's min_input_count, so Dumplings and BlockSci use one threshold; None keeps Dumplings' 15.
+    min_ww2_inputs: int | None
+
+
 class IndexWriterSettings(CommandSettings):
     """A job that writes an index records its resources in the index manifest."""
 

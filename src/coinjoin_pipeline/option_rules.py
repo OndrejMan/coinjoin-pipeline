@@ -51,6 +51,7 @@ def _persistent_index_errors(config: PipelineConfiguration) -> list[str]:
     for stage, resources in (
         ("analysis", config.pbs.analysis),
         ("mappings", config.pbs.mappings),
+        ("dumplings", config.pbs.dumplings),
         ("unified_report", config.pbs.unified_report),
     ):
         if _supplied(config, f"pbs.{stage}.multijob", resources.multijob):
@@ -189,6 +190,7 @@ class _PbsStages:
     analysis: bool
     blocksci: bool
     mappings: bool
+    dumplings: bool
 
     @classmethod
     def requested(cls, config: PipelineConfiguration) -> _PbsStages:
@@ -197,6 +199,7 @@ class _PbsStages:
             analysis=_supplied(config, "stages.analysis", stages.analysis),
             blocksci=_supplied(config, "stages.blocksci", stages.blocksci),
             mappings=_supplied(config, "stages.mappings", stages.mappings),
+            dumplings=_supplied(config, "stages.dumplings", stages.dumplings),
         )
 
     @property
@@ -265,6 +268,7 @@ def _pbs_stage_errors(config: PipelineConfiguration, stages: _PbsStages) -> list
         ("stages.analysis", stages.analysis, ("full-run", "coinjoin-analysis", "pbs-from-s3")),
         ("stages.blocksci", stages.blocksci, ("full-run", "analyze", "pbs-from-s3")),
         ("stages.mappings", stages.mappings, ("full-run", "mappings", "pbs-from-s3")),
+        ("stages.dumplings", stages.dumplings, ("full-run", "pbs-from-s3")),
     ):
         if enabled and config.action not in permitted:
             errors.append(f"{key} is supported only by {', '.join(permitted)}")
@@ -272,6 +276,7 @@ def _pbs_stage_errors(config: PipelineConfiguration, stages: _PbsStages) -> list
         ("analysis", config.pbs.analysis, stages.analysis, "stages.analysis"),
         ("blocksci", config.pbs.blocksci, stages.blocksci, "stages.blocksci"),
         ("mappings", config.pbs.mappings, stages.mappings, "stages.mappings"),
+        ("dumplings", config.pbs.dumplings, stages.dumplings, "stages.dumplings"),
     ):
         if _resources_supplied(config, stage, resources) and not enabled:
             errors.append(f"{stage}-specific PBS resources require {key}")
@@ -350,6 +355,8 @@ def _dumplings_errors(config: PipelineConfiguration, stages: _PbsStages) -> list
         errors.append("dumplings_uri requires pbs-from-s3 stages.analysis")
     if stages.mappings:
         errors.append("dumplings_uri does not support stages.mappings")
+    if stages.dumplings:
+        errors.append("dumplings_uri does not support stages.dumplings, which scans an emulated chain")
     return errors
 
 
@@ -454,8 +461,8 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     s3_backend = config.artifacts.backend == "s3"
     if action == "pbs-from-s3":
         errors.extend(f"pbs-from-s3 requires {key}" for key in _missing_s3_options(config))
-        if not any((stages.analysis, stages.blocksci, stages.mappings)):
-            errors.append("pbs-from-s3 requires stages.analysis, stages.blocksci, or stages.mappings")
+        if not any((stages.analysis, stages.blocksci, stages.mappings, stages.dumplings)):
+            errors.append("pbs-from-s3 requires stages.analysis, stages.blocksci, stages.mappings, or stages.dumplings")
     if (
         s3_backend
         and action in ("full-run", "pbs-from-s3")
@@ -465,12 +472,17 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
             analysis_pbs=stages.analysis,
             blocksci_pbs=stages.blocksci,
             blocksci_task=config.blocksci.task,
+            dumplings_pbs=stages.dumplings,
         )
     ):
         errors.append(
             "unified-report PBS resource overrides require a unified-report job: "
             "BlockSci detection with a coinjoin-analysis baseline"
         )
+    if stages.dumplings and not s3_backend:
+        errors.append("stages.dumplings requires artifacts.backend s3")
+    if stages.dumplings and config.blocksci.task != "detect":
+        errors.append("stages.dumplings requires blocksci.task detect")
     if s3_backend and action in ("full-run", "emulate"):
         mode = "full-run artifacts.backend s3" if action == "full-run" else "Kubernetes S3-compatible mode"
         errors.extend(f"{mode} requires {key}" for key in _missing_s3_options(config))

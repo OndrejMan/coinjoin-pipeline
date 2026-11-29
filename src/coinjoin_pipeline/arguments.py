@@ -108,6 +108,7 @@ SECTIONS = {
     "blocksci": ("BlockSci", "Reusable tasks are submitted with pbs-from-s3 stages.blocksci."),
     "joinmarket": ("JoinMarket detector", None),
     "mappings": ("Wasabi mappings and Sake", "Used with stages.mappings (Wasabi runs only)."),
+    "dumplings": ("Dumplings over the emulated chain", "Used with stages.dumplings (S3 runs only)."),
     "coinjoin_analysis": (
         "coinjoin-analysis programs",
         "Run one upstream program instead of the default baseline; see docs/coinjoin-analysis-operations.md.",
@@ -198,6 +199,12 @@ HELP = {
     "stages.analysis": "run coinjoin-analysis as a PBS job",
     "stages.blocksci": "run BlockSci as a PBS job",
     "stages.mappings": "run the Wasabi mappings enumerator and Sake as PBS jobs",
+    "stages.dumplings": (
+        "run Dumplings over the exported regtest chain as a PBS job (S3 runs; on by default for a full-run over S3 "
+        "that runs an analyzer)"
+    ),
+    "dumplings.image": "image running the Dumplings scanner of stages.dumplings",
+    "dumplings.core_image": "image running the regtest Bitcoin Core that serves the chain to Dumplings",
     "blocksci.workflow": "combined parses and detects in one job; reusable keeps the index; cached reuses one",
     "blocksci.task": "what the BlockSci job does; detect is the regular analysis",
     "blocksci.script": "Python script run over the parsed index (local analyze, or blocksci.task script)",

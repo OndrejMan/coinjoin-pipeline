@@ -30,6 +30,7 @@ from exporters.artifact_paths import (
     INDEX_BACKUP_MANIFEST_COPY,
     INDEX_MANIFEST_COPY,
     LOGS_DIR,
+    DUMPLINGS_DIR,
     MAPPINGS_DIR,
     REPORT_DIR,
     REPORT_FILE,
@@ -200,8 +201,8 @@ def blocksci(stage: Stage) -> None:
     datadir = emulator_bitcoin_datadir(stage)
     if settings["include_report"]:
         stage.download(COINJOIN_ANALYSIS_DIR)
-        # Retain optional mappings and prior-report provenance without fetching an index.
-        for name in (MAPPINGS_DIR, REPORT_DIR):
+        # Retain optional mappings, Dumplings and prior-report provenance without fetching an index.
+        for name in (MAPPINGS_DIR, DUMPLINGS_DIR, REPORT_DIR):
             stage.download_optional(name, stage.work / name)
         stage.require_file(BASELINE_FILE, f"BlockSci S3-compatible reporting requires {BASELINE_FILE}")
     max_block = emulator_max_block(stage)

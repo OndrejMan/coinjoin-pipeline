@@ -183,6 +183,14 @@ class MappingsConfiguration(ConfigurationModel):
 
 
 @dataclass(frozen=True, slots=True)
+class DumplingsConfiguration(ConfigurationModel):
+    """The Dumplings stage: Bitcoin Core loads the exported regtest chain, Dumplings scans it."""
+
+    image: str = option("ghcr.io/ondrejman/dumplings:latest")
+    core_image: str = option("ghcr.io/ondrejman/bitcoin-block-archive:latest")
+
+
+@dataclass(frozen=True, slots=True)
 class ExternalAnalysisConfiguration(ConfigurationModel):
     bitcoin_datadir: str | None = option(None)
     baseline: str | None = option(None)
@@ -201,6 +209,7 @@ class StageConfiguration(ConfigurationModel):
     analysis: bool = option(False)
     blocksci: bool = option(False)
     mappings: bool = option(False)
+    dumplings: bool = option(False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +243,7 @@ class PBSConfiguration(ConfigurationModel):
     analysis: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     blocksci: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     mappings: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
+    dumplings: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     unified_report: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     producer: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     restore: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
@@ -351,6 +361,7 @@ class PipelineConfiguration(ConfigurationModel):
     mainnet: MainnetSyncConfiguration = field(default_factory=MainnetSyncConfiguration)
     joinmarket: JoinMarketConfiguration = field(default_factory=JoinMarketConfiguration)
     mappings: MappingsConfiguration = field(default_factory=MappingsConfiguration)
+    dumplings: DumplingsConfiguration = field(default_factory=DumplingsConfiguration)
     external: ExternalAnalysisConfiguration = field(default_factory=ExternalAnalysisConfiguration)
     stages: StageConfiguration = field(default_factory=StageConfiguration)
     pbs: PBSConfiguration = field(default_factory=PBSConfiguration)

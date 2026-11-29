@@ -18,6 +18,7 @@ EMULATION_STAGE = "kubernetes-emulation"
 BASELINE_STAGE = "coinjoin-analysis"
 BLOCKSCI_STAGE = "blocksci"
 REPORT_STAGE = "unified-report"
+DUMPLINGS_STAGE = "dumplings"
 # The configuration takes this from here, so the dependency graph imports nothing of the package.
 BlockSciWorkflow = Literal["combined", "reusable", "cached"]
 
@@ -35,6 +36,7 @@ class StageKind(Enum):
     EMULATION = "emulation"
     BASELINE = "baseline"
     MAPPINGS = "mappings"
+    DUMPLINGS = "dumplings"
     BLOCKSCI_PARSE = "blocksci-parse"
     BLOCKSCI_UPDATE = "blocksci-update"
     BLOCKSCI_WORK = "blocksci-work"
@@ -46,6 +48,7 @@ class StageKind(Enum):
 RESOURCE_GROUPS: dict[StageKind, str] = {
     StageKind.BASELINE: "analysis",
     StageKind.MAPPINGS: "mappings",
+    StageKind.DUMPLINGS: "dumplings",
     StageKind.BLOCKSCI_PARSE: "blocksci",
     StageKind.BLOCKSCI_UPDATE: "blocksci",
     StageKind.BLOCKSCI_WORK: "blocksci",
@@ -154,6 +157,11 @@ def _mappings_stage(after: StagePlan) -> StagePlan:
     return StagePlan("coinjoin-mappings", StageKind.MAPPINGS, "pbs", (after.name,))
 
 
+def _dumplings_stage(emulation: StagePlan) -> StagePlan:
+    """Dumplings reads only the exported chain, so it waits for the emulation upload alone."""
+    return StagePlan(DUMPLINGS_STAGE, StageKind.DUMPLINGS, "pbs", (emulation.name,))
+
+
 def _report_stage(runner: RunnerName, *analyzers: StagePlan | None) -> StagePlan:
     """The unified report waits for every analyzer present in the graph."""
     return StagePlan(
@@ -164,14 +172,19 @@ def _report_stage(runner: RunnerName, *analyzers: StagePlan | None) -> StagePlan
     )
 
 
-def runs_unified_report(*, action: str, analysis_pbs: bool, blocksci_pbs: bool, blocksci_task: str) -> bool:
+def runs_unified_report(
+    *, action: str, analysis_pbs: bool, blocksci_pbs: bool, blocksci_task: str, dumplings_pbs: bool = False
+) -> bool:
     """Whether an S3 invocation has a unified-report stage.
 
     The report joins BlockSci detection with the coinjoin-analysis baseline. A
     pbs-from-s3 resume may join a baseline stored by an earlier invocation; a
-    full-run has one only if it computes it.
+    full-run has one only if it computes it. A pbs-from-s3 that only adds Dumplings
+    to a finished run rebuilds the report over the analyzer outputs already in S3.
     """
-    return blocksci_pbs and blocksci_task == "detect" and (analysis_pbs or action != "full-run")
+    if blocksci_pbs:
+        return blocksci_task == "detect" and (analysis_pbs or action != "full-run")
+    return dumplings_pbs and action == "pbs-from-s3"
 
 
 def analysis_plan(*, analysis_pbs: bool, blocksci_pbs: bool, mappings_pbs: bool) -> StageGraph:
@@ -242,6 +255,7 @@ def _blocksci_stages(
 def s3_full_run_plan(
     *,
     mappings_pbs: bool,
+    dumplings_pbs: bool = False,
     blocksci_workflow: BlockSciWorkflow = "combined",
     analysis_pbs: bool = True,
     blocksci_pbs: bool = True,
@@ -277,11 +291,16 @@ def s3_full_run_plan(
         blocksci_workflow=blocksci_workflow,
         blocksci_task=blocksci_task,
     )
-    # Completion order: the analyzers publish independently, and mappings is
-    # waited for after BlockSci because it is the shorter of the two tails.
-    stages = [stage for stage in (emulation, baseline, parse, work, mappings) if stage is not None]
+    dumplings = _dumplings_stage(emulation) if dumplings_pbs else None
+    # Completion order: the analyzers publish independently, and mappings and
+    # Dumplings are waited for after BlockSci because they are shorter tails.
+    stages = [stage for stage in (emulation, baseline, parse, work, mappings, dumplings) if stage is not None]
     if runs_unified_report(
-        action=action, analysis_pbs=analysis_pbs, blocksci_pbs=blocksci_pbs, blocksci_task=blocksci_task
+        action=action,
+        analysis_pbs=analysis_pbs,
+        blocksci_pbs=blocksci_pbs,
+        blocksci_task=blocksci_task,
+        dumplings_pbs=dumplings_pbs,
     ):
-        stages.append(_report_stage("pbs", baseline, work, mappings))
+        stages.append(_report_stage("pbs", baseline, work, mappings, dumplings))
     return StageGraph(tuple(stages))

@@ -31,6 +31,7 @@ from coinjoin_pipeline.execution.pbs.templates_s3 import (
     render_coinjoin_analysis_dumplings_s3_pbs,
     render_coinjoin_analysis_s3_pbs,
     render_coinjoin_tools_s3_pbs,
+    render_dumplings_s3_pbs,
     render_mappings_s3_pbs,
     render_unified_report_s3_pbs,
 )
@@ -59,6 +60,7 @@ def s3_full_run_plan_from_args(args: PipelineConfiguration) -> StageGraph:
         analysis_pbs=args.stages.analysis,
         blocksci_pbs=args.stages.blocksci,
         mappings_pbs=args.stages.mappings,
+        dumplings_pbs=args.stages.dumplings,
         blocksci_workflow=args.blocksci.workflow,
         blocksci_task=args.blocksci.task,
         action=args.action,
@@ -92,6 +94,7 @@ class S3StageRunner:
         handlers = {
             StageKind.BASELINE: self._analysis,
             StageKind.MAPPINGS: self._mappings,
+            StageKind.DUMPLINGS: self._dumplings,
             StageKind.BLOCKSCI_UPDATE: self._update,
             StageKind.BLOCKSCI_PARSE: self._parse,
             StageKind.BLOCKSCI_WORK: self._blocksci_work,
@@ -150,6 +153,17 @@ class S3StageRunner:
             sake_image=pbs_image(self.args, "sake"),
             settings=self.args.mappings,
             resources=stage_pbs_resources(self.args, "mappings"),
+        )
+        self._submit(stage, script, depends=True)
+
+    def _dumplings(self, stage: StagePlan) -> None:
+        dumplings = self.args.dumplings
+        script = render_dumplings_s3_pbs(
+            target=self.target,
+            core_image=with_singularity_scheme(dumplings.core_image),
+            dumplings_image=with_singularity_scheme(dumplings.image),
+            min_ww2_inputs=self.args.min_input_count,
+            resources=stage_pbs_resources(self.args, "dumplings"),
         )
         self._submit(stage, script, depends=True)
 
@@ -228,6 +242,7 @@ class S3StageRunner:
             ),
             resources=stage_pbs_resources(self.args, "unified_report"),
             include_mappings=self.args.stages.mappings,
+            include_dumplings=self.args.stages.dumplings,
         )
         self._submit(stage, script, depends=True)
 

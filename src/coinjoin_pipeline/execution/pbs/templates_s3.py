@@ -17,6 +17,7 @@ from exporters.artifact_paths import (
     BLOCKSCI_ANALYSIS_DIR,
     COINJOIN_ANALYSIS_DIR,
     COINJOIN_ANALYSIS_TOOLS_DIR,
+    DUMPLINGS_DIR,
     DUMPLINGS_SNAPSHOT_FILE,
     EMULATOR_DIR,
     MAPPINGS_DIR,
@@ -67,6 +68,7 @@ from .stage_settings import (
     CoinjoinToolsSettings,
     CommandSettings,
     DumplingsBaselineSettings,
+    DumplingsSettings,
     MappingsSettings,
     PbsResourceSettings,
     PersistentJobSettings,
@@ -91,6 +93,7 @@ NOTEBOOK_SERVER = Path(__file__).parent / "templates/blocksci_notebook.py"
 # Only the Dumplings baseline imports it; every other job script stays smaller.
 EXPLORER_OUTPUT = Path(__file__).with_name("explorer_output.py")
 FIN_WINDOWS = Path(__file__).with_name("fin_windows.py")
+DUMPLINGS_JOBS = Path(__file__).with_name("dumplings_jobs.py")
 BLOCKSCI = DEFAULT_RESOURCES["blocksci"]
 # The fields one job adds to the common StageSettings; its job function reads them.
 JobSettings = Union[
@@ -98,6 +101,7 @@ JobSettings = Union[
     UnifiedReportSettings,
     CoinjoinToolsSettings,
     DumplingsBaselineSettings,
+    DumplingsSettings,
     MappingsSettings,
     BlocksciSettings,
     BlocksciParseSettings,
@@ -267,6 +271,25 @@ def render_mappings_s3_pbs(
             "sake_image": pinned_reference(sake_image),
         },
     )
+
+
+def render_dumplings_s3_pbs(
+    target: S3Target,
+    core_image: str,
+    dumplings_image: str,
+    min_ww2_inputs: int | None,
+    resources: PBSResources = DEFAULT_RESOURCES["dumplings"],
+) -> str:
+    """Render the stage that loads the exported chain into regtest Core and scans it with Dumplings."""
+    require_safe_image(core_image, "Bitcoin Core image")
+    require_safe_image(dumplings_image, "Dumplings image")
+    settings: DumplingsSettings = {
+        # Pinned like every other stage image, so the detection record names the registry digest.
+        "core_image": pinned_reference(core_image),
+        "dumplings_image": pinned_reference(dumplings_image),
+        "min_ww2_inputs": min_ww2_inputs,
+    }
+    return render_python_stage("dumplings", target, resources, None, settings, extra_files=(DUMPLINGS_JOBS,))
 
 
 def render_blocksci_s3_pbs(
@@ -582,6 +605,7 @@ def render_unified_report_s3_pbs(
     resources: PBSResources = DEFAULT_RESOURCES["unified_report"],
     *,
     include_mappings: bool = False,
+    include_dumplings: bool = False,
 ) -> str:
     """Render the S3 report-only job that joins both analyzer outputs."""
     downloads = [
@@ -590,5 +614,6 @@ def render_unified_report_s3_pbs(
         COINJOIN_ANALYSIS_DIR,
         BLOCKSCI_ANALYSIS_DIR,
         *((MAPPINGS_DIR,) if include_mappings else ()),
+        *((DUMPLINGS_DIR,) if include_dumplings else ()),
     ]
     return render_python_stage("unified-report", target, resources, image, {"command": command, "downloads": downloads})

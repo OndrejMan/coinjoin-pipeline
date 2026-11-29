@@ -26,9 +26,50 @@ from exporters.report_types import SubsetMatchingAnalysis, TransactionRecord
 from exporters.scenario import build_scenario_checks
 from exporters.script_metadata import enrich_records_with_script_metadata, load_exported_block_script_metadata
 
+#: The Dumplings protocol a run's CoinJoins must carry; Dumplings calls JoinMarket-like rounds "other".
+DUMPLINGS_PROTOCOLS = {"wasabi2": "wasabi2", "joinmarket": "other"}
+
 MATCHED = "matched_by_both"
 MISSED = "missed_by_blocksci"
 BLOCKSCI_ONLY = "blocksci_only"
+
+
+def dumplings_detected(detection: JsonObject | None, coinjoin_type: str) -> set[str] | None:
+    """The txids Dumplings labelled with the run's protocol; None when the run has no Dumplings stage."""
+    if not detection:
+        return None
+    protocol = DUMPLINGS_PROTOCOLS[coinjoin_type]
+    return {txid for txid, label in (detection.get("coinjoins") or {}).items() if label == protocol}
+
+
+def build_dumplings_comparison(
+    detection: JsonObject | None, coinjoin_type: str, blocksci_records: dict[str, TransactionRecord]
+) -> JsonObject | None:
+    """Dumplings next to BlockSci: both detectors read only the chain.
+
+    Rounds Dumplings gave another protocol count as missed in ``detector_evaluations.dumplings``
+    and are listed here, so a wrong protocol is told apart from no detection.
+    """
+    detected = dumplings_detected(detection, coinjoin_type)
+    if detection is None or detected is None:
+        return None
+    blocksci = set(blocksci_records)
+    protocol = DUMPLINGS_PROTOCOLS[coinjoin_type]
+    return {
+        "schema_version": detection.get("schema_version"),
+        "protocol": protocol,
+        "parameters": detection.get("parameters"),
+        "chain": detection.get("chain"),
+        "images": detection.get("images"),
+        "protocol_counts": detection.get("protocol_counts"),
+        "detected_transactions": len(detected),
+        "matched_by_blocksci": len(detected & blocksci),
+        "dumplings_only_txids": sorted(detected - blocksci),
+        "blocksci_only_txids": sorted(blocksci - detected),
+        "other_protocol_txids": sorted(
+            txid for txid, label in (detection.get("coinjoins") or {}).items() if label != protocol
+        ),
+    }
 
 
 def mapping_summaries(coinjoin_mappings: JsonObject | None) -> tuple[JsonObject, JsonObject]:
@@ -215,6 +256,7 @@ def build_report(
     mode: str = "emulator",
     network: str | None = None,
     coinjoin_mappings: JsonObject | None = None,
+    dumplings_detection: JsonObject | None = None,
     image_provenance: JsonObject | None = None,
     coverage: JsonObject | None = None,
     baseline_filter: JsonObject | None = None,
@@ -240,6 +282,11 @@ def build_report(
         if independent_emulator_labels
         else None
     )
+    dumplings = dumplings_detected(dumplings_detection, coinjoin_type)
+    if detector_evaluations is not None and dumplings is not None:
+        detector_evaluations["dumplings"] = build_detection_confusion_matrix(
+            emulator_data, dict.fromkeys(dumplings, True)
+        )
     if detector_evaluations is not None and subset_matching is not None:
         detector_evaluations["blocksci_subset_matching"] = build_detection_confusion_matrix(
             emulator_data, subset_matching["records"]
@@ -302,6 +349,7 @@ def build_report(
             subset_matching, coinjoin_analysis, blocksci_records, detector
         ),
         "coinjoin_mappings": coinjoin_mappings,
+        "dumplings": build_dumplings_comparison(dumplings_detection, coinjoin_type, blocksci_records),
         # External mode only: the BlockSci scan window and where the baseline sits in it.
         "coverage": coverage,
         "baseline_filter": baseline_filter if baseline_filter is not None else baseline_filter_summary([], set(), []),
