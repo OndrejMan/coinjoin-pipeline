@@ -91,7 +91,7 @@ def build_warnings(
                 "code": "wasabi_production_threshold_zero_detections",
                 "message": (
                     "BlockSci detected no Wasabi2 CoinJoins at regtest-height blocks while using "
-                    "the production minimum-input threshold. Use an explicit --min-input-count "
+                    "the production minimum-input threshold. Set an explicit min_input_count "
                     "for small emulated rounds, or keep this run as a production-threshold comparison."
                 ),
             }

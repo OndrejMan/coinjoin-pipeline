@@ -111,7 +111,7 @@ def explain_wasabi2_heuristic(
     outputs = record.get("outputs", [])
     block_height = coerce_int(record.get("block_height"))
     input_threshold = min_input_count if min_input_count is not None else wasabi2_default_input_threshold(block_height)
-    input_threshold_source = "--min-input-count" if min_input_count is not None else "BlockSci default"
+    input_threshold_source = "min_input_count" if min_input_count is not None else "BlockSci default"
     input_addresses = unique_addresses(inputs)
     output_addresses = unique_addresses(outputs)
     denom_count = wasabi2_known_denomination_count(outputs)
