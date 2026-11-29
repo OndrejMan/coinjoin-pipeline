@@ -25,6 +25,8 @@ MAPPINGS_DIR = "coinjoin-mappings_data"
 BITCOIN_DATA_DIR = "bitcoin_data"
 #: S3 runs only: the exporters staged into the run prefix for the BlockSci and report jobs.
 STAGED_EXPORTERS_DIR = ".pipeline/exporters"
+#: S3 runs only: what each failed attempt of a retried emulation left, below <attempt>/.
+EMULATION_ATTEMPTS_DIR = ".pipeline/attempts"
 #: PBS job logs of a run, uploaded next to its artifacts.
 LOGS_DIR = "logs"
 

@@ -430,6 +430,13 @@ Extra rules for the S3 chain:
   unified-report job so it does not stay held forever.
 - When the emulation wait fails, PBS is never submitted; `kubectl describe`
   and container logs are printed before the frontend requests Job deletion.
+  With `emulation_retries: N` (default 0) the S3 full-run then deletes the
+  run's objects by its labels, waits until no Job, pod, service or temporary
+  Secret carries the run ID, moves everything the failed attempt left outside
+  `.pipeline/` and `research_manifest.json` to `.pipeline/attempts/<attempt>/`
+  of the prefix, and creates the Job again under the same run ID, at most N
+  times. Each attempt gets the whole `emulation_timeout`. A Job that could not
+  be created is not retried, and `--resume-run` never recreates an emulation.
   The per-run ServiceAccount, ConfigMap, Role, and RoleBinding carry Job owner
   references, so explicit deletion or the Job TTL garbage-collects them too.
   The uploader does not self-delete the Job and therefore cannot race

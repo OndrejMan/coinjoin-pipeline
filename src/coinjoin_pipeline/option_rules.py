@@ -502,6 +502,8 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     owner = config.kubernetes.owner
     if owner is not None and not KUBERNETES_LABEL_VALUE.fullmatch(owner):
         errors.append("kubernetes.owner must be a Kubernetes label value: 1-63 letters, digits, '-', '_' or '.'")
+    if config.emulation_retries and not s3_emulation:
+        errors.append("emulation_retries applies only to the S3 emulation Job (driver kubernetes artifacts.backend s3)")
     if config.resume_run and not s3_backend:
         errors.append("resume_run requires artifacts.backend s3")
     if config.resume_run and not _supplied(config, "run_id", config.run_id):

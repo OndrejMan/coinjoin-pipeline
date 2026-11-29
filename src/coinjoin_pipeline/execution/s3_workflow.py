@@ -13,6 +13,7 @@ from exporters.artifact_paths import (
     BLOCKSCI_ANALYSIS_DIR,
     BLOCKSCI_PARSE_DIR,
     COINJOIN_ANALYSIS_DIR,
+    EMULATION_ATTEMPTS_DIR,
     LOGS_DIR,
     MAPPINGS_DIR,
     REPORT_DIR,
@@ -31,6 +32,7 @@ from coinjoin_pipeline.execution.kubernetes import (
 from coinjoin_pipeline.execution.pbs.validation import PBSError, require_qsub
 from coinjoin_pipeline.execution.pbs_settings import stage_pbs_resources
 from coinjoin_pipeline.execution.s3_emulation import pin_emulation_images, run_s3_kubernetes_emulation
+from coinjoin_pipeline.execution.s3_emulation_retry import prepare_emulation_retry
 from coinjoin_pipeline.execution.s3_markers import cancel_dependent_pbs_job, wait_for_s3_marker, wait_for_s3_pbs_stage
 from coinjoin_pipeline.execution.s3_staging import stage_kubernetes_s3_run
 from coinjoin_pipeline.execution.s3_submission import s3_full_run_plan_from_args, submit_s3_pbs_graph
@@ -98,6 +100,11 @@ def run_s3_full_run(args: PipelineConfiguration) -> None:
     if args.dry_run:
         run_s3_kubernetes_emulation(args)
         print(f"[dry-run] Would wait for {upload_marker_uri(run_prefix, 'done')} (timeout {args.emulation_timeout}s)")
+        if args.emulation_retries:
+            print(
+                f"[dry-run] A failed emulation would run again up to {args.emulation_retries} times under the "
+                f"same run ID, each failed attempt archived below {run_prefix}/{EMULATION_ATTEMPTS_DIR}/"
+            )
         if analyzed:
             submit_s3_pbs_graph(args)
         for stage in plan.scheduled():
@@ -107,14 +114,36 @@ def run_s3_full_run(args: PipelineConfiguration) -> None:
     if analyzed:
         require_qsub()
     stage_kubernetes_s3_run(args)
-    run_s3_kubernetes_emulation(args)
-    wait_for_emulation_upload(args, run_prefix, access)
+    run_emulation_attempts(args, run_prefix, access)
 
     if not analyzed:
         print(f"[full-run] Completed emulation only; artifacts under {run_prefix}/")
         return
     wait_for_pbs_graph(args, plan, submit_s3_pbs_graph(args), run_prefix, access)
     print_full_run_completed(run_prefix)
+
+
+def run_emulation_attempts(args: PipelineConfiguration, run_prefix: str, access: S3Access) -> None:
+    """Run the emulation Job until it uploads, at most ``emulation_retries`` times more after a failure.
+
+    Only a failed or timed-out upload is retried: a Job that could not be created is a
+    configuration or permission problem that another attempt would repeat. Each attempt
+    gets the whole ``emulation_timeout``.
+    """
+    attempts = args.emulation_retries + 1
+    for attempt in range(1, attempts + 1):
+        if attempt > 1:
+            prepare_emulation_retry(args, run_prefix, access, failed_attempt=attempt - 1)
+            print(f"[full-run] Starting emulation attempt {attempt} of {attempts}")
+        run_s3_kubernetes_emulation(args)
+        try:
+            wait_for_emulation_upload(args, run_prefix, access)
+        except ArtifactTransportError as error:
+            if attempt == attempts:
+                raise
+            print(f"[full-run] Emulation attempt {attempt} of {attempts} failed: {error}", file=sys.stderr)
+            continue
+        return
 
 
 def wait_for_emulation_upload(args: PipelineConfiguration, run_prefix: str, access: S3Access) -> None:

@@ -13,6 +13,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -27,6 +28,9 @@ S3_UPLOADER_RESOURCE_LIMITS = {"cpu": "500m", "memory": "512Mi"}
 S3_JOB_TTL_SECONDS_AFTER_FINISHED = 3600
 S3_JOB_START_TIMEOUT_SECONDS = 1800
 S3_JOB_DEADLINE_GRACE_SECONDS = 60
+# How long a retried emulation waits for the failed attempt's objects to be collected.
+RUN_RESOURCES_GONE_TIMEOUT_SECONDS = 900
+RUN_RESOURCES_POLL_SECONDS = 5
 # Every S3 emulation Job carries both labels; the emulator labels its own pods with the run ID.
 S3_EMULATION_APP_LABEL = "coinjoin-s3"
 RUN_ID_LABEL = "coinjoin.run-id"
@@ -176,15 +180,54 @@ def require_unused_run_id(kubeconfig_path: Path, namespace: str, run_id: str, *,
     same ID would share its Job, Secret and emulator pods with the first one, and both the
     cleanup and the Lab's overview select by this label. It runs before anything is created.
     """
-    kinds = "jobs.batch,pods" + (",secrets" if secrets else "")
-    found = _preflight(
-        kubeconfig_path, "get", kinds, "--selector", f"{RUN_ID_LABEL}={run_id}", "-o", "name", namespace=namespace
-    )
+    found = _preflight(kubeconfig_path, *_run_id_objects_query(run_id, secrets=secrets), namespace=namespace)
     taken = [line.strip() for line in found.splitlines() if line.strip()]
     if taken:
         raise ValueError(
             f"run ID {run_id} is already in use in namespace {namespace} ({', '.join(taken)}); choose another run ID"
         )
+
+
+def _run_id_objects_query(run_id: str, *, secrets: bool, services: bool = False) -> tuple[str, ...]:
+    """``kubectl get`` arguments naming the objects of these kinds that carry the run ID."""
+    kinds = "jobs.batch,pods" + (",services" if services else "") + (",secrets" if secrets else "")
+    return ("get", kinds, "--selector", f"{RUN_ID_LABEL}={run_id}", "-o", "name")
+
+
+def wait_until_run_id_unused(
+    kubeconfig_path: Path,
+    namespace: str,
+    run_id: str,
+    *,
+    secrets: bool,
+    timeout_seconds: float = RUN_RESOURCES_GONE_TIMEOUT_SECONDS,
+    poll_seconds: float = RUN_RESOURCES_POLL_SECONDS,
+) -> None:
+    """Wait until no object in the namespace carries the run ID, as ``require_unused_run_id`` demands.
+
+    A deleted Job takes its pods and the emulator's pods and services with it only as the
+    garbage collector gets to them. Services count here too: the next attempt creates the
+    emulator's services under the same names. A refused listing ends the wait at once; any
+    other kubectl error is inconclusive and the wait goes on until the deadline.
+    """
+    query = _run_id_objects_query(run_id, secrets=secrets, services=True)
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            result = kubectl(kubeconfig_path, *query, namespace=namespace)
+        except FileNotFoundError as error:
+            raise RuntimeError("kubectl is required to wait for the failed emulation's objects") from error
+        left = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+        if result.returncode == 0 and not left:
+            return
+        if result.returncode and "forbidden" in _output(result).lower():
+            raise RuntimeError(f"cannot list the objects of run {run_id} in namespace {namespace}: {_output(result)}")
+        if time.monotonic() >= deadline:
+            details = ", ".join(left) if result.returncode == 0 else _output(result)
+            raise RuntimeError(
+                f"objects of run {run_id} are still in namespace {namespace} after {timeout_seconds:g} s: {details}"
+            )
+        time.sleep(poll_seconds)
 
 
 def run_labels(run_id: str, owner: str | None = None) -> dict[str, str]:

@@ -150,6 +150,10 @@ HELP = {
     ),
     "explorer_source": "CoinJoin Explorer's cj_browser directory; with explorer_uri the job also renders its page",
     "emulation_timeout": "seconds to wait for the emulation before giving up",
+    "emulation_retries": (
+        "S3 full-run: how many times a failed or timed-out emulation runs again under the same run ID; "
+        "each failed attempt moves to .pipeline/attempts/<n>/ of the run prefix"
+    ),
     "stage_exporters": "always upload the exporters into the S3 run prefix, even when no PBS stage needs them",
     "kubernetes.namespace": "namespace of the run's Kubernetes resources",
     "kubernetes.reuse_namespace": "use an existing namespace instead of creating and deleting one",

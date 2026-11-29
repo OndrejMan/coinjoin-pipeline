@@ -346,7 +346,10 @@ cjp run s3-full-run.yaml --run-id '<id>'
 
 The orchestrator refuses a run ID whose bucket prefix contains any object,
 cancels dependent mappings/report jobs if a prerequisite fails, and prints `kubectl`
-diagnostics if the emulation fails. A still-running sibling analyzer job is
+diagnostics if the emulation fails. With `emulation_retries: N` (default 0) a
+failed or timed-out emulation runs again under the same run ID, at most N times;
+each failed attempt's artifacts move to `.pipeline/attempts/<attempt>/` of the
+run prefix. A still-running sibling analyzer job is
 deliberately left in place on failure — its results upload to the bucket
 independently and remain usable; cancel it with `qdel` if they are not needed. `parallel`
 and a full-run `blocksci.script` are not supported in S3 mode. Optional

@@ -342,6 +342,7 @@ class PipelineConfiguration(ConfigurationModel):
     # CoinJoin Explorer's cj_browser directory on this host; the job then also renders its offline page.
     explorer_source: str | None = option(None)
     emulation_timeout: int = option(21600, minimum=1)
+    emulation_retries: int = option(0, minimum=0, actions=("full-run",))
     kubernetes: KubernetesConfiguration = field(default_factory=KubernetesConfiguration)
     artifacts: ArtifactConfiguration = field(default_factory=ArtifactConfiguration)
     images: ImageConfiguration = field(default_factory=ImageConfiguration)
