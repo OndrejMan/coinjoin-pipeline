@@ -300,6 +300,8 @@ core getblockhash 0 >"$work/recovered-genesis.txt"
 seed_stop recovery
 "$python" "$repo/tests/support/mainnet_sync_e2e.py" guard "$work" "$mode" "$max_data_mb"
 "$python" "$repo/tests/support/mainnet_sync_e2e.py" final "$work" "$token" "$mode" "$next_target"
+# Nothing reads the recovered copies again; on mainnet they hold ~50 GB the later generations need.
+rm -rf "$work/recovered" "$work/recovered-index"
 # Multijob storage expires: with the whole working dataset gone, job 0 restores it from S3.
 s5 ls 's3://local-mainnet-sync/blocks/*' >"$work/blocks-before-restore.txt"
 rm -rf "$work/data" "$work/index"
