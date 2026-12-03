@@ -102,7 +102,8 @@ PBS_UNIFIED_REPORT_LOCAL_IMAGE="${PBS_UNIFIED_REPORT_LOCAL_IMAGE:-$(tr -d '[:spa
 PBS_IMAGE_ARGS=()
 
 SCENARIO="${SCENARIO:-overactive-local.json}"
-EXPECTED_SCENARIO="overactive-local"
+# The report names the run after the scenario's own "name" field.
+EXPECTED_SCENARIO="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["name"])' "${PROJECT_DIR}/scenarios/${SCENARIO}")"
 EXPECTED_COINJOIN_TYPE="wasabi2"
 RUN_ID="e2e-$(TZ=Europe/Prague date +%Y%m%dt%H%M%S%Z)-$$"
 BUCKET="coinjoin-e2e"
