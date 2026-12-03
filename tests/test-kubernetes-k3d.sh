@@ -300,7 +300,10 @@ for wallet in scenario.get("wallets", []):
 for version in sorted(versions):
     print(f"{image_prefix}wasabi-client:{version}")
 
-if any(version >= "2.6.0" for version in versions):
+# "latest" runs a coordinator and no backend (manager/wasabi_backend_factory.py).
+if "latest" in versions:
+    print(f"{image_prefix}wasabi-coordinator:latest")
+elif any(version >= "2.6.0" for version in versions):
     print(f"{image_prefix}wasabi-backend:2.6.0")
     print(f"{image_prefix}wasabi-coordinator:2.6.0")
 else:

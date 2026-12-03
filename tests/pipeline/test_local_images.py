@@ -30,6 +30,8 @@ def run_helper(tmp_path, command, *, failure="", skip=""):
         "wasabi-backend/2.0.4",
         "wasabi-backend/2.6.0",
         "wasabi-coordinator/2.6.0",
+        "wasabi-clients/latest",
+        "wasabi-coordinator/latest",
     ):
         directory = emulator / "containers" / context
         directory.mkdir(parents=True, exist_ok=True)
@@ -225,6 +227,13 @@ def test_run_all_keeps_the_experiment_used_by_the_launch_command(tmp_path):
                 "wasabi-client:2.6.0",
                 "wasabi-backend:2.6.0",
                 "wasabi-coordinator:2.6.0",
+            ],
+        ),
+        (
+            {"default_version": "latest"},
+            [
+                "wasabi-client:latest",
+                "wasabi-coordinator:latest",
             ],
         ),
     ],

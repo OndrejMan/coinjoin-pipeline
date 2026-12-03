@@ -39,8 +39,11 @@ if scenario.get("distributor_version"):
 versions.update(wallet["version"] for wallet in scenario.get("wallets", []) if wallet.get("version"))
 for version in sorted(versions):
     print(f"wasabi-client:{version} wasabi-clients/{version}")
-# Match the emulator's backend architecture selection across all client versions.
-if any(version >= "2.6.0" for version in versions):
+# Match the emulator's backend architecture selection across all client versions
+# (manager/wasabi_backend_factory.py): "latest" runs a coordinator and no backend.
+if "latest" in versions:
+    print("wasabi-coordinator:latest wasabi-coordinator/latest")
+elif any(version >= "2.6.0" for version in versions):
     print("wasabi-backend:2.6.0 wasabi-backend/2.6.0")
     print("wasabi-coordinator:2.6.0 wasabi-coordinator/2.6.0")
 else:
