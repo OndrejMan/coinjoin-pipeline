@@ -226,6 +226,142 @@ def test_stop_saves_pod_logs_deletes_labelled_resources_and_cancels_every_job(tm
     ]
 
 
+def _s3_arguments(tmp_path: Path) -> list[str]:
+    credentials = tmp_path / "credentials"
+    credentials.write_text("")
+    return [
+        "--artifact-uri", "s3://bucket/runs", "--s3-endpoint-url", "https://s3.example",
+        "--s3-credentials-file", str(credentials), "--s3-profile", "coinjoin",
+    ]  # fmt: skip
+
+
+def test_stop_cancels_the_driving_job_first_and_reads_the_stages_again_once_it_is_gone(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The frontend records only the driving job; a stage it submits while stop runs must not escape."""
+    _record(tmp_path, "run-1", "conductor", "10.pbs-m1.metacentrum.cz")
+    events: list[str] = []
+    listed = iter(
+        [
+            {"conductor": "10.pbs-m1.metacentrum.cz", "blocksci": "11.pbs-m1.metacentrum.cz"},
+            # Submitted between the first read and the conductor's end.
+            {
+                "conductor": "10.pbs-m1.metacentrum.cz",
+                "blocksci": "11.pbs-m1.metacentrum.cz",
+                "unified-report": "12.pbs-m1.metacentrum.cz",
+            },
+        ]
+    )
+
+    def s3_job_ids(access, prefix):
+        events.append("read")
+        return next(listed)
+
+    states = iter(["R", "E", None])
+
+    def qstat_job_state(job_id):
+        events.append("qstat")
+        return next(states) or "MISSING"
+
+    def run(command, **_kwargs):
+        if command[0] == "qdel":
+            events.append(f"qdel {command[1].split('.')[0]}")
+        elif "delete" in command:
+            events.append("kubectl delete")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("coinjoin_pipeline.run_records.s3_job_ids", s3_job_ids)
+    monkeypatch.setattr(stop, "qstat_job_state", qstat_job_state)
+    monkeypatch.setattr(stop.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+
+    code = stop.main(["--run-id", "run-1", "--namespace", "ns", "--json", *_s3_arguments(tmp_path)], runs_root=tmp_path)
+
+    assert code == 0
+    assert events == [
+        "read", "qdel 10", "qstat", "qstat", "qstat", "read", "kubectl delete", "qdel 11", "qdel 12",
+    ]  # fmt: skip
+    assert json.loads(capsys.readouterr().out)["cancelled"] == {
+        "conductor": "10.pbs-m1.metacentrum.cz",
+        "blocksci": "11.pbs-m1.metacentrum.cz",
+        "unified-report": "12.pbs-m1.metacentrum.cz",
+    }
+
+
+def test_stop_copies_the_saved_pod_logs_to_the_runs_prefix(tmp_path, commands, monkeypatch, capsys) -> None:
+    """The frontend's disk is not where a stopped run's evidence should live alone."""
+    copied: list[tuple[str, str]] = []
+    monkeypatch.setattr("coinjoin_pipeline.run_records.s3_job_ids", lambda access, prefix: {})
+    monkeypatch.setattr(
+        stop, "upload_s3_file", lambda access, source, uri, **_options: copied.append((source.read_text(), uri))
+    )
+    log = tmp_path / "stop-pods.log"
+
+    arguments = ["--run-id", "run-1", "--namespace", "ns", "--save-pod-logs", str(log), "--json"]
+    code = stop.main([*arguments, *_s3_arguments(tmp_path)], runs_root=tmp_path)
+
+    assert code == 0
+    assert copied == [("pod log\n", "s3://bucket/runs/run-1/.pipeline/conductor/stop-pods.log")]
+    assert json.loads(capsys.readouterr().out)["warnings"] == []
+
+
+def test_stop_stays_complete_when_the_pod_logs_cannot_be_copied(tmp_path, commands, monkeypatch, capsys) -> None:
+    def refuse(*_arguments, **_options):
+        raise stop.ArtifactTransportError("endpoint down")
+
+    monkeypatch.setattr("coinjoin_pipeline.run_records.s3_job_ids", lambda access, prefix: {})
+    monkeypatch.setattr(stop, "upload_s3_file", refuse)
+
+    arguments = ["--run-id", "run-1", "--namespace", "ns", "--save-pod-logs", str(tmp_path / "pods.log"), "--json"]
+    code = stop.main([*arguments, *_s3_arguments(tmp_path)], runs_root=tmp_path)
+
+    assert code == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["complete"] is True
+    assert "were not copied to s3://bucket/runs/run-1/.pipeline/conductor/stop-pods.log" in result["warnings"][0]
+
+
+def test_stop_is_incomplete_while_the_cancelled_driving_job_is_still_listed(tmp_path, monkeypatch, capsys) -> None:
+    _record(tmp_path, "run-1", "conductor", "10.pbs-m1.metacentrum.cz")
+    monkeypatch.setattr(stop, "qstat_job_state", lambda job_id: "R")
+    monkeypatch.setattr(stop.time, "sleep", lambda _seconds: None)
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr(stop.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 0, "", ""))
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+
+    code = stop.main(["--run-id", "run-1", "--pbs-only", "--json"], runs_root=tmp_path)
+
+    assert code != 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["complete"] is False
+    assert "PBS still lists job 10.pbs-m1.metacentrum.cz after qdel" in result["warnings"][0]
+
+
+def test_a_driving_job_slow_to_leave_still_leaves_the_run_cleaned_up_within_the_frontends_limit(
+    tmp_path, commands, monkeypatch, capsys
+) -> None:
+    """The Lab's frontend ends a stop after 110 s: the wait ends well before and the cleanup still runs."""
+    _record(tmp_path, "run-1", "conductor", "10.pbs-m1.metacentrum.cz")
+    _record(tmp_path, "run-1", "blocksci", "11.pbs-m1.metacentrum.cz")
+    clock = [0.0]
+    monkeypatch.setattr(stop, "qstat_job_state", lambda job_id: "E")
+    monkeypatch.setattr(stop.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(stop.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    code = stop.main(["--run-id", "run-1", "--namespace", "ns", "--json"], runs_root=tmp_path)
+
+    assert code != 0
+    result = json.loads(capsys.readouterr().out)
+    assert "PBS still lists job 10.pbs-m1.metacentrum.cz after qdel" in result["warnings"][0]
+    # A minute at most, so that the cleanup below fits in the frontend's 110 s.
+    assert clock[0] <= 60
+    assert any("delete" in command for command in commands)
+    assert ["qdel", "11.pbs-m1.metacentrum.cz"] in commands
+    assert result["cancelled"]["blocksci"] == "11.pbs-m1.metacentrum.cz"
+
+
 def test_stop_counts_finished_jobs_as_cancelled_and_reports_real_failures(tmp_path, monkeypatch, capsys) -> None:
     _record(tmp_path, "run-1", "blocksci", "11.pbs-m1.metacentrum.cz")
     _record(tmp_path, "run-1", "unified-report", "12.pbs-m1.metacentrum.cz")

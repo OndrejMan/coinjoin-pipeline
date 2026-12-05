@@ -1,8 +1,9 @@
-"""Stop one run: delete its Kubernetes resources and cancel every recorded PBS job.
+"""Stop one run: cancel the job that drives it, delete its Kubernetes resources and cancel every recorded PBS job.
 
-This is the cleanup half of stopping. A process that still drives the run (a
-``cjp run`` waiting for markers) is not signalled; stop it first, or it reports
-the cancelled stages as failures.
+The driving job of a full-run goes first and the command waits until PBS no longer
+lists it: a conductor that is still alive could submit a stage after this command read
+the run's records. A driving process that is not a PBS job (a ``cjp run`` of another
+action waiting in a shell) is not signalled; stop it first.
 """
 
 from __future__ import annotations
@@ -10,32 +11,85 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from exporters.artifact_paths import CONDUCTOR_STAGE
+
 from .console import EXIT_FAILURE, EXIT_OK, fail
 from .execution.kubernetes import RUN_ID_LABEL, kubectl, kubectl_command, resolve_kubeconfig
-from .execution.pbs.submission import qdel_error
+from .execution.pbs.status import LEFT_SCHEDULER, job_phase
+from .execution.pbs.submission import qdel_error, qstat_job_state
+from .execution.probes import PROBE_TERMINAL
 from .run_records import RUN_RESOURCE_TYPES, add_namespace_argument, add_record_arguments, recorded_jobs
 from .run_ids import validate_run_id
+from .storage.s3 import (
+    ArtifactTransportError,
+    S3Access,
+    add_s3_arguments,
+    conductor_uri,
+    run_prefix_uri,
+    s3_arguments_access,
+    upload_s3_file,
+)
+
+#: How long the stop waits for a cancelled driving job to leave the scheduler. It ends in
+#: seconds as a rule, but MetaCentrum's oven queue gives it 120 s between SIGTERM and
+#: SIGKILL, and the Lab's frontend ends the whole stop after 110 s (scenario-lab
+#: server/frontend_remote.py). So the wait ends after a minute: the Kubernetes resources and
+#: the stages are then cleaned up all the same, and only the result says to stop again.
+CONDUCTOR_STOP_TIMEOUT_SECONDS = 60
+CONDUCTOR_STOP_POLL_SECONDS = 3
+#: The pod logs saved by a stop, beside the driving job's own records in the run's prefix.
+STOP_POD_LOGS = "stop-pods.log"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="coinjoin-pipeline stop",
         description=(
-            "Delete the run's labelled Kubernetes resources and qdel every PBS job recorded in "
-            "<runs-root>/<run-id>/.pbs/. Artifacts in S3 and the run directory are kept."
+            "Cancel the PBS job driving the run, delete the run's labelled Kubernetes resources and "
+            "qdel every PBS job recorded in <runs-root>/<run-id>/.pbs/ and, with --artifact-uri, in "
+            "the run's S3 prefix. Artifacts in S3 and the run directory are kept."
         ),
     )
     parser.add_argument("--run-id", required=True, help="Run to stop.")
     add_namespace_argument(parser)
     parser.add_argument("--pbs-only", action="store_true", help="Cancel PBS jobs only; leave Kubernetes alone.")
     parser.add_argument(
-        "--save-pod-logs", type=Path, help="Append the run's pod logs to this file before deleting the pods."
+        "--save-pod-logs",
+        type=Path,
+        help="Append the run's pod logs to this file before deleting the pods; with --artifact-uri "
+        f"the file is also copied to the run's prefix as .pipeline/conductor/{STOP_POD_LOGS}.",
+    )
+    add_s3_arguments(
+        parser,
+        "S3 run root: also cancel the jobs the run recorded only in its prefix, as the stages "
+        "its driving job submitted (default: $ARTIFACT_URI).",
     )
     add_record_arguments(parser)
     return parser
+
+
+def _left_scheduler(job_id: str) -> bool | None:
+    """Whether PBS no longer runs the job; None when qstat cannot tell."""
+    state = qstat_job_state(job_id)
+    if state is None:
+        return None
+    return state == LEFT_SCHEDULER or job_phase(state) == PROBE_TERMINAL
+
+
+def _wait_until_left_scheduler(job_id: str) -> bool:
+    """Wait for a cancelled job to end; False when it is still listed or qstat stopped answering."""
+    deadline = time.monotonic() + CONDUCTOR_STOP_TIMEOUT_SECONDS
+    while True:
+        left = _left_scheduler(job_id)
+        if left:
+            return True
+        if left is None or time.monotonic() >= deadline:
+            return False
+        time.sleep(CONDUCTOR_STOP_POLL_SECONDS)
 
 
 def _save_pod_logs(kubeconfig: Path, namespace: str, run_id: str, path: Path) -> str | None:
@@ -94,8 +148,32 @@ class StopResult:
         return {"runId": self.run_id, "complete": self.complete, "cancelled": self.cancelled, "warnings": self.warnings}
 
 
+def _stop_conductor(result: StopResult, job_id: str) -> None:
+    """Cancel the driving job and wait until it can no longer submit a stage."""
+    error = qdel_error(job_id)
+    if error:
+        result.fail(f"{CONDUCTOR_STAGE}: {error}")
+        return
+    result.cancelled[CONDUCTOR_STAGE] = job_id
+    if not _wait_until_left_scheduler(job_id):
+        result.fail(
+            f"{CONDUCTOR_STAGE}: PBS still lists job {job_id} after qdel; a stage it submits now "
+            "is not cancelled, run stop again"
+        )
+
+
 def stop_run(args: argparse.Namespace, roots: list[Path]) -> StopResult:
     result = StopResult(validate_run_id(args.run_id))
+    s3: tuple[S3Access, str] | None = None
+    if args.artifact_uri:
+        artifact_uri, access = s3_arguments_access(args)
+        s3 = (access, artifact_uri)
+    jobs, job_warnings = recorded_jobs([result.run_id], roots, s3, merge_s3=True)
+    conductor = jobs[result.run_id].get(CONDUCTOR_STAGE)
+    if conductor:
+        _stop_conductor(result, conductor)
+        # Read again: the conductor may have submitted a stage between the first read and its end.
+        jobs, job_warnings = recorded_jobs([result.run_id], roots, s3, merge_s3=True)
     if not args.pbs_only:
         kubeconfig = resolve_kubeconfig(args.kubeconfig)
         if args.save_pod_logs is not None:
@@ -103,13 +181,20 @@ def stop_run(args: argparse.Namespace, roots: list[Path]) -> StopResult:
             if warning:
                 # The logs are evidence, not cleanup: a failed copy leaves the stop complete.
                 result.warnings.append(warning)
+            if s3 is not None and args.save_pod_logs.is_file():
+                uri = conductor_uri(run_prefix_uri(s3[1], result.run_id), STOP_POD_LOGS)
+                try:
+                    upload_s3_file(s3[0], args.save_pod_logs, uri, timeout=60)
+                except ArtifactTransportError as transport_error:
+                    result.warnings.append(f"The saved pod logs were not copied to {uri}: {transport_error}")
         error = _delete_resources(kubeconfig, args.namespace, result.run_id)
         if error:
             result.fail(error)
-    jobs, job_warnings = recorded_jobs([result.run_id], roots)
     for warning in job_warnings:
         result.fail(warning)
     for stage, job_id in jobs[result.run_id].items():
+        if stage == CONDUCTOR_STAGE:
+            continue
         error = qdel_error(job_id)
         if error:
             result.fail(f"{stage}: {error}")
