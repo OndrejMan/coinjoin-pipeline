@@ -7,13 +7,15 @@ write_s3_credentials
 # "DIR .pipeline/" row if it does not. Matching on `.pipeline` alone covers both;
 # nothing else the pipeline writes carries that string. The launch record is
 # matched only at the prefix root, where both shapes list it by its bare name,
-# and a genuinely reused prefix still shows its own rows.
+# and a genuinely reused prefix still shows its own rows. The Scenario Lab keeps
+# its records and notes under .lab/ at the prefix root and may write them while
+# the Job starts, so that directory is expected too.
 set +e
 listing="$(s5 ls "$ARTIFACT_URI/$RUN_ID/*" 2>&1)"
 status=$?
 set -e
 if [ "$status" -eq 0 ]; then
-  unexpected="$(printf '%s\n' "$listing" | grep -v -e '\.pipeline' -e ' research_manifest\.json$' || true)"
+  unexpected="$(printf '%s\n' "$listing" | grep -v -e '\.pipeline' -e ' research_manifest\.json$' -e '[[:space:]]\.lab/' || true)"
   if [ -n "$unexpected" ]; then
     echo "run prefix $ARTIFACT_URI/$RUN_ID/ already contains artifacts; choose a fresh --run-id" >&2
     printf '%s\n' "$unexpected" >&2

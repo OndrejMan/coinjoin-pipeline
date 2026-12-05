@@ -625,6 +625,18 @@ def test_prefix_preflight_accepts_the_launch_record_beside_the_exporters() -> No
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("row", ["2026/12/05 17:52:45  5549  .lab/launch.json", "                 DIR  .lab/"])
+def test_prefix_preflight_accepts_the_labs_records(row: str) -> None:
+    # The Lab may back up its launch record or a note while the Job starts (2026-12-05 on MetaCentrum).
+    result = run_prefix_preflight(STAGED_KEYS_LISTING + row + "\n")
+    assert result.returncode == 0, result.stderr
+
+
+def test_prefix_preflight_rejects_a_lab_directory_below_the_prefix_root() -> None:
+    result = run_prefix_preflight(STAGED_KEYS_LISTING + "2026/07/26 04:00:00  512  old/.lab/launch.json\n")
+    assert result.returncode == 1
+
+
 def test_prefix_preflight_rejects_a_launch_record_below_the_prefix_root() -> None:
     result = run_prefix_preflight(STAGED_KEYS_LISTING + "2026/07/26 04:00:00  512  old/research_manifest.json\n")
     assert result.returncode == 1
