@@ -10,7 +10,7 @@ from coinjoin_pipeline.paths import EXPORTERS_ROOT
 from coinjoin_pipeline.storage.s3 import validate_artifact_uri
 
 from .defaults import PBSResources
-from .validation import PBSError, require_safe_pbs_resources
+from .validation import PBSError, require_safe_pbs_resources, require_safe_pbs_vnode
 
 if TYPE_CHECKING:
     from coinjoin_pipeline.configuration import MappingsConfiguration
@@ -91,7 +91,12 @@ def launcher(module: str) -> str:
 
 
 def directives(
-    job_name: str, resources: PBSResources, multijob: str | None = None, output: str = "localhost:/dev/null"
+    job_name: str,
+    resources: PBSResources,
+    multijob: str | None = None,
+    output: str = "localhost:/dev/null",
+    *,
+    vnode: str | None = None,
 ) -> str:
     """The ``#PBS`` header: one chunk with the requested resources, stdout and stderr joined into output.
 
@@ -104,11 +109,16 @@ def directives(
     select = (
         f"select=1:ncpus={resources.ncpus}:mem={resources.mem}:scratch_{resources.scratch_type}={resources.scratch}"
     )
+    if multijob is not None:
+        select += f":multijob={multijob}"
+    if vnode is not None:
+        require_safe_pbs_vnode(vnode)
+        select += f":vnode={vnode}"
     return "\n".join(
         (
             "#!/bin/bash",
             f"#PBS -N {job_name}",
-            f"#PBS -l {select}{f':multijob={multijob}' if multijob else ''}",
+            f"#PBS -l {select}",
             f"#PBS -l walltime={resources.walltime}",
             "#PBS -j oe",
             f"#PBS -o {output}",

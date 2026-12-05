@@ -324,6 +324,10 @@ script is bound read-only from shared
 independent PBS job; its termination marker describes notebook shutdown, not
 completion of the standard analysis graph.
 
+For `blocksci.task: notebook`, an optional `blocksci.notebook_vnode` adds
+`vnode=<name>` to the PBS resource selection. PBS can start the job only on
+that vnode when it has the requested resources. By default PBS chooses the vnode.
+
 Notebook connection details are also published privately under
 `<run-prefix>/.notebook/connection.json` while the job runs. The worker checks
 the run ID and PBS job ID before publication and removes the object on shutdown;

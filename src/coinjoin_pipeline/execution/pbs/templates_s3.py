@@ -512,6 +512,7 @@ def render_blocksci_analyze_s3_pbs(
         },
         job="blocksci-analysis",
         multijob=multijob,
+        vnode=blocksci.notebook_vnode if mode == "blocksci-notebook" else None,
         extra_files=(NOTEBOOK_SERVER,) if mode == "blocksci-notebook" else (),
     )
 
@@ -548,6 +549,7 @@ def render_python_stage(
     *,
     job: str | None = None,
     multijob: str | None = None,
+    vnode: str | None = None,
     extra_files: tuple[Path, ...] = (),
     named_files: dict[str, str] | None = None,
 ) -> str:
@@ -585,7 +587,7 @@ def render_python_stage(
     }
     return "\n".join(
         (
-            directives(stage.replace("-", "_") + "_s3", resources, multijob),
+            directives(stage.replace("-", "_") + "_s3", resources, multijob, vnode=vnode),
             "set -euo pipefail",
             'test -n "${SCRATCHDIR:-}" || { echo "SCRATCHDIR is not set" >&2; exit 1; }',
             'JOB="$SCRATCHDIR/.stage-runtime"',

@@ -130,6 +130,7 @@ class BlockSciConfiguration(ConfigurationModel):
     script: str | None = option(None)
     cache_source_run_id: str | None = option(None)
     notebook_port: int = option(8888, minimum=1)
+    notebook_vnode: str | None = option(None, actions=("pbs-from-s3",))
     notebooks_dir: str | None = option(None)
     external_bitcoin_datadir: str | None = option(None)
     bitcoin_blocks_uri: str | None = option(None)

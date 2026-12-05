@@ -210,6 +210,7 @@ HELP = {
     "blocksci.script": "Python script run over the parsed index (local analyze, or blocksci.task script)",
     "blocksci.cache_source_run_id": "run whose BlockSci index cache this task reads",
     "blocksci.notebook_port": "preferred Jupyter port of blocksci.task notebook (1024-65535)",
+    "blocksci.notebook_vnode": "require this PBS vnode for blocksci.task notebook",
     "blocksci.notebooks_dir": "notebook directory of blocksci.task notebook",
     "blocksci.external_bitcoin_datadir": "Bitcoin datadir to parse (reusable parse or cached update)",
     "blocksci.bitcoin_blocks_uri": "S3 prefix of a bitcoin-block-archive to parse (reusable parse or cached update)",

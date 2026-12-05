@@ -312,6 +312,7 @@ def _blocksci_task_errors(config: PipelineConfiguration, stages: _PbsStages) -> 
         for path, value in (
             ("blocksci.notebooks_dir", blocksci.notebooks_dir),
             ("blocksci.notebook_port", blocksci.notebook_port),
+            ("blocksci.notebook_vnode", blocksci.notebook_vnode),
         ):
             if _supplied(config, path, value):
                 errors.append(f"{path} requires blocksci.task notebook")

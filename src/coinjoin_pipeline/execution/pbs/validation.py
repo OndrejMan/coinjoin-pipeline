@@ -43,6 +43,12 @@ SAFE_TEMPLATE_PATH_RE = re.compile(r"^[A-Za-z0-9/._+:@-]+$")
 SAFE_PBS_SIZE_RE = re.compile(r"^[1-9][0-9]*(?:b|kb|mb|gb|tb)$", re.IGNORECASE)
 SAFE_IMAGE_RE = re.compile(r"^[A-Za-z0-9/._+:@%=-]+$")
 SAFE_PBS_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+PBS_VNODE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:\[[0-9]+\])?")
+
+
+def require_safe_pbs_vnode(vnode: str) -> None:
+    if not PBS_VNODE_RE.fullmatch(vnode):
+        raise PBSError(f"Invalid PBS vnode name: {vnode!r}")
 
 
 def require_safe_template_path(path: Path, description: str) -> None:

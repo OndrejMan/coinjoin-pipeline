@@ -222,3 +222,15 @@ def test_a_configuration_renders_the_stored_jobs(name, tmp_path):
 
 def test_every_stored_file_belongs_to_a_case():
     assert {path.stem for path in STORED.glob("*.json")} == {*EXAMPLES, *CASES}
+
+
+def test_notebook_can_require_one_pbs_vnode(tmp_path):
+    path = tmp_path / "notebook.yaml"
+    path.write_text(yaml.safe_dump(CASES["notebook-over-the-index-in-place"]), encoding="utf-8")
+    command = ["run", str(path), "--set", "blocksci.notebook_vnode=compute-01[0]"]
+    job = render(command, tmp_path)["blocksci-notebook"]
+    line = next(line for line in job["directives"] if line.startswith("#PBS -l select="))
+    assert line.endswith(":multijob=brno:vnode=compute-01[0]")
+
+    with pytest.raises(templates_s3.PBSError, match="Invalid PBS vnode"):
+        render(["run", str(path), "--set", "blocksci.notebook_vnode=^compute-01"], tmp_path)
