@@ -203,9 +203,9 @@ class PBSConductorConfiguration(ConfigurationModel):
     # Site-specific: environment modules the job loads on its node first, for what the node lacks
     # beside its Python, s5cmd and PBS client (MetaCentrum's oven: kubectl/1.22.2).
     modules: tuple[str, ...] = option(())
-    # On MetaCentrum's oven node PBS killed a 150 MB job at 170 MB, 30 s in, while kubectl from the
-    # module applied the emulation Job (2026-12-05; locally the whole job peaked at 87 MB).
-    mem: str = option("500mb")
+    # On MetaCentrum's oven node the job takes 140-175 MB whatever the run (local PBS counts 87 MB):
+    # PBS killed a 150 MB job at 170 MB, and a full run finished within 250 MB (2026-12-05).
+    mem: str = option("250mb")
     walltime: str | None = option(None)
 
 

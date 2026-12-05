@@ -208,8 +208,9 @@ The launching command (`s3_conductor.launch_s3_full_run`) runs steps 1 and 2 and
   has neither this host's environment nor its `.git`, so nothing is decided there again;
 - refuses a run ID whose prefix already holds a bundle;
 - submits the conductor (`conductor.sh`, queue `pbs.conductor.queue`, memory and walltime
-  `pbs.conductor.mem` and `.walltime`; the default memory is 500 MB: on MetaCentrum's
-  `oven` PBS killed a 150 MB job at 170 MB while `kubectl` applied the emulation Job; the default walltime covers every emulation attempt
+  `pbs.conductor.mem` and `.walltime`; the default memory is 250 MB: on MetaCentrum's
+  `oven` the job takes 140–175 MB whatever the run, PBS killed it at 150 MB and a full run
+  finished within 250 MB; the default walltime covers every emulation attempt
   and every stage with its queue margin, at most 720 h) and records its job ID like a
   stage's, in `.pbs/conductor.jobid` and in `.pipeline/conductor/jobid`;
 - follows the job to its terminal marker and prints its log, or returns at once with
