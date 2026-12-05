@@ -8,12 +8,14 @@ import pytest
 
 from coinjoin_pipeline import status, stop
 
-QSTAT = """Job Id: 11.pbs-m1.metacentrum.cz
-    Job_Name = blocksci
-    job_state = R
-Job Id: 12.pbs-m1.metacentrum.cz
-    Job_Name = report
-    job_state = H
+# qstat -w -u on OpenPBS 23.06: a header, then one row per listed job.
+QSTAT = """
+pbs-m1.metacentrum.cz:
+                                                                                                   Req'd  Req'd   Elap
+Job ID                         Username        Queue           Jobname         SessID   NDS  TSK   Memory Time  S Time
+------------------------------ --------------- --------------- --------------- -------- ---- ----- ------ ----- - -----
+11.pbs-m1.metacentrum.cz       alice           q_2h            blocksci           20795    1     1    2gb 02:00 R 00:18
+12.pbs-m1.metacentrum.cz       alice           q_2h            report               --     1     1    2gb 02:00 H   --
 """
 JOBS = {
     "items": [
@@ -130,6 +132,39 @@ def test_status_takes_s3_job_ids_only_for_runs_without_a_local_record(tmp_path, 
     assert report["warnings"] == [
         "Invalid PBS job ID in s3://bucket/runs/run-2/.pbs/report.jobid; check that job manually."
     ]
+
+
+def test_status_refresh_records_merges_s3_job_ids_and_writes_the_missing_ones(
+    tmp_path, commands, monkeypatch, capsys
+) -> None:
+    """The frontend that launched a run records only its driving job; the stages are in S3."""
+    _record(tmp_path, "run-1", "conductor", "10.pbs-m1.metacentrum.cz")
+    _record(tmp_path, "run-1", "blocksci", "8.pbs-m1.metacentrum.cz")
+    credentials = tmp_path / "credentials"
+    credentials.write_text("")
+    monkeypatch.setattr(
+        "coinjoin_pipeline.run_records.s3_job_ids",
+        lambda access, prefix: {
+            "conductor": "10.pbs-m1.metacentrum.cz",
+            # Resubmitted by a resume: the local copy is the stale one.
+            "blocksci": "11.pbs-m1.metacentrum.cz",
+            "unified-report": "12.pbs-m1.metacentrum.cz",
+        },
+    )
+    s3 = ["--artifact-uri", "s3://bucket/runs", "--s3-endpoint-url", "https://s3.example"]
+    s3 += ["--s3-credentials-file", str(credentials), "--s3-profile", "coinjoin"]
+
+    status.main(["--run-id", "run-1", "--refresh-records", *s3, "--json", "--no-kubernetes"], runs_root=tmp_path)
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["runs"]["run-1"]["jobIds"] == {
+        "blocksci": "11.pbs-m1.metacentrum.cz",
+        "conductor": "10.pbs-m1.metacentrum.cz",
+        "unified-report": "12.pbs-m1.metacentrum.cz",
+    }
+    records = tmp_path / "run-1" / ".pbs"
+    assert (records / "blocksci.jobid").read_text() == "11.pbs-m1.metacentrum.cz\n"
+    assert (records / "unified-report.jobid").read_text() == "12.pbs-m1.metacentrum.cz\n"
 
 
 def test_status_reports_unreadable_s3_job_ids_as_a_warning(tmp_path, commands, monkeypatch, capsys) -> None:

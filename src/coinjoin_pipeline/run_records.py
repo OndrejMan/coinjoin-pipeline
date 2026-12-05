@@ -12,13 +12,14 @@ import argparse
 import getpass
 import json
 import os
+import re
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
 from .execution.kubernetes import RUN_ID_LABEL, S3_EMULATION_APP_LABEL, kubectl
-from .execution.pbs.status import LEFT_SCHEDULER, PBS_COMMAND_TIMEOUT_SECONDS, job_phase, parse_qstat
-from .execution.pbs.submission import recorded_pbs_job_ids
+from .execution.pbs.status import LEFT_SCHEDULER, PBS_COMMAND_TIMEOUT_SECONDS, job_phase
+from .execution.pbs.submission import persist_pbs_job_id, recorded_pbs_job_ids
 from .execution.probes import PROBE_RUNNING, PROBE_TERMINAL
 from .execution.pbs.validation import PBSError, require_safe_pbs_token
 from .configuration import KubernetesConfiguration
@@ -76,12 +77,20 @@ FINISHED = "finished"
 
 
 def recorded_jobs(
-    run_ids: Iterable[str], roots: Iterable[Path], s3: tuple[S3Access, str] | None = None
+    run_ids: Iterable[str],
+    roots: Iterable[Path],
+    s3: tuple[S3Access, str] | None = None,
+    *,
+    merge_s3: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[str]]:
     """Recorded PBS job IDs by run and stage; an earlier root wins for the same stage.
 
     With ``s3`` (access, artifact URI), a run with no local record takes the copies in its
     S3 prefix, so its jobs are found from any frontend and after its directory is gone.
+    ``merge_s3`` reads those copies for every run and lets them win over the roots: the job
+    that drives a full-run submits and resubmits the stages from another host, so the
+    frontend that launched the run holds at best an older copy. A run whose S3 copies
+    cannot be read keeps what the roots record.
     """
     jobs: dict[str, dict[str, str]] = {}
     warnings: list[str] = []
@@ -89,10 +98,10 @@ def recorded_jobs(
     for run_id in run_ids:
         found: dict[str, str] = {}
         records = [(str(root / run_id / ".pbs"), recorded_pbs_job_ids(root / run_id)) for root in roots]
-        if s3 is not None and not any(recorded for _, recorded in records):
+        if s3 is not None and (merge_s3 or not any(recorded for _, recorded in records)):
             prefix = run_prefix_uri(s3[1], run_id)
             try:
-                records.append((f"{prefix}/.pbs", s3_job_ids(s3[0], prefix)))
+                records.insert(0 if merge_s3 else len(records), (f"{prefix}/.pbs", s3_job_ids(s3[0], prefix)))
             except ArtifactTransportError as error:
                 warnings.append(f"{run_id}: S3 job IDs are unavailable: {error}")
         for location, recorded in records:
@@ -109,6 +118,22 @@ def recorded_jobs(
     return jobs, warnings
 
 
+def refresh_records(root: Path, jobs: dict[str, dict[str, str]]) -> None:
+    """Write the job IDs a root's record lacks or holds differently, so later reads need no S3.
+
+    A resubmitted stage has a new job ID in S3; the local copy follows it.
+    """
+    for run_id, stages in jobs.items():
+        recorded = recorded_pbs_job_ids(root / run_id)
+        for stage, job_id in stages.items():
+            if recorded.get(stage) != job_id:
+                persist_pbs_job_id(root / run_id, stage, job_id)
+
+
+#: The first column of a job's row in qstat's table: ``123.server``, an array job ``123[].server``.
+_LISTED_JOB = re.compile(r"\d+(?:\[\d*\])?\.\S+")
+
+
 def _short(job_id: str) -> str:
     return job_id.split(".", 1)[0]
 
@@ -116,12 +141,14 @@ def _short(job_id: str) -> str:
 def scheduler_states(user: str | None = None) -> dict[str, str] | None:
     """Every listed job of the user by short job ID and qstat state, or None when PBS is unavailable.
 
-    One ``qstat -f -u`` answers for any number of runs; a job missing from it has left the queue.
+    One ``qstat -w -u`` answers for any number of runs; a job missing from it has left the queue.
+    The listing is qstat's table (job ID first, state before the elapsed time): ``-u`` selects
+    it and OpenPBS then ignores ``-f``, so the full format cannot be asked for by user.
     """
     user = user or os.environ.get("USER") or getpass.getuser()
     try:
         result = subprocess.run(
-            ["qstat", "-f", "-u", user],
+            ["qstat", "-w", "-u", user],
             check=False,
             text=True,
             stdout=subprocess.PIPE,
@@ -133,11 +160,10 @@ def scheduler_states(user: str | None = None) -> dict[str, str] | None:
     if result.returncode != 0:
         return None
     states: dict[str, str] = {}
-    for block in result.stdout.split("Job Id: ")[1:]:
-        job_id, _, body = block.partition("\n")
-        state = parse_qstat(body).get("job_state")
-        if job_id.strip() and state:
-            states[_short(job_id.strip())] = state
+    for line in result.stdout.splitlines():
+        columns = line.split()
+        if len(columns) >= 3 and _LISTED_JOB.fullmatch(columns[0]):
+            states[_short(columns[0])] = columns[-2]
     return states
 
 

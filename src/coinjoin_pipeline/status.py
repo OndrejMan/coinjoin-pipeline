@@ -15,6 +15,7 @@ from .run_records import (
     emulation_states,
     job_state,
     recorded_jobs,
+    refresh_records,
     run_markers,
     scheduler_states,
 )
@@ -27,7 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="coinjoin-pipeline status",
         description=(
             "Report each run's recorded PBS jobs with their scheduler state, its Kubernetes "
-            "emulation Job and, with --markers, its S3 terminal markers. Read-only."
+            "emulation Job and, with --markers, its S3 terminal markers. It changes nothing "
+            "about a run; --refresh-records updates only the local copy of its job IDs."
         ),
     )
     parser.add_argument("--run-id", action="append", required=True, help="Run to report (repeatable).")
@@ -42,7 +44,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="For a run with no local job record, read the job IDs it copied to its S3 run prefix.",
     )
-    add_s3_arguments(parser, "S3 run root of --markers and --s3-job-ids (default: $ARTIFACT_URI).")
+    parser.add_argument(
+        "--refresh-records",
+        action="store_true",
+        help=(
+            "Read every listed run's job IDs from its S3 run prefix, also when a local record exists, "
+            "and write the ones the first search root lacks into it. A full-run's driving job submits "
+            "the stages from another host, so only S3 knows them."
+        ),
+    )
+    add_s3_arguments(parser, "S3 run root of --markers, --s3-job-ids and --refresh-records (default: $ARTIFACT_URI).")
     add_record_arguments(parser)
     return parser
 
@@ -50,10 +61,14 @@ def build_parser() -> argparse.ArgumentParser:
 def collect(args: argparse.Namespace, roots: list[Path]) -> dict[str, object]:
     run_ids = list(dict.fromkeys(args.run_id))
     s3: tuple[S3Access, str] | None = None
-    if args.markers or args.s3_job_ids:
+    if args.markers or args.s3_job_ids or args.refresh_records:
         artifact_uri, access = s3_arguments_access(args)
         s3 = (access, artifact_uri)
-    jobs, warnings = recorded_jobs(run_ids, roots, s3 if args.s3_job_ids else None)
+    jobs, warnings = recorded_jobs(
+        run_ids, roots, s3 if args.s3_job_ids or args.refresh_records else None, merge_s3=args.refresh_records
+    )
+    if args.refresh_records and roots:
+        refresh_records(roots[0], jobs)
     states = None
     if not args.no_pbs:
         states = scheduler_states()
