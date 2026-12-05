@@ -244,7 +244,6 @@ jobs:
       MAINNET_CORE_LOCAL_IMAGE: coinjoin-pipeline-mainnet-core:${{ github.run_id }}-${{ github.run_attempt }}
       MAINNET_DUMPLINGS_LOCAL_IMAGE: coinjoin-pipeline-mainnet-dumplings:${{ github.run_id }}-${{ github.run_attempt }}
       MAINNET_BLOCKSCI_LOCAL_IMAGE: coinjoin-pipeline-mainnet-blocksci:${{ github.run_id }}-${{ github.run_attempt }}
-      PBS_IMAGE: bitcoin-analysis/pbs-apptainer:23.06.06-1.5.1-r2
       PBS_TEST_STORAGE_ROOT: /storage/github-runner
       TEST_RESULT_DIR: ${{ github.workspace }}/github-test-results
 
@@ -283,6 +282,8 @@ jobs:
           uv sync --frozen --extra test
           test -d "$PBS_TEST_STORAGE_ROOT"
           test -w "$PBS_TEST_STORAGE_ROOT"
+          PBS_IMAGE=$(./tests/support/pbs/local-pbs.sh image)
+          echo "PBS_IMAGE=$PBS_IMAGE" >> "$GITHUB_ENV"
           if ! docker image inspect "$PBS_IMAGE" >/dev/null 2>&1; then
             ./tests/support/pbs/local-pbs.sh build
           fi

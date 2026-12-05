@@ -41,6 +41,17 @@ RUN ln -sf /usr/bin/apptainer /usr/local/bin/singularity \
     && mkdir -p /var/spool/pbs /scratch /opt/local-pbs \
     && chmod 1777 /scratch
 
+# The job that drives an S3 full-run runs the pipeline itself on the node: it needs a
+# Python the pipeline supports (the system one, 3.9, stays for the analysis jobs), PyYAML
+# and kubectl beside the PBS client. The Scenario Lab's experiment queue runs as a job too,
+# and is JavaScript.
+ARG KUBECTL_VERSION=1.31.2
+RUN dnf -y module enable nodejs:22 \
+    && dnf -y install python3.12 python3.12-pyyaml nodejs \
+    && dnf clean all \
+    && curl -fsSL "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o /usr/bin/kubectl \
+    && chmod 0755 /usr/bin/kubectl
+
 COPY patch-datastore-race.sh /opt/local-pbs/patch-datastore-race.sh
 RUN chmod 0755 /opt/local-pbs/patch-datastore-race.sh \
     && /opt/local-pbs/patch-datastore-race.sh

@@ -46,7 +46,7 @@ dump_image=${MAINNET_DUMPLINGS_LOCAL_IMAGE:-dumplings:sync-local}
 block_image=${MAINNET_BLOCKSCI_LOCAL_IMAGE:-blocksci-complete:sync-local}
 helper="$repo/tests/support/pbs/local-pbs.sh"
 export PBS_CONTAINER_NAME="$pbs" PBS_WORKDIR_HOST="$work" PBS_WORKDIR_CONTAINER="$work"
-export PBS_CLIENT_WORKDIR="$work" PBS_IMAGE="${PBS_IMAGE:-bitcoin-analysis/pbs-apptainer:23.06.06-1.5.1-r2}"
+export PBS_CLIENT_WORKDIR="$work" PBS_IMAGE="${PBS_IMAGE:-$("$helper" image)}"
 result="${TEST_RESULT_DIR:-$repo/emulation_logs/_test-results}/mainnet-sync-$mode"
 mkdir -p "$result"
 export PYTHONPATH="$repo/src:$repo/pipeline${PYTHONPATH:+:$PYTHONPATH}"

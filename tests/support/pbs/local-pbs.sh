@@ -3,13 +3,30 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTAINER_NAME="${PBS_CONTAINER_NAME:-pbs}"
-# Bump the -rN suffix whenever the image content changes: `start` only builds
-# when the tag is missing, so a stale local image would otherwise be reused.
-IMAGE="${PBS_IMAGE:-bitcoin-analysis/pbs-apptainer:23.06.06-1.5.1-r2}"
 HOSTNAME="${PBS_HOSTNAME:-pbs}"
 WORKDIR_HOST="${PBS_WORKDIR_HOST:-$PWD}"
 WORKDIR_CONTAINER="${PBS_WORKDIR_CONTAINER:-${WORKDIR_HOST}}"
 IMAGE_CONTEXT="${PBS_IMAGE_CONTEXT:-${SCRIPT_DIR}}"
+OPENPBS_VERSION="${OPENPBS_VERSION:-23.06.06}"
+APPTAINER_VERSION="${APPTAINER_VERSION:-1.5.1}"
+
+# The tag names the image's content: `start` builds only a missing tag, so a
+# change to the build context or to a version must change the tag. This script
+# is not part of the image and is left out, so editing it rebuilds nothing.
+content_tag() {
+  local digest
+  digest="$(
+    cd "${IMAGE_CONTEXT}"
+    {
+      printf 'openpbs %s apptainer %s\n' "${OPENPBS_VERSION}" "${APPTAINER_VERSION}"
+      find . -type f ! -path ./local-pbs.sh ! -path '*/__pycache__/*' -print0 \
+        | LC_ALL=C sort -z | xargs -0 sha256sum
+    } | sha256sum
+  )"
+  printf '%s-%s-%s' "${OPENPBS_VERSION}" "${APPTAINER_VERSION}" "${digest:0:12}"
+}
+
+IMAGE="${PBS_IMAGE:-bitcoin-analysis/pbs-apptainer:$(content_tag)}"
 
 docker() {
   if /usr/bin/docker info >/dev/null 2>&1; then
@@ -21,8 +38,8 @@ docker() {
 
 build() {
   docker build --pull \
-    --build-arg OPENPBS_VERSION="${OPENPBS_VERSION:-23.06.06}" \
-    --build-arg APPTAINER_VERSION="${APPTAINER_VERSION:-1.5.1}" \
+    --build-arg OPENPBS_VERSION="${OPENPBS_VERSION}" \
+    --build-arg APPTAINER_VERSION="${APPTAINER_VERSION}" \
     -t "${IMAGE}" "${IMAGE_CONTEXT}"
 }
 
@@ -188,6 +205,7 @@ client() {
 }
 
 case "${1:-}" in
+  image) printf '%s\n' "${IMAGE}" ;;
   build) build ;;
   start) start ;;
   stop) stop ;;
@@ -196,5 +214,5 @@ case "${1:-}" in
   shell) shell ;;
   logs) logs ;;
   client) shift; client "$@" ;;
-  *) echo "Usage: $0 {build|start|stop|restart|status|shell|logs|client COMMAND}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {image|build|start|stop|restart|status|shell|logs|client COMMAND}" >&2; exit 2 ;;
 esac
