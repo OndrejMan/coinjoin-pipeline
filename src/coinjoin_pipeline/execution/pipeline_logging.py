@@ -15,10 +15,10 @@ from coinjoin_pipeline.console import EXIT_FAILURE
 STAGE_SEPARATOR_WIDTH = 88
 
 
-def exit_with_error(error: Exception) -> NoReturn:
+def exit_with_error(error: Exception, code: int = EXIT_FAILURE) -> NoReturn:
     """Report a failed run; options were already validated, so this is not a usage error."""
     print(f"[ERROR] {error}", file=sys.stderr)
-    raise SystemExit(EXIT_FAILURE)
+    raise SystemExit(code)
 
 
 class TerminalColor:

@@ -255,6 +255,21 @@ def test_s3_run_uploads_its_record_when_staged_and_when_finished(tmp_path):
     assert statuses == [(uri, "prepared"), (uri, "completed")]
 
 
+def test_the_job_driving_a_run_records_the_runs_outcome_instead_of_its_own_record(tmp_path):
+    from coinjoin_pipeline.execution import s3_run_manifest
+
+    with (
+        mock.patch.object(cli, "doctor_check", return_value=[]),
+        mock.patch.object(cli, "execute", side_effect=RuntimeError("the emulation failed")),
+        mock.patch.object(s3_run_manifest, "record_run_outcome") as outcome,
+        mock.patch.object(s3_run_manifest, "republish_run_manifests") as republish,
+    ):
+        code = cli.main(run_argv(tmp_path, S3_FULL_RUN, "--runs-root", str(tmp_path), "--drive"))
+    assert code == cli.EXIT_FAILURE
+    assert outcome.call_args.args[1] == cli.EXIT_FAILURE and outcome.call_args.args[0].run_id == "run-a"
+    republish.assert_not_called()
+
+
 def test_adopted_launches_precede_the_ones_the_run_directory_holds(tmp_path):
     target = tmp_path / "run-a/research_manifest.json"
     store_host_manifest(target, {"launch_id": "third"})
@@ -375,6 +390,14 @@ def test_s3_capabilities_need_no_local_container():
         Capability.KUBECTL,
         Capability.S5CMD_FRONTEND,
     } <= required_capabilities(config)
+
+
+def test_the_job_driving_a_run_needs_kubectl_on_its_node():
+    """From the node or a module it loaded (pbs.conductor.modules); nothing downloads one."""
+    example = str(Path(__file__).parents[2] / "examples/wasabi-s3-no-mappings.yaml")
+    drive = required_capabilities(load_configuration(["run", example, "--drive"]))
+    assert Capability.KUBECTL in drive
+    assert {Capability.QSUB, Capability.QSTAT, Capability.QDEL, Capability.S5CMD_FRONTEND} <= drive
 
 
 def test_images_reject_invalid_overrides():

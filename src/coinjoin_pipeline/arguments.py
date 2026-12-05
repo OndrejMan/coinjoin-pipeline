@@ -79,6 +79,8 @@ OVERRIDES = {
     "run_id": "--run-id",
     "run_dir": "--run-dir",
     "resume_run": "--resume-run",
+    "detach": "--detach",
+    "drive": "--drive",
     "runs_root": "--runs-root",
     "runtime": "--runtime",
     "images.version": "--version",
@@ -142,6 +144,23 @@ HELP = {
         "continue the S3 full-run of run_id from its markers and recorded PBS jobs "
         "after the process that drove it died; give the original configuration"
     ),
+    "detach": (
+        "S3 full-run: return once the PBS job that drives the run is submitted, instead of "
+        "following it to its end; the run goes on without this command either way"
+    ),
+    "drive": (
+        "S3 full-run: drive the run in this process from its records in S3 instead of submitting "
+        "the PBS job that does; this is what that job itself runs"
+    ),
+    "pbs.conductor.queue": "PBS queue of the job that drives an S3 full-run (MetaCentrum: oven); unset: the default queue",
+    "pbs.conductor.modules": (
+        "environment modules that job loads on its node before the pipeline (module add), for what the "
+        "node lacks beside its Python 3.10+ with PyYAML, s5cmd and PBS client (MetaCentrum: kubectl/1.22.2)"
+    ),
+    "pbs.conductor.mem": "memory of that job",
+    "pbs.conductor.walltime": (
+        "walltime of that job; unset: every emulation attempt and every stage's walltime with its queue margin"
+    ),
     "all_runs": "run coinjoin-analysis over every run in the runs root",
     "yes": "confirm the destructive clean action",
     "analysis_action": "collect_docker collects the emulator logs first; analyze_only needs an existing baseline",
@@ -153,7 +172,9 @@ HELP = {
     "emulation_timeout": "seconds to wait for the emulation before giving up",
     "emulation_retries": (
         "S3 full-run: how many times a failed or timed-out emulation runs again under the same run ID; "
-        "each failed attempt moves to .pipeline/attempts/<n>/ of the run prefix"
+        "each failed attempt moves to .pipeline/attempts/<n>/ of the run prefix. The job that drives the "
+        "run also drives it again that many times after S3, Kubernetes or PBS failed it, not after a "
+        "setup only the user can fix (a missing kubeconfig, credentials Kubernetes rejects)"
     ),
     "stage_exporters": "always upload the exporters into the S3 run prefix, even when no PBS stage needs them",
     "kubernetes.namespace": "namespace of the run's Kubernetes resources",
@@ -331,7 +352,9 @@ HELP = {
 def option_help(path: str, item: Field) -> str:
     """Help text of one setting with its effective default."""
     parts = path.split(".")
-    if parts[0] == "pbs" and len(parts) == 3:
+    if path in HELP:
+        text = HELP[path]
+    elif parts[0] == "pbs" and len(parts) == 3:
         stage, name = parts[1], parts[2]
         text = f"{stage.replace('_', '-')} PBS job {name.replace('_', '-')}"
         if name == "multijob":
@@ -427,7 +450,7 @@ def build_parser(paths: set[str] | frozenset[str] | None = None, *, add_help: bo
             metavar="KEY=VALUE",
             help=(
                 "set one YAML key listed below (repeatable); a string key takes VALUE as written, "
-                "any other reads it as JSON (true, 4, 1.5, [\"a\", \"b\"], null)"
+                'any other reads it as JSON (true, 4, 1.5, ["a", "b"], null)'
             ),
         )
     for path, flag in OVERRIDES.items():

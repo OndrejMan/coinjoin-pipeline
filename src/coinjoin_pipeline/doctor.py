@@ -34,6 +34,7 @@ def required_capabilities(config: PipelineConfiguration) -> set[Capability]:
         "mainnet-sync",
     }
     if not config.dry_run:
+        # The job that drives a full-run too: conductor.sh loads pbs.conductor.modules before.
         if config.driver == "kubernetes":
             capabilities.add(Capability.KUBECTL)
         if uses_pbs or (uses_s3 and config.action == "full-run"):

@@ -8,6 +8,7 @@ import pytest
 from test_s3_temporary_secret import emulation_args
 
 from coinjoin_pipeline.execution import kubernetes, s3_emulation_retry, s3_workflow
+from coinjoin_pipeline.execution.s3_markers import RunFailedError
 from coinjoin_pipeline.option_rules import cross_option_errors as configuration_errors
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access
 
@@ -18,55 +19,198 @@ OK = subprocess.CompletedProcess([], 0, "", "")
 
 def full_run(tmp_path: Path, retries: int):
     return emulation_args(
-        tmp_path, {"action": "full-run", "driver": "kubernetes", "artifacts.backend": "s3", "emulation_retries": retries}
+        tmp_path,
+        {"action": "full-run", "driver": "kubernetes", "artifacts.backend": "s3", "emulation_retries": retries},
     )
 
 
-def run_attempts(args, outcomes: list[Exception | None]):
-    """Drive run_emulation_attempts with one wait outcome per attempt; return the mocks."""
-    launch, prepare = mock.Mock(), mock.Mock()
-    wait = mock.Mock(side_effect=outcomes)
-    with (
-        mock.patch.object(s3_workflow, "run_s3_kubernetes_emulation", launch),
-        mock.patch.object(s3_workflow, "wait_for_emulation_upload", wait),
-        mock.patch.object(s3_workflow, "prepare_emulation_retry", prepare),
-    ):
-        s3_workflow.run_emulation_attempts(args, PREFIX, ACCESS)
-    return launch, wait, prepare
+ACTIVE = {"status": {"active": 1}}
+
+
+class Run:
+    """The records drive_emulation reads and the effects of what it calls, in place of S3 and Kubernetes."""
+
+    def __init__(self, *, upload=None, job=None, submitted=0, waits=(), staged=True):
+        self.upload, self.job, self.submitted, self.staged = upload, job, submitted, staged
+        self.waits = list(waits)
+        self.started: list[int] = []
+        self.prepared: list[int] = []
+        self.launch_error: Exception | None = None
+
+    def launch(self, _args):
+        if self.launch_error:
+            raise self.launch_error
+        self.job, self.upload = ACTIVE, None
+
+    def record(self, _access, _prefix, attempt):
+        self.submitted = attempt
+        self.started.append(attempt)
+
+    def wait(self, _args, _prefix, _access):
+        outcome = self.waits.pop(0)
+        if outcome is None:
+            self.upload = "done"
+            return
+        # The wait deletes the failed Job after collecting its diagnostics.
+        self.job, self.upload = None, "failed"
+        raise outcome
+
+    def prepare(self, _args, _prefix, _access, failed_attempt):
+        self.prepared.append(failed_attempt)
+        self.job = self.upload = None
+
+    def drive(self, args):
+        with (
+            mock.patch.object(s3_workflow, "marker_state", side_effect=lambda *_: self.upload),
+            mock.patch.object(s3_workflow, "emulation_job", side_effect=lambda _args: self.job),
+            mock.patch.object(s3_workflow, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),
+            mock.patch.object(s3_workflow, "record_emulation_attempt", self.record),
+            mock.patch.object(s3_workflow, "run_s3_kubernetes_emulation", self.launch),
+            mock.patch.object(s3_workflow, "wait_for_emulation_upload", self.wait),
+            mock.patch.object(s3_workflow, "prepare_emulation_retry", self.prepare),
+            mock.patch.object(
+                s3_workflow,
+                "staged_exporters_state",
+                side_effect=lambda *_: ("complete" if self.staged else "missing", []),
+            ),
+        ):
+            s3_workflow.drive_emulation(args, PREFIX, ACCESS)
+        return self
+
+
+def test_a_new_run_starts_its_emulation_and_records_the_attempt(tmp_path: Path) -> None:
+    run = Run(waits=[None]).drive(full_run(tmp_path, 3))
+    assert run.started == [1]
+    assert run.prepared == []
 
 
 def test_without_retries_a_failed_emulation_ends_the_run(tmp_path: Path) -> None:
-    with pytest.raises(ArtifactTransportError, match="upload failed"):
-        run_attempts(full_run(tmp_path, 0), [ArtifactTransportError("upload failed")])
+    run = Run(waits=[ArtifactTransportError("upload failed")])
+    with pytest.raises(RunFailedError, match="upload failed"):
+        run.drive(full_run(tmp_path, 0))
+    assert run.started == [1]
+    assert run.prepared == []
 
 
 def test_a_failed_attempt_is_archived_and_the_emulation_runs_again(tmp_path: Path) -> None:
-    args = full_run(tmp_path, 2)
-    launch, wait, prepare = run_attempts(args, [ArtifactTransportError("first"), ArtifactTransportError("second"), None])
-    assert launch.call_count == wait.call_count == 3
-    assert [call.kwargs["failed_attempt"] for call in prepare.call_args_list] == [1, 2]
-
-
-def test_a_successful_first_attempt_needs_no_retry(tmp_path: Path) -> None:
-    launch, _, prepare = run_attempts(full_run(tmp_path, 3), [None])
-    assert launch.call_count == 1
-    prepare.assert_not_called()
+    waits = [ArtifactTransportError("first"), ArtifactTransportError("second"), None]
+    run = Run(waits=waits).drive(full_run(tmp_path, 2))
+    assert run.started == [1, 2, 3]
+    assert run.prepared == [1, 2]
 
 
 def test_the_last_failure_is_raised_once_the_retries_are_used(tmp_path: Path) -> None:
-    with pytest.raises(ArtifactTransportError, match="second"):
-        run_attempts(full_run(tmp_path, 1), [ArtifactTransportError("first"), ArtifactTransportError("second")])
+    run = Run(waits=[ArtifactTransportError("first"), ArtifactTransportError("second")])
+    with pytest.raises(RunFailedError, match="second"):
+        run.drive(full_run(tmp_path, 1))
+    assert run.started == [1, 2]
 
 
 def test_a_job_that_cannot_be_created_is_not_retried(tmp_path: Path) -> None:
-    args = full_run(tmp_path, 3)
-    with (
-        mock.patch.object(s3_workflow, "run_s3_kubernetes_emulation", side_effect=RuntimeError("apply failed")),
-        mock.patch.object(s3_workflow, "prepare_emulation_retry") as prepare,
-        pytest.raises(RuntimeError, match="apply failed"),
-    ):
-        s3_workflow.run_emulation_attempts(args, PREFIX, ACCESS)
-    prepare.assert_not_called()
+    run = Run()
+    run.launch_error = RuntimeError("apply failed")
+    with pytest.raises(RuntimeError, match="apply failed"):
+        run.drive(full_run(tmp_path, 3))
+    assert run.started == run.prepared == []
+
+
+def test_a_continued_run_waits_for_its_active_emulation_without_starting_one(tmp_path: Path) -> None:
+    run = Run(job=ACTIVE, submitted=1, waits=[None]).drive(full_run(tmp_path, 0))
+    assert run.started == []
+
+
+def test_an_active_job_nobody_recorded_is_adopted(tmp_path: Path) -> None:
+    """The conductor died between kubectl apply and the attempt record."""
+    run = Run(job=ACTIVE, submitted=0, waits=[None]).drive(full_run(tmp_path, 0))
+    assert run.started == []
+
+
+@pytest.mark.parametrize(
+    ("upload", "job"),
+    [("failed", None), (None, None), (None, {"status": {"succeeded": 1}})],
+    ids=["failed-marker", "job-gone", "job-ended-without-marker"],
+)
+def test_a_continued_run_retries_the_attempt_its_previous_conductor_left_failed_or_lost(tmp_path, upload, job) -> None:
+    """The count survives the conductor: attempt 1 is on record, so the retry is attempt 2 of 2."""
+    run = Run(upload=upload, job=job, submitted=1, waits=[None]).drive(full_run(tmp_path, 1))
+    assert run.prepared == [1]
+    assert run.started == [2]
+
+
+def test_a_continued_run_does_not_exceed_the_retries_its_previous_conductors_used(tmp_path: Path) -> None:
+    run = Run(upload="failed", submitted=2)
+    with pytest.raises(ArtifactTransportError, match="emulation of run run-1 failed"):
+        run.drive(full_run(tmp_path, 1))
+    assert run.started == run.prepared == []
+
+
+@pytest.mark.parametrize(
+    ("upload", "job", "submitted", "message"),
+    [
+        ("failed", None, 1, "emulation of run run-1 failed"),
+        # A failed marker without an attempt record is still an attempt that ran.
+        ("failed", None, 0, "emulation of run run-1 failed"),
+        (None, None, 1, "is gone without an upload marker"),
+        (None, {"status": {"succeeded": 1}}, 1, r"ended \(done\) without an upload marker"),
+    ],
+)
+def test_without_retries_a_run_whose_emulation_left_nothing_is_refused(tmp_path, upload, job, submitted, message):
+    run = Run(upload=upload, job=job, submitted=submitted)
+    with pytest.raises(RuntimeError, match=message):
+        run.drive(full_run(tmp_path, 0))
+    assert run.started == run.prepared == []
+
+
+def test_a_prefix_that_was_never_staged_starts_no_emulation(tmp_path: Path) -> None:
+    """A mistyped run ID with --resume-run must not create a run."""
+    run = Run(staged=False)
+    with pytest.raises(RuntimeError, match="was never prepared"):
+        run.drive(full_run(tmp_path, 0))
+    assert run.started == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{}, {"job": ACTIVE, "submitted": 1}, {"upload": "failed", "submitted": 1}],
+    ids=["new", "active", "failed"],
+)
+def test_a_dry_run_starts_waits_for_and_archives_nothing(tmp_path: Path, state) -> None:
+    args = emulation_args(
+        tmp_path,
+        {
+            "action": "full-run",
+            "driver": "kubernetes",
+            "artifacts.backend": "s3",
+            "emulation_retries": 1,
+            "dry_run": True,
+        },
+    )
+    run = Run(**state).drive(args)
+    assert run.started == run.prepared == []
+    assert run.waits == []
+
+
+def test_the_attempt_record_is_one_number_below_dot_pipeline(tmp_path: Path) -> None:
+    uploaded = {}
+
+    def upload(_access, source, uri):
+        uploaded[uri] = Path(source).read_text()
+
+    with mock.patch.object(s3_workflow, "upload_s3_file", upload):
+        s3_workflow.record_emulation_attempt(ACCESS, PREFIX, 2)
+    assert uploaded == {f"{PREFIX}/.pipeline/conductor/emulation-attempt": "2\n"}
+    for stdout, expected in (("2\n", 2), ("", None), ("two", None)):
+        with (
+            mock.patch.object(s3_workflow, "s3_object_exists", return_value=True),
+            mock.patch.object(s3_workflow, "run_s5cmd", return_value=subprocess.CompletedProcess([], 0, stdout, "")),
+        ):
+            if expected is None:
+                with pytest.raises(ArtifactTransportError, match="cannot read the emulation attempt"):
+                    s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX)
+            else:
+                assert s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX) == expected
+    with mock.patch.object(s3_workflow, "s3_object_exists", return_value=False):
+        assert s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX) == 0
 
 
 def test_retries_apply_only_to_the_s3_emulation(tmp_path: Path) -> None:

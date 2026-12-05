@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pipeline"))
 
 from coinjoin_pipeline.paths import EXECUTION_ROOT
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
-from coinjoin_pipeline.execution.s3_markers import wait_for_s3_marker
+from coinjoin_pipeline.execution import s3_markers
+from coinjoin_pipeline.execution.s3_markers import RunFailedError, wait_for_s3_marker
 from coinjoin_pipeline.run_ids import validate_run_id
 from coinjoin_pipeline.storage.s3 import (
     AWS_SCRUB_VARIABLES,
@@ -136,7 +137,8 @@ def test_clear_stage_markers_removes_both_in_one_call_and_checks_once() -> None:
             "coinjoin_pipeline.storage.s3.run_s5cmd", return_value=_completed(1, "ERROR rm: no object found")
         ) as s5cmd,
         mock.patch(
-            "coinjoin_pipeline.storage.s3.s3_listing", return_value=[{"key": "s3://bucket/runs/run-1/.pbs/blocksci.jobid"}]
+            "coinjoin_pipeline.storage.s3.s3_listing",
+            return_value=[{"key": "s3://bucket/runs/run-1/.pbs/blocksci.jobid"}],
         ) as listing,
     ):
         clear_s3_stage_markers(ACCESS, "s3://bucket/runs/run-1", "blocksci")
@@ -278,12 +280,36 @@ def test_wait_for_s3_marker_returns_on_done() -> None:
 
 
 def test_wait_for_s3_marker_raises_on_failed_marker() -> None:
-    with pytest.raises(ArtifactTransportError, match="stage failed"):
+    # The run failed itself; the job driving it must not drive it again.
+    with pytest.raises(RunFailedError, match="stage failed"):
         _wait(
             "s3://b/r/.done",
             "s3://b/r/.failed",
             lambda access, uri: uri.endswith(".failed"),
         )
+
+
+def test_wait_for_s3_marker_outlasts_a_short_s3_outage() -> None:
+    outage = [ArtifactTransportError("s5cmd ls: connection reset")] * 3
+
+    def exists(access, uri: str) -> bool:
+        if outage:
+            raise outage.pop()
+        return uri.endswith(".done")
+
+    _wait("s3://b/r/.done", "s3://b/r/.failed", exists)
+    assert not outage
+
+
+def test_wait_for_s3_marker_gives_up_when_s3_stays_down(monkeypatch) -> None:
+    monkeypatch.setattr(s3_markers, "S3_OUTAGE_TOLERANCE_SECONDS", 0)
+
+    def exists(access, uri: str) -> bool:
+        raise ArtifactTransportError("s5cmd ls: connection reset")
+
+    with pytest.raises(ArtifactTransportError, match="connection reset") as raised:
+        _wait("s3://b/r/.done", "s3://b/r/.failed", exists)
+    assert not isinstance(raised.value, RunFailedError)
 
 
 def test_wait_for_s3_marker_times_out() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -17,6 +18,41 @@ S3_POLL_INTERVAL_SECONDS = 30
 # A frontend at its per-user task limit (MetaCentrum caps user cgroups at pids.max)
 # briefly cannot spawn s5cmd or kubectl; that says nothing about the remote stage.
 TRANSIENT_SPAWN_ERRNOS = frozenset({errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
+# How long the S3 endpoint may keep failing one wait's reads before the wait gives up. An
+# outage says nothing about the stage, which goes on and uploads its marker meanwhile.
+S3_OUTAGE_TOLERANCE_SECONDS = 15 * 60
+
+
+class RunFailedError(ArtifactTransportError):
+    """A stage or the emulation reported its own failure: the run failed, and driving it again changes nothing.
+
+    Every other error that stops the job driving a run is the infrastructure's (S3,
+    Kubernetes, PBS), after which that job may drive the run again (``conductor.sh``),
+    unless it is the run's setup (``is_setup_error``).
+    """
+
+
+class RunSetupError(RuntimeError):
+    """What the run needs on the node that drives it is missing: its kubeconfig, its scenario, a kubectl.
+
+    Driving the run again changes nothing until the user fixes it, so the job that drives
+    the run fails it at once instead of trying again.
+    """
+
+
+#: What Kubernetes and PBS answer when the run's setup is wrong rather than they are down:
+#: credentials they reject, RBAC that denies the run, a namespace or queue that does not
+#: exist, a resource request the queue never grants. A quota that is full for now is not one.
+SETUP_REFUSALS = re.compile(
+    r"\(Unauthorized\)|You must be logged in to the server|cannot \w+ resource"
+    r'|namespaces "[^"]*" not found|Unknown queue|Illegal attribute or resource value'
+    r"|exceeds queue resource limits|violates queue and/or server resource limits"
+)
+
+
+def is_setup_error(error: BaseException) -> bool:
+    """Whether the error is the run's setup, which another drive would only repeat."""
+    return isinstance(error, RunSetupError) or bool(SETUP_REFUSALS.search(str(error)))
 
 
 def wait_for_s3_marker(
@@ -38,20 +74,20 @@ def wait_for_s3_marker(
     contract), but callers can supply a finite scheduling deadline. The
     execution deadline starts once the job is observed running and is never
     extended. After a terminal report one extra poll cycle runs so a marker
-    upload that races the probe still wins.
+    upload that races the probe still wins. Reads S3 cannot answer are tried
+    again for up to ``S3_OUTAGE_TOLERANCE_SECONDS`` in a row.
     """
     start_budget = timeout_seconds if start_timeout_seconds is None else start_timeout_seconds
     start_deadline = time.monotonic() + start_budget
     execution_deadline: float | None = None
     terminal_seen = False
+    outage_since: float | None = None
     while True:
         try:
-            if s3_object_exists(access, failed_uri):
-                raise ArtifactTransportError(f"S3-compatible stage failed: {stage} (marker {failed_uri})")
-            if s3_object_exists(access, done_uri):
-                return
+            failed = s3_object_exists(access, failed_uri)
+            done = not failed and s3_object_exists(access, done_uri)
             # Not probed during the grace cycle: the terminal report already landed.
-            probe_state = probe() if probe is not None and not terminal_seen else None
+            probe_state = probe() if probe is not None and not terminal_seen and not (failed or done) else None
         except OSError as error:
             if error.errno not in TRANSIENT_SPAWN_ERRNOS:
                 raise
@@ -60,6 +96,19 @@ def wait_for_s3_marker(
             print(f"[WARN] {stage} poll could not run ({error}); retrying in {poll_interval}s", file=sys.stderr)
             time.sleep(poll_interval)
             continue
+        except ArtifactTransportError as error:
+            now = time.monotonic()
+            outage_since = now if outage_since is None else outage_since
+            if now - outage_since >= S3_OUTAGE_TOLERANCE_SECONDS:
+                raise
+            print(f"[WARN] {stage}: S3 did not answer ({error}); retrying in {poll_interval}s", file=sys.stderr)
+            time.sleep(poll_interval)
+            continue
+        outage_since = None
+        if failed:
+            raise RunFailedError(f"S3-compatible stage failed: {stage} (marker {failed_uri})")
+        if done:
+            return
         now = time.monotonic()
         if probe_state == PROBE_RUNNING and execution_deadline is None:
             execution_deadline = now + timeout_seconds

@@ -252,12 +252,17 @@ def main(argv: list[str] | None = None) -> int:
         code = error.code if isinstance(error.code, int) else EXIT_USAGE
     finally:
         if target and manifest is not None:
-            mark_finished(manifest, code)
-            store_host_manifest(target, manifest)
-            from .execution.s3_run_manifest import republish_run_manifests
+            from .execution.s3_run_manifest import record_run_outcome, republish_run_manifests, run_handed_over
 
-            # The copy in the run's S3 prefix, when this command published one.
-            republish_run_manifests()
+            mark_finished(manifest, code, handed_over=run_handed_over())
+            store_host_manifest(target, manifest)
+
+            if config.drive:
+                # The job that drives a full-run ends with the run; the launch record is its launcher's.
+                record_run_outcome(config, code)
+            else:
+                # The copy in the run's S3 prefix, when this command published one and still owns it.
+                republish_run_manifests()
         from .execution.locks import close_locks
 
         # A command refused before execution still holds the lock start_host_manifest took.

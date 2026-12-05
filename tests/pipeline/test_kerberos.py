@@ -45,6 +45,15 @@ class KerberosTicketRenewalTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("PBS_CONTAINER_NAME", None)
+        os.environ.pop("PBS_JOBID", None)
+
+    def test_a_pbs_job_skips_renewal_because_its_ticket_is_the_schedulers(self):
+        """kinit -R fails on a job's ticket, so the check would refuse every run driven from a PBS job."""
+        os.environ["PBS_JOBID"] = "26276785.pbs-m1.metacentrum.cz"
+        with mock.patch(WHICH, return_value="/usr/bin/kinit"), mock.patch(RUN) as run:
+            with kerberos_ticket_renewal():
+                pass
+        run.assert_not_called()
 
     def test_hosts_without_kinit_skip_renewal(self):
         with mock.patch(WHICH, return_value=None), mock.patch(RUN) as run:

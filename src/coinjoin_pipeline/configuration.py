@@ -229,6 +229,20 @@ class PBSResourceConfiguration(ConfigurationModel):
 
 
 @dataclass(frozen=True, slots=True)
+class PBSConductorConfiguration(ConfigurationModel):
+    """The PBS job that drives an S3 full-run after the command that launched it returned."""
+
+    # Site-specific: MetaCentrum has the oven queue for such jobs. Unset means the server's default queue.
+    queue: str | None = option(None)
+    # Site-specific: environment modules the job loads on its node first, for what the node lacks
+    # beside its Python, s5cmd and PBS client (MetaCentrum's oven: kubectl/1.22.2).
+    modules: tuple[str, ...] = option(())
+    # The whole job peaked at 87 MB on the node's tools (local PBS, 2026-12-04).
+    mem: str = option("150mb")
+    walltime: str | None = option(None)
+
+
+@dataclass(frozen=True, slots=True)
 class PBSConfiguration(ConfigurationModel):
     ncpus: int | None = option(None, minimum=1)
     mem: str | None = option(None)
@@ -249,6 +263,7 @@ class PBSConfiguration(ConfigurationModel):
     producer: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     restore: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     checkpoint: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
+    conductor: PBSConductorConfiguration = field(default_factory=PBSConductorConfiguration)
     pack: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     clear: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
 
@@ -343,6 +358,8 @@ class PipelineConfiguration(ConfigurationModel):
     dry_run: bool = option(False)
     parallel: bool = option(False, actions=("full-run",))
     resume_run: bool = option(False, actions=("full-run",))
+    detach: bool = option(False, actions=("full-run",))
+    drive: bool = option(False, actions=("full-run",))
     all_runs: bool = option(False, actions=("coinjoin-analysis",))
     yes: bool = option(False, actions=("clean",))
     analysis_action: AnalysisAction = option("collect_docker", actions=("coinjoin-analysis",))

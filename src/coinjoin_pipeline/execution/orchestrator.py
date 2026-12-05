@@ -11,14 +11,17 @@ import os
 from contextlib import AbstractContextManager, nullcontext
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
+from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE
 from coinjoin_pipeline.execution.locks import acquire_lock, command_lock_path
 from coinjoin_pipeline.execution.pbs.kerberos import kerberos_ticket_renewal
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.pipeline_logging import exit_with_error
 from coinjoin_pipeline.execution.s3_emulation import run_s3_kubernetes_emulation
+from coinjoin_pipeline.execution.s3_markers import RunFailedError, is_setup_error
 from coinjoin_pipeline.execution.s3_staging import stage_kubernetes_s3_run
 from coinjoin_pipeline.execution.s3_submission import submit_s3_pbs_graph
-from coinjoin_pipeline.execution.s3_workflow import run_s3_full_run
+from coinjoin_pipeline.execution.s3_conductor import launch_s3_full_run
+from coinjoin_pipeline.execution.s3_resume import resume_s3_full_run
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
 from . import local
@@ -102,14 +105,22 @@ def run_configuration(args: PipelineConfiguration) -> None:
             exit_with_error(error)
     elif args.action == "full-run" and args.artifacts.backend == "s3":
         try:
-            with _pbs_credentials(args):
-                if args.resume_run:
-                    from coinjoin_pipeline.execution.s3_resume import resume_s3_full_run
-
+            if args.drive:
+                # What the conductor job runs: bring the run from its records to its report.
+                with _pbs_credentials(args):
                     resume_s3_full_run(args)
-                else:
-                    run_s3_full_run(args)
-        except (OSError, PBSError, RuntimeError) as error:
+            else:
+                # Submitting is one qsub; only following the job for hours needs a ticket that lasts.
+                with nullcontext() if args.detach else _pbs_credentials(args):
+                    launch_s3_full_run(args)
+        except RunFailedError as error:
             exit_with_error(error)
+        except (OSError, PBSError, RuntimeError) as error:
+            # Anything else that stops the job driving a run is S3's, Kubernetes' or PBS's,
+            # and that job drives the run again while the run's retries allow (conductor.sh).
+            # A setup that only the user can fix (a missing kubeconfig, credentials Kubernetes
+            # rejects, a queue PBS does not know) fails the run at once instead.
+            retryable = args.drive and not is_setup_error(error)
+            exit_with_error(error, EXIT_RETRYABLE if retryable else EXIT_FAILURE)
     else:
         local.run_configuration(args, logs_root, local_build)

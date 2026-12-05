@@ -1,6 +1,7 @@
 """The execution layer: Compose environments, local and Kubernetes launches, run directories,
 scenario paths and the S3 full-run orchestration."""
 
+import itertools
 import io
 import os
 import subprocess
@@ -56,7 +57,8 @@ from coinjoin_pipeline.execution.runtime import (
     compose_command,
     container_runtime,
 )
-from coinjoin_pipeline.execution.s3_workflow import run_s3_full_run as run_full_run_s3
+# What the conductor job runs for a new run as for a continued one.
+from coinjoin_pipeline.execution.s3_resume import resume_s3_full_run as run_full_run_s3
 from coinjoin_pipeline.execution.settings import (
     COINJOIN_ANALYSIS_INPUT_DATA_PATH_ENV,
     COINJOIN_ANALYSIS_MOUNT_PATH_ENV,
@@ -207,6 +209,8 @@ def _full_run_s3_args(overrides=None) -> Namespace:
     values = {
         "artifacts.uri": "s3://bucket/runs",
         "run_id": "run-1",
+        # The conductor reads the run's job records here; a new run has none.
+        "runs_root": tempfile.mkdtemp(prefix="coinjoin-conductor-"),
         "artifacts.endpoint_url": "https://s3.cl4.du.cesnet.cz",
         "artifacts.credentials_file": "/storage/user/.aws/credentials",
         "artifacts.profile": "coinjoin",
@@ -228,13 +232,14 @@ def _full_run_s3_args(overrides=None) -> Namespace:
 class FullRunS3OrchestrationTest(unittest.TestCase):
     def _patches(self):
         workflow = "coinjoin_pipeline.execution.s3_workflow"
+        resume = "coinjoin_pipeline.execution.s3_resume"
         markers = "coinjoin_pipeline.execution.s3_markers"
         wait_for_marker = mock.MagicMock()
         targets = {
-            "require_qsub": f"{workflow}.require_qsub",
-            "stage_kubernetes_s3_run": f"{workflow}.stage_kubernetes_s3_run",
+            "require_qsub": f"{resume}.require_qsub",
+            "s3_access_preflight": f"{resume}.s3_access_preflight",
             "run_kubernetes_s3_emulation": f"{workflow}.run_s3_kubernetes_emulation",
-            "run_pbs_from_s3": f"{workflow}.submit_s3_pbs_graph",
+            "run_pbs_from_s3": f"{resume}.submit_s3_pbs_graph",
             "kubernetes_job_probe": f"{workflow}.kubernetes_job_probe",
             "collect_s3_emulation_diagnostics": f"{workflow}.collect_s3_emulation_diagnostics",
             "delete_s3_emulation_job": f"{workflow}.delete_s3_emulation_job",
@@ -242,6 +247,19 @@ class FullRunS3OrchestrationTest(unittest.TestCase):
             "qdel_pbs_job": f"{markers}.qdel_pbs_job",
         }
         patches = {name: mock.patch(target) for name, target in targets.items()}
+        # The records of a new run: nothing uploaded, no attempt applied, no job, and a Job only once one is.
+        patches["marker_state"] = mock.patch(f"{workflow}.marker_state", return_value=None)
+        patches["stage_marker_state"] = mock.patch(f"{resume}.marker_state", return_value=None)
+        patches["s3_job_ids"] = mock.patch(f"{resume}.s3_job_ids", return_value={})
+        patches["submitted_emulation_attempt"] = mock.patch(f"{workflow}.submitted_emulation_attempt", return_value=0)
+        patches["record_emulation_attempt"] = mock.patch(f"{workflow}.record_emulation_attempt")
+        patches["staged_exporters_state"] = mock.patch(
+            f"{workflow}.staged_exporters_state", return_value=("complete", [])
+        )
+        patches["emulation_job"] = mock.patch(
+            f"{workflow}.emulation_job",
+            side_effect=itertools.chain([None], itertools.repeat({"status": {"active": 1}})),
+        )
         # Emulation and PBS stage waits share one marker transport.
         patches["wait_for_s3_marker"] = mock.patch(f"{workflow}.wait_for_s3_marker", wait_for_marker)
         patches["wait_for_s3_marker_in_markers"] = mock.patch(f"{markers}.wait_for_s3_marker", wait_for_marker)

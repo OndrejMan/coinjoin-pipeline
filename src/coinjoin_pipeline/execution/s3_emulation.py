@@ -13,6 +13,7 @@ from coinjoin_pipeline.execution.kubernetes import (
     resolve_kubeconfig,
     s3_emulation_job_name,
 )
+from coinjoin_pipeline.execution.s3_markers import RunSetupError
 from coinjoin_pipeline.images import resolve_uploader_image
 from coinjoin_pipeline.paths import scenarios_dir
 from coinjoin_pipeline.registry import pinned_reference
@@ -40,14 +41,14 @@ def _text(value: int | None) -> str | None:
 def run_s3_kubernetes_emulation(args: PipelineConfiguration) -> None:
     """Render and submit a Kubernetes job that uploads its artifacts to S3."""
     if not args.scenario:
-        raise RuntimeError("Kubernetes S3 emulation requires scenario")
+        raise RunSetupError("Kubernetes S3 emulation requires scenario")
     scenario_path = scenario_source_path(args.scenario, scenarios_dir())
     if not scenario_path.is_file():
-        raise RuntimeError(f"Scenario file not found: {scenario_path}")
+        raise RunSetupError(f"Scenario file not found: {scenario_path}")
     kubernetes = args.kubernetes
     kubeconfig_path = resolve_kubeconfig(kubernetes.kubeconfig)
     if not args.dry_run and not kubeconfig_path.is_file():
-        raise RuntimeError(f"Kubeconfig not found: {kubeconfig_path}")
+        raise RunSetupError(f"Kubeconfig not found: {kubeconfig_path}")
     run_id = required(args.run_id, "run_id")
     # Without a named Secret the run gets its own, made from the frontend's credentials file.
     temporary_secret = args.artifacts.secret_name is None

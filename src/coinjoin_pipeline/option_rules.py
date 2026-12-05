@@ -519,6 +519,15 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
         errors.append("emulation_retries applies only to the S3 emulation Job (driver kubernetes artifacts.backend s3)")
     if config.resume_run and not s3_backend:
         errors.append("resume_run requires artifacts.backend s3")
+    for name in ("detach", "drive"):
+        if getattr(config, name) and not (s3_backend and action == "full-run"):
+            errors.append(f"{name} applies only to the S3 full-run (action full-run artifacts.backend s3)")
+    if config.drive and config.detach:
+        errors.append("drive and detach exclude each other: a run is driven in this process or by the job it is handed to")
+    if _supplied(config, "pbs.conductor.queue", config.pbs.conductor.queue) and not (
+        s3_backend and action == "full-run"
+    ):
+        errors.append("pbs.conductor applies only to the S3 full-run (action full-run artifacts.backend s3)")
     if config.resume_run and not _supplied(config, "run_id", config.run_id):
         errors.append("resume_run requires the run_id of the run to continue")
     if s3_backend and action == "full-run":

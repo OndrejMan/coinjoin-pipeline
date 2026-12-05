@@ -1,42 +1,45 @@
-"""Continue an S3 full-run whose driving process died (``full-run --resume-run``).
+"""Drive an S3 full-run from its records to its report (``full-run --drive``).
 
-The original process keeps no state that is not also outside it: the upload
-marker and the Kubernetes Job of the emulation, the ``.pbs/<stage>.jobid``
-records and the stage markers. A resume reads them, keeps finished stages and
-live jobs whose inputs are still coming, resubmits the rest of the graph and
-waits as an ordinary full-run would. It never recreates the emulation: a run
-whose emulation is gone without an upload has nothing to analyze.
+This is what the conductor job runs (``s3_conductor``), for a run that has
+only been prepared as for one whose previous conductor died. No state lives in
+the process: the upload marker, the Kubernetes Job and the attempt record of the
+emulation, the ``.pbs/<stage>.jobid`` records and the stage markers tell where
+the run is. Driving starts or continues the emulation (``drive_emulation``),
+keeps finished stages and live jobs whose inputs are still coming, submits the
+rest of the graph and waits for the report.
 
-Given the same configuration as the original run, a resume is idempotent: a
-second resume finds the jobs the first one submitted and adopts them.
+Given the same configuration, driving is idempotent: a second conductor finds
+the jobs the first one submitted and adopts them.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from coinjoin_pipeline.configuration import PipelineConfiguration, required
-from coinjoin_pipeline.execution.kubernetes import kubectl, resolve_kubeconfig, s3_emulation_job_name
-from coinjoin_pipeline.execution.pbs.submission import pbs_job_probe, qdel_error, read_pbs_job_id
+from coinjoin_pipeline.configuration import PipelineConfiguration
+from coinjoin_pipeline.execution.pbs.submission import (
+    pbs_job_probe,
+    persist_pbs_job_id,
+    qdel_error,
+    read_pbs_job_id,
+)
 from coinjoin_pipeline.execution.pbs.validation import require_qsub
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_UNKNOWN
-from coinjoin_pipeline.execution.s3_run_manifest import publish_run_manifest
 from coinjoin_pipeline.execution.s3_submission import ResumedGraph, s3_full_run_plan_from_args, submit_s3_pbs_graph
 from coinjoin_pipeline.execution.s3_workflow import (
+    drive_emulation,
     print_full_run_completed,
-    wait_for_emulation_upload,
     wait_for_pbs_graph,
 )
 from coinjoin_pipeline.execution.stages import StageGraph
-from coinjoin_pipeline.run_records import emulation_job_state, marker_state
+from coinjoin_pipeline.run_records import marker_state
 from coinjoin_pipeline.storage.s3 import (
     S3Target,
     run_prefix_uri,
     s3_access_preflight,
+    s3_job_ids,
     stage_marker_uri,
-    upload_marker_uri,
 )
 
 LIVE = (PROBE_QUEUED, PROBE_RUNNING)
@@ -52,6 +55,8 @@ class ResumeDecision:
     #: Live jobs waiting for a dependency that is resubmitted; they would never start.
     cancel: dict[str, str] = field(default_factory=dict)
     resubmit: tuple[str, ...] = ()
+    #: The job each resubmitted stage had before, for the stages that had one.
+    earlier: dict[str, str] = field(default_factory=dict)
 
 
 def decide_resume(
@@ -89,47 +94,20 @@ def decide_resume(
         if job_id is not None:
             cancel[stage.name] = job_id
         resubmit.append(stage.name)
-    return ResumeDecision(frozenset(completed), adopted, cancel, tuple(resubmit))
+    earlier = {name: jobs[name] for name in resubmit if name in jobs}
+    return ResumeDecision(frozenset(completed), adopted, cancel, tuple(resubmit), earlier)
 
 
-def _emulation_job(args: PipelineConfiguration) -> dict | None:
-    """The run's emulation Job, None when Kubernetes says it does not exist."""
-    kubeconfig = resolve_kubeconfig(args.kubernetes.kubeconfig)
-    name = s3_emulation_job_name(required(args.run_id, "run_id"))
-    try:
-        result = kubectl(kubeconfig, "get", "job", name, "-o", "json", namespace=args.kubernetes.namespace)
-    except FileNotFoundError as error:
-        raise RuntimeError("kubectl is required to resume a run whose emulation has not uploaded yet") from error
-    if result.returncode != 0:
-        if "notfound" in (result.stderr or "").lower().replace(" ", ""):
-            return None
-        raise RuntimeError(f"cannot inspect Kubernetes Job {name}: {(result.stderr or '').strip()}")
-    return json.loads(result.stdout)
+def _restore_job_records(args: PipelineConfiguration, target: S3Target, run_prefix: str) -> None:
+    """Copy the job IDs the run recorded in S3 into this process's run directory.
 
-
-def _resume_emulation(args: PipelineConfiguration, run_prefix: str, target: S3Target) -> None:
-    upload = marker_state(target.access, upload_marker_uri(run_prefix, "done"), upload_marker_uri(run_prefix, "failed"))
-    if upload == "done":
-        print("[resume] Emulation already uploaded its artifacts")
-        return
-    if upload == "failed":
-        raise RuntimeError(
-            f"the emulation of run {target.run_id} failed ({upload_marker_uri(run_prefix, 'failed')}); "
-            "there is nothing to resume, start a new run"
-        )
-    job = _emulation_job(args)
-    if job is None or emulation_job_state(job) in {"done", "failed"}:
-        # The uploader writes a marker before the Job ends, so an ended Job without one lost its data.
-        state = "is gone" if job is None else f"ended ({emulation_job_state(job)})"
-        raise RuntimeError(
-            f"the emulation Job of run {target.run_id} {state} without an upload marker; "
-            "its artifacts are lost, start a new run"
-        )
-    if args.dry_run:
-        print(f"[dry-run] Would keep waiting for {upload_marker_uri(run_prefix, 'done')}")
-        return
-    print("[resume] Emulation Job is still active; waiting for its upload")
-    wait_for_emulation_upload(args, run_prefix, target.access)
+    A conductor starts with an empty directory on another node than the one before it,
+    so the copies in the run prefix are the only record of the jobs already submitted.
+    """
+    run_dir = args.runs_path / target.run_id
+    for stage, job_id in s3_job_ids(target.access, run_prefix).items():
+        if read_pbs_job_id(run_dir, stage) != job_id:
+            persist_pbs_job_id(run_dir, stage, job_id)
 
 
 def _read_stage_records(
@@ -156,6 +134,9 @@ def _read_stage_records(
 
 
 def _report(decision: ResumeDecision) -> None:
+    """What a continued run keeps and submits again; a run with no stage recorded yet says nothing."""
+    if not (decision.completed or decision.adopted or decision.cancel or decision.earlier):
+        return
     for stage in sorted(decision.completed):
         print(f"[resume] {stage}: finished, kept")
     for stage, job_id in decision.adopted.items():
@@ -163,27 +144,31 @@ def _report(decision: ResumeDecision) -> None:
     for stage, job_id in decision.cancel.items():
         print(f"[resume] {stage}: PBS job {job_id} waits for a resubmitted stage, cancelling")
     for stage in decision.resubmit:
-        print(f"[resume] {stage}: resubmitting")
+        earlier = decision.earlier.get(stage)
+        if earlier:
+            print(f"[resume] {stage}: resubmitting in place of PBS job {earlier}")
+        else:
+            print(f"[resume] {stage}: not submitted yet, submitting")
 
 
 def resume_s3_full_run(args: PipelineConfiguration) -> None:
-    """Continue the S3 full-run of ``args.run_id`` from its records and wait for the report.
+    """Bring the S3 full-run of ``args.run_id`` from its records to its report.
 
-    The emulator digests are not pinned again: the emulation ran before this
-    process, so the report flags them as missing instead of naming today's tags.
+    The images are the ones in the configuration as given: the conductor's bundle carries
+    the references its launcher resolved and pinned, so nothing is resolved again here.
     """
     target = S3Target.from_args(args)
     run_prefix = run_prefix_uri(target.artifact_uri, target.run_id)
     plan = s3_full_run_plan_from_args(args)
     s3_access_preflight(target.access, target.artifact_uri)
-    if not args.dry_run:
-        publish_run_manifest(args, continued=True)
     if plan.scheduled() and not args.dry_run:
         require_qsub()
-    _resume_emulation(args, run_prefix, target)
+    drive_emulation(args, run_prefix, target.access)
     if not plan.scheduled():
         print(f"[full-run] Completed emulation only; artifacts under {run_prefix}/")
         return
+    if not args.dry_run:
+        _restore_job_records(args, target, run_prefix)
     decision = _read_stage_records(args, plan, target, run_prefix)
     _report(decision)
     if args.dry_run:
