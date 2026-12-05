@@ -176,7 +176,7 @@ is not a complete execution installation.
 The only entry point for an experiment is `cjp run experiment.yaml`. The file
 loads into one typed configuration; the command line adds only what belongs to
 one launch or one host: `--dry-run`, `--run-id`, `--run-dir`, `--resume-run`,
-`--runs-root`, `--runtime` and the image options. For a quick variation of an
+`--detach`, `--runs-root`, `--runtime` and the image options. For a quick variation of an
 existing file, `--set KEY=VALUE` (repeatable) replaces one YAML key, for example
 `cjp run examples/metacentrum-regtest-s3.yaml --set pbs.ncpus=4 --dry-run`. A
 string key takes the value as written, any other key reads it as JSON (`true`,
@@ -227,7 +227,10 @@ run directory and component images before the execution plan. Exit codes:
 `0` success; `2` invalid configuration or arguments, a failed preflight check
 (each problem on its own `ERROR:` line), or an execution failure reported as
 `[ERROR] ...`; `3` `clean-s3` not confirmed; `5` an unexpected runtime error,
-or a failed `pull`, S3 transfer or log source of a utility; `130` interrupted.
+or a failed `pull`, S3 transfer or log source of a utility; `75` only under
+`--drive`: S3, Kubernetes or PBS failed the run, which its conductor job drives again
+(at most `emulation_retries` times; a setup the user must fix, such as a kubeconfig
+missing on the node or credentials Kubernetes rejects, is `5` at once); `130` interrupted.
 A failed local container may also pass its own exit code through.
 
 Before a new full run, the CLI atomically creates `research_manifest.json` in
@@ -243,12 +246,14 @@ are omitted from this environment snapshot.
 The analytical report separately records resolved image IDs and repository digests.
 
 An S3 `full-run` or `emulate` also copies this record to
-`<run-prefix>/research_manifest.json`: once after the exporters are staged, with
-status `prepared`, and again when the command ends, with its outcome. The command,
-the configuration and the pipeline commit of a run therefore stay with its artifacts
-after the frontend's run directory is gone. `--resume-run` first takes over the
-launches the S3 copy records and its run directory lacks, so a resume from another
-frontend keeps the original launch. `pbs-from-s3` records no launch.
+`<run-prefix>/research_manifest.json` once the exporters are staged, with status
+`prepared`. The command, the configuration and the pipeline commit of a run therefore
+stay with its artifacts after the frontend's run directory is gone. The outcome is
+added by whoever sees the run end: the `emulate` command itself, and for a `full-run`
+the PBS job that drives it (the launching command's own record says `handed-over`).
+`--resume-run` first takes over the launches the S3 copy records and its run directory
+lacks, so a resume from another frontend keeps the original launch. `pbs-from-s3`
+records no launch.
 
 ## Artifact backends
 
@@ -313,10 +318,25 @@ all three `.pbs/*.done` markers until the results land in the bucket.
 The analyzers are selectable: drop `stages.analysis`, `stages.blocksci` or both to run
 only part of the chain. Without coinjoin-analysis there is no baseline, so BlockSci
 publishes its results without the unified report and `stages.mappings` is refused;
-without either analyzer the run ends at the emulation upload and never calls `qsub`.
+without either analyzer the run ends at the emulation upload.
 Requirements: kubeconfig + `qsub` + `s5cmd` on
-the frontend, and a pre-created namespace (`kubernetes.reuse_namespace: true` is required). Run it inside `screen`/`tmux` —
-the process blocks for the whole emulation and analysis.
+the frontend, and a pre-created namespace (`kubernetes.reuse_namespace: true` is required).
+
+The command does not drive the run itself. It stages the run, uploads a bundle (this
+checkout's source, the resolved experiment, the scenario) to the run prefix and submits one
+PBS job, the **conductor**, which starts the emulation, waits for its upload and submits and
+watches the analyzers. The command then follows that job and prints its log; interrupting it,
+or closing the host, does not touch the run, and `--detach` returns right after the `qsub`.
+`pbs.conductor.queue` names the queue for the job (MetaCentrum: `oven`). The job runs the
+pipeline with the node's own Python 3.10+ with PyYAML, `s5cmd` and PBS client, which
+MetaCentrum's `oven` node has, and `kubectl` from the environment modules in
+`pbs.conductor.modules` (MetaCentrum: `kubectl/1.22.2`), loaded before the pipeline. A
+conductor that PBS killed leaves the run where it was: `cjp run <file> --resume-run
+--run-id <id>` submits a new one, which keeps what is finished or still running. Once the
+job is submitted the run needs nothing from the launching host: its state is the job's in
+PBS and the markers under `.pipeline/conductor/` of the run prefix, which `cjp status
+--markers --s3-job-ids` and `cjp watch --conductor-log` read from any host with the same
+access.
 
 ```yaml
 action: full-run
@@ -355,9 +375,12 @@ independently and remain usable; cancel it with `qdel` if they are not needed. `
 and a full-run `blocksci.script` are not supported in S3 mode. Optional
 `stages.mappings` is supported for Wasabi 2: it runs after coinjoin-analysis and
 the unified-report job waits for and embeds its uploaded mapping results. The
-`.pipeline.lock` in the runs root is held for the whole duration — one S3
-full-run at a time per frontend. The end-to-end test for this path is
-`tests/test-kubernetes-s3-minio.sh` (k3d + local PBS rig + MinIO). The
+`<run>/.pipeline.lock` in the runs root is held while a command works on that run, so
+runs with different IDs proceed side by side. The end-to-end test for this path is
+`tests/test-kubernetes-s3-minio.sh` (k3d + local PBS rig + MinIO): one plain run driven by
+its conductor job in the PBS container, then the control cases of
+`tests/support/s3-conductor-cases.sh` (a stop, a detached run that is cancelled and
+continued, a retried emulation). The
 separate archive contract is `tests/test-bitcoin-block-archive-s3-minio.sh`:
 it downloads only public mainnet heights 0 and 1, builds and runs the
 `bitcoin-block-archive` Docker image to archive them into MinIO using S3

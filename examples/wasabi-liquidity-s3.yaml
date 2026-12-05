@@ -35,6 +35,12 @@ blocksci:
   task: detect
 
 pbs:
+  # The PBS job that drives the run, so the host that launched it may go away: MetaCentrum's
+  # queue for such jobs. It runs with the node's own Python, s5cmd and PBS client, and loads
+  # MetaCentrum's kubectl module, as the oven node has none of its own.
+  conductor:
+    queue: oven
+    modules: [kubectl/1.22.2]
   analysis:
     ncpus: 2
     mem: 8gb

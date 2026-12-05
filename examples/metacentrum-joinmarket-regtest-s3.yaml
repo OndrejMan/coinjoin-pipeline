@@ -32,6 +32,12 @@ joinmarket:
   max_depth: 200000
 
 pbs:
+  # The PBS job that drives the run, so the host that launched it may go away: MetaCentrum's
+  # queue for such jobs. It runs with the node's own Python, s5cmd and PBS client, and loads
+  # MetaCentrum's kubectl module, as the oven node has none of its own.
+  conductor:
+    queue: oven
+    modules: [kubectl/1.22.2]
   blocksci:
     ncpus: 2
     mem: 16gb

@@ -413,7 +413,9 @@ only with `mainnet.clear_after_sync: true`, clear (empties the working dataset).
 `MAINNET_SYNC_RESOURCES` in `pbs/defaults.py` is the one list of these jobs. Nothing in
 the frontend waits for them; scenario-lab reads them.
 
-Semantics mirror `wait_for_pbs_marker`: `failed` raises and `done` returns.
+Semantics mirror `wait_for_pbs_marker`: `failed` raises (`RunFailedError`, which the job
+driving a full-run does not retry) and `done` returns. Reads S3 cannot answer are tried
+again for up to 15 minutes in a row before the wait gives up.
 The probe distinguishes queued from executing work. A queued job may extend
 its start deadline, but after the job is observed running its execution
 deadline is absolute and is never extended (emulation:
@@ -448,20 +450,23 @@ Extra rules for the S3 chain:
   reverse submission order.
 - When either analyzer wait fails, the orchestrator `qdel`s the dependent
   unified-report job so it does not stay held forever.
-- When the emulation wait fails, PBS is never submitted; `kubectl describe`
-  and container logs are printed before the frontend requests Job deletion.
+- When the emulation wait fails, no stage is submitted; `kubectl describe`
+  and container logs are printed before the conductor requests Job deletion.
   With `emulation_retries: N` (default 0) the S3 full-run then deletes the
   run's objects by its labels, waits until no Job, pod, service or temporary
   Secret carries the run ID, moves everything the failed attempt left outside
   `.pipeline/` and `research_manifest.json` to `.pipeline/attempts/<attempt>/`
   of the prefix, and creates the Job again under the same run ID, at most N
   times. Each attempt gets the whole `emulation_timeout`. A Job that could not
-  be created is not retried, and `--resume-run` never recreates an emulation.
+  be created is not retried. The number of the attempt whose Job was applied is
+  kept in `.pipeline/conductor/emulation-attempt`, so a conductor that continues
+  the run (`--resume-run`) waits for a live attempt, retries a failed one only
+  while N allows, and never starts an emulation whose attempts are used up.
   The per-run ServiceAccount, ConfigMap, Role, and RoleBinding carry Job owner
   references, so explicit deletion or the Job TTL garbage-collects them too.
   The uploader does not self-delete the Job and therefore cannot race
-  frontend diagnostic collection; `activeDeadlineSeconds` remains the
-  disconnected-frontend fallback.
+  diagnostic collection; `activeDeadlineSeconds` remains the fallback for a
+  run whose conductor is gone.
 
 ## Requirements checked before submission
 
@@ -477,10 +482,11 @@ Extra rules for the S3 chain:
   `coinjoin-analysis_data/coinjoin_tx_info.json` to already exist.
 - `qsub` must be on `PATH` (a MetaCentrum frontend, or the local shims from
   `scripts/pbs-env.sh` in the meta-repo).
-- When `kinit` is on `PATH`, the S3 `full-run`, which waits on PBS for hours, first
-  runs `kinit -R` and refuses to start if it fails, then renews hourly in the
-  background so `qsub`/`qstat`/`qdel` keep working past the ticket's 10-hour
-  lifetime. This needs a renewable ticket (`kinit -r 7d <login>@META`); the
+- When `kinit` is on `PATH`, an S3 `full-run` command that follows its conductor
+  job (no `--detach`) first runs `kinit -R` and refuses to start if it fails, then
+  renews hourly in the background so `qstat` keeps working past the ticket's
+  10-hour lifetime. The conductor itself, a PBS job, uses the ticket PBS gave it
+  and renews nothing. This needs a renewable ticket (`kinit -r 7d <login>@META`); the
   ticket the frontend login script obtains is not renewable. A later renewal
   failure only warns. Hosts without `kinit` skip this, and so does the local
   PBS container: `pbs-env.sh` exports `PBS_CONTAINER_NAME`, and its `qsub`

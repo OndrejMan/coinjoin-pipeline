@@ -78,17 +78,24 @@ manifest remains a distinct analytical artifact with image digests and exporter
 hashes.
 
 An S3 `full-run` or `emulate` copies the record to
-`<run prefix>/research_manifest.json` (`execution/s3_run_manifest.py`): after
-staging, with status `prepared`, and again when the command ends, with its
-outcome. The command, the resolved configuration and the pipeline commit
-(`pipeline_source`) thus stay beside the artifacts when the frontend's run
-directory is gone. The last upload only warns when it fails, because the run's
-exit code is decided by then. `pbs-from-s3` records no launch.
+`<run prefix>/research_manifest.json` (`execution/s3_run_manifest.py`) after staging, with
+status `prepared`. The command, the resolved configuration and the pipeline commit
+(`pipeline_source`) thus stay beside the artifacts when the frontend's run directory is
+gone. An `emulate` uploads it again when the command ends, with its outcome; a failed last
+upload only warns, because the exit code is decided by then. A `full-run` hands the run to
+its conductor job (below) and its own end says nothing about the run: its local record gets
+the status `handed-over`, and the conductor writes the run's outcome into the copy in S3,
+into the launch that submitted it (`COINJOIN_LAUNCH_ID`).
+A cancelled job records the interruption there (`failed`, exit code 130) when PBS leaves
+it the time to; a job killed outright leaves its launch `prepared`. `pbs-from-s3` records
+no launch.
 
 The exit codes are part of the script interface: 0 success, 2 invalid
 configuration or failed preflight, 3 `clean-s3` not confirmed or `runs validate`
 found a missing run or stage, 4 `runs validate` found an incomplete report,
-5 a failed run or transfer, 130 interrupted. `console.EXIT_CODES` is the source
+5 a failed run or transfer, 75 (only `--drive`) S3, Kubernetes or PBS failed the run,
+which its conductor drives again (a setup the user must fix, such as a missing kubeconfig,
+is 5), 130 interrupted. `console.EXIT_CODES` is the source
 of the list in `--help`.
 
 ## Module ownership
@@ -114,14 +121,15 @@ Orchestration of the Kubernetes → S3 → PBS path:
 |---|---|
 | Action dispatch and the S3 `emulate`/`full-run`/`pbs-from-s3` and `mainnet-sync` branches | `execution/orchestrator.py` |
 | Graph definitions and dependency queries | `execution/stages.py` |
-| S3 full-run: staging, emulation Job, PBS graph, marker waits, rollback | `execution/s3_workflow.py`, `s3_staging.py`, `s3_emulation.py`, `s3_submission.py`, `s3_markers.py` |
-| Continuing a full-run whose driving process died | `execution/s3_resume.py` (`decide_resume`) |
+| The conductor: the PBS job that drives an S3 full-run, its bundle and the command that submits it | `execution/s3_conductor.py`, `execution/pbs/templates/conductor.sh` |
+| S3 full-run: staging, emulation Job and its attempts, PBS graph, marker waits, rollback | `execution/s3_workflow.py` (`drive_emulation`), `s3_staging.py`, `s3_emulation.py`, `s3_submission.py`, `s3_markers.py` |
+| Driving a full-run from its records to its report, also one that another conductor left | `execution/s3_resume.py` (`resume_s3_full_run`, `decide_resume`) |
 | The copy of the launch record in the run prefix, and the launches a resume takes over from it | `execution/s3_run_manifest.py`, `runs.py` (`adopt_recorded_launches`) |
 | Kubernetes resource generation and diagnosis | `execution/kubernetes.py` |
 | In-cluster prefix preflight and artifact uploader | `execution/k8s_s3_prefix_preflight.sh`, `k8s_s3_uploader.sh`, their shared `k8s_s3_access.sh` header |
 | Frontend marker wait and the remote-job probe states it decides by | `execution/s3_markers.py` (`wait_for_s3_marker`), `execution/probes.py` |
 | Command locks and S3 PBS overlap detection | `execution/locks.py` |
-| Kerberos ticket renewal while a full-run waits on PBS | `execution/pbs/kerberos.py` |
+| Kerberos ticket check and renewal of a command that waits on PBS; skipped inside a PBS job, which has the ticket PBS gave it | `execution/pbs/kerberos.py` |
 | Required exporter files and their staging into a run prefix | `paths.py` (`REQUIRED_EXPORTERS`), `execution/s3_staging.py` |
 | Failure exit of a run; stage progress and per-stage evidence logs of the local paths | `execution/pipeline_logging.py` |
 
@@ -189,11 +197,49 @@ Exporters (`pipeline/exporters/`, a standalone tree that never imports the host 
 
 ## A Kubernetes → S3 → PBS run, step by step
 
-`cjp run examples/metacentrum-regtest-s3.yaml` is an S3 `full-run`
-(`s3_workflow.run_s3_full_run`). The same pieces serve the two-command form:
-`emulate` with the S3 backend runs steps 2 and 3 and returns, and `pbs-from-s3`
-runs step 5 for a run that is already in the bucket and returns once the jobs are
-submitted. Neither waits; only `full-run` does.
+`cjp run examples/metacentrum-regtest-s3.yaml` is an S3 `full-run`. The command does not
+wait through the run in its own process: it prepares the run and hands it to one PBS job,
+the **conductor**, which drives it to its report. The host the command ran on may then go
+away. The same pieces serve the two-command form: `emulate` with the S3 backend runs steps
+2 and 3 and returns, and `pbs-from-s3` runs step 5 for a run that is already in the bucket
+and returns once the jobs are submitted.
+
+The launching command (`s3_conductor.launch_s3_full_run`) runs steps 1 and 2 and then:
+
+- uploads a **bundle** to `<run prefix>/.pipeline/conductor/bundle.tar.gz`: this pipeline's
+  `src/` and `pipeline/`, the experiment as resolved here (only the settings the file gave,
+  plus the image references this host resolved and the run ID) and the scenario. The job
+  has neither this host's environment nor its `.git`, so nothing is decided there again;
+- refuses a run ID whose prefix already holds a bundle;
+- submits the conductor (`conductor.sh`, queue `pbs.conductor.queue`, memory and walltime
+  `pbs.conductor.mem` and `.walltime`; the default memory is 150 MiB, as the whole job
+  peaked at 87 MB; the default walltime covers every emulation attempt
+  and every stage with its queue margin, at most 720 h) and records its job ID like a
+  stage's, in `.pbs/conductor.jobid` and in `.pipeline/conductor/jobid`;
+- follows the job to its terminal marker and prints its log, or returns at once with
+  `--detach`. Interrupting the follower does not touch the run.
+
+The conductor downloads the bundle and runs `cjp run experiment.yaml --drive`
+(`s3_resume.resume_s3_full_run`) with the node's own tools: the first of `python3`,
+`python3.13` … `python3.10` that has PyYAML, `s5cmd` and the PBS client, which MetaCentrum's
+`oven` node has. Before the pipeline it loads the site's environment modules
+(`pbs.conductor.modules`, `module add`; on MetaCentrum `kubectl/1.22.2`, which reads and
+checks rights against the cluster's 1.36). Nothing is downloaded and no image is used: a
+node without `kubectl` on `PATH` after its modules fails the run's preflight, which names
+it. `--drive` brings the
+run from whatever its records say to its report: steps 3 to 6 for a new run. The job
+uploads its log to `.pipeline/conductor/log` every 30 s, continuing the log of the
+conductors before it, and writes `.pipeline/conductor/done` or `failed` only when the
+pipeline itself ended. A conductor that PBS cancelled, that hit its walltime or lost its
+node leaves no marker, so the run stays resumable. `--drive` exits with 75 when S3,
+Kubernetes or PBS failed the run rather than the run itself (a stage's `failed` marker, or an
+emulation that used up its attempts, is exit code 5, `RunFailedError`); the job then drives
+the run again after five minutes, at most `emulation_retries` times, each attempt from the
+records in S3 in a runs root of its own, as a conductor after `--resume-run` does. A setup
+that only the user can fix is exit code 5 at once (`s3_markers.is_setup_error`): a
+kubeconfig or scenario missing on the node (`RunSetupError`), credentials Kubernetes
+rejects, RBAC that denies the run, a namespace or PBS queue that does not exist, a resource
+request the queue never grants. A quota that is full for now stays retryable.
 
 1. **Pin.** `pin_emulation_images` replaces the emulator and uploader tags with
    their current digests. When any analyzer runs, a missing `qsub` stops the run
@@ -214,15 +260,17 @@ submitted. Neither waits; only `full-run` does.
    (`kubectl create` on stdin, so no `last-applied` copy; an existing Secret of that
    name is an error, never replaced), makes the Job its owner too, and deletes it by
    its labels once `wait_for_emulation_upload` sees the upload marker, its failure or the
-   timeout; an interrupted frontend leaves it to the Job's deletion, for a `--resume-run`.
+   timeout; a conductor that ended before that leaves it to the Job's deletion, or to the
+   conductor that continues the run.
    With `artifacts.secret_name` that Secret must exist and stays. `kubernetes.owner` labels all of
    these objects and, through `COINJOIN_RUN_OWNER`, the emulator's pods with
    `coinjoin.owner`; a failed apply deletes by the run's labels, owner included. The Job's pod has three containers
    over one `emptyDir`:
    - `prefix-preflight` (init, uploader image) refuses a run prefix that holds
-     anything besides the staged exporters and the launch record at its root, and
-     one whose exporters are incomplete. Whatever else the frontend writes before
-     the Job has to be added to that filter;
+     anything besides `.pipeline/` and the launch record at its root, and one whose
+     exporters are incomplete. The conductor's objects and an archived attempt therefore
+     live below `.pipeline/`; whatever else is written before the Job has to be added to
+     that filter;
    - `controller` (emulator image) runs `manager.py --driver kubernetes
      --in-cluster`, which creates the engine pods as children of this pod and
      ends by writing `.controller.done` or `.controller.failed`;
@@ -232,10 +280,15 @@ submitted. Neither waits; only `full-run` does.
 
    The Job has no retries, a deadline of scheduling timeout + emulation timeout +
    60 s, and is removed an hour after it ends.
-4. **Wait for the upload** (`wait_for_emulation_upload`). The frontend polls the
-   two markers every 30 s and probes the Job with `kubectl`
-   (`kubernetes_job_probe`). On a failure it prints the collected Kubernetes
-   diagnostics and deletes the Job.
+4. **Wait for the upload** (`s3_workflow.drive_emulation`,
+   `wait_for_emulation_upload`). The conductor polls the two markers every 30 s and
+   probes the Job with `kubectl` (`kubernetes_job_probe`). On a failure it prints the
+   collected Kubernetes diagnostics and deletes the Job. With `emulation_retries` it then
+   clears the run's Kubernetes objects, moves the attempt's artifacts to
+   `.pipeline/attempts/<n>/` and starts the next attempt under the same run ID. The number
+   of the attempt whose Job was applied is in `.pipeline/conductor/emulation-attempt`, so
+   a conductor that continues the run neither repeats a live attempt nor exceeds the
+   retries.
 5. **Submit the PBS graph** (`s3_submission.submit_s3_pbs_graph`). Under the
    run's `.pbs-submit.lock`, and only when no recorded job of the run is still
    queued, running or unverifiable. It checks what the graph will read (another
@@ -252,11 +305,16 @@ submitted. Neither waits; only `full-run` does.
    cancels exactly its transitive dependents; independent jobs keep running and
    still upload their results.
 
-`full-run` holds `kerberos_ticket_renewal` around all of this: it refuses to start
-without a renewable ticket and renews it hourly, because `qstat` and `qdel` must
-still work after the ten-hour ticket of a login. Hosts without `kinit` and the
-local PBS container skip it; `pbs-from-s3` and `mainnet-sync` only submit and
-return, so they need no renewal.
+A command that follows its conductor holds `kerberos_ticket_renewal` while it does: it
+refuses to start without a renewable ticket and renews it hourly, because `qstat` must
+still work after the ten-hour ticket of a login. With `--detach` it only needs the ticket
+for the `qsub`. The conductor itself runs with the ticket PBS gave the job and neither
+checks nor renews one: the job cannot (`kinit -R` fails on that ticket), and a PBS with
+Kerberos support replaces a running job's ticket by itself. On MetaCentrum that was measured
+over 13.5 hours: a twelve-hour ticket, replaced about every six hours, `qstat` passing
+throughout; how long that goes on, and a `qsub` from a job past its twelfth hour, are not
+measured. Hosts without `kinit` and the local PBS container skip the check;
+`pbs-from-s3` and `mainnet-sync` only submit and return, so they need no renewal.
 
 ### The stage graph
 
@@ -301,27 +359,32 @@ stage walltime plus one hour for a PBS job, the emulation timeout for the Job.
 Time in the PBS queue only extends the start deadline and never consumes that
 budget; the emulation Job has a fixed 30-minute scheduling deadline instead. After a terminal answer one more poll runs, so a marker
 uploaded while the probe ran still counts. A frontend that briefly cannot spawn
-`s5cmd` or `kubectl` (`EAGAIN` at its task limit) retries.
+`s5cmd` or `kubectl` (`EAGAIN` at its task limit) retries, and so does a wait whose S3
+reads fail, for up to 15 minutes in a row (`S3_OUTAGE_TOLERANCE_SECONDS`). A `failed`
+marker raises `RunFailedError`: the run failed itself, and nothing drives it again.
 
 ### Resume
 
-`full-run --resume-run` (`s3_resume.py`) continues a run whose driving process
-died. It never recreates the emulation: an uploaded run goes on, an active Job is
-waited for, and a Job that ended or vanished without a marker has lost its data.
-For the PBS part it probes every recorded job before reading the markers and
-refuses when PBS cannot confirm a state. A stage with a `done` marker is kept. A
-live job is adopted when it has no `failed` marker and every PBS stage it depends
-on is kept or adopted; any other live job is cancelled, because it still points
-at a job ID that will be replaced, and the rest of the graph is submitted again.
-With the same configuration a second resume adopts what the first one submitted.
-The emulator digests are not pinned again, so the report flags them as missing.
+`full-run --resume-run` continues a run whose conductor is gone without a terminal marker.
+It submits a new conductor over the bundle the run already has, so the continued run keeps
+the code, the images and the settings it started with; nothing is staged, pinned or bundled
+again. It refuses a run without a bundle and one whose conductor PBS still lists, and it
+refuses when PBS cannot tell.
 
-Right after its S3 access preflight a resume uploads its own launch record. It
-first takes over
-the launches that the copy in the prefix records and its run directory lacks
-(told apart by `launch_id`), so a resume from another frontend keeps the original
-launch under `earlier_host_launchers`. It uploads nothing into a prefix that
-holds no object, so a mistyped run ID does not create one.
+What the new conductor does is what every conductor does (`resume_s3_full_run`): it reads
+the run's records and goes on from there. An uploaded emulation is kept and an active Job
+is waited for; a Job that failed or vanished without a marker is retried only while
+`emulation_retries` allows, counted from the attempt record in S3. For the PBS part it first
+restores the stage job IDs from the prefix, probes every recorded job before reading the
+markers and refuses when PBS cannot confirm a state. A stage with a `done` marker is kept. A
+live job is adopted when it has no `failed` marker and every PBS stage it depends on is kept
+or adopted; any other live job is cancelled, because it still points at a job ID that will
+be replaced, and the rest of the graph is submitted again.
+
+The resume is a launch of its own in the launch record. Its command uploads the record
+before it submits the conductor, after taking over the launches that the copy in the prefix
+records and its run directory lacks (told apart by `launch_id`), and the launches it handed
+over earlier, whose outcome only the copy in S3 holds.
 
 ## What a run consists of
 
@@ -347,9 +410,12 @@ from `pipeline/exporters/artifact_paths.py`.
 | `.pbs/` | PBS stages | `<stage>.jobid`, `<stage>.done`, `<stage>.failed` |
 | `.k8s/` | uploader | `upload.done`, `upload.failed` |
 | `.pipeline/exporters/` | frontend (S3 prefix only) | the exporters the BlockSci and report jobs run |
+| `.pipeline/conductor/` | launching command and conductor (S3 prefix only) | `bundle.tar.gz`, `jobid`, `log`, `done` or `failed`, `emulation-attempt`, and `stop-pods.log` of a `stop --save-pod-logs` |
+| `.pipeline/attempts/<n>/` | conductor (S3 prefix only) | what a failed emulation attempt had uploaded before it was retried |
 
-On the S3 path the frontend's run directory holds only the manifest, the job IDs
-and the locks, and the first two have a copy in the prefix; the artifacts are in
+On the S3 path the frontend's run directory holds only the manifest, the conductor's job
+ID and the locks; the conductor submits the stages from its node, so their job IDs are in
+the prefix (`status --refresh-records` copies them here); the artifacts are in
 the bucket, and `download-report` fetches the report. The persistent index jobs use a fixed prefix (`blocksci.index_state_uri`,
 `S3Target.state_prefix`) in place of `<artifact-uri>/<run-id>/`: every run
 replaces the state there, refreshes the staged exporters and keeps its own logs.
@@ -365,7 +431,7 @@ re-entrant within one process (`locks.command_lock_path`):
 | Lock | Held by |
 |---|---|
 | `<run>/.pipeline.lock` | S3 `full-run` and `emulate`; runs with different IDs proceed side by side |
-| `<run>/.pbs-submit.lock` | `pbs-from-s3`, `mainnet-sync`, and the submission step of a `full-run` |
+| `<run>/.pbs-submit.lock` | `pbs-from-s3`, `mainnet-sync`, and the submission step of a conductor, in its own run directory |
 | `<run>/.research.lock` | `analyze`, `export`, `coinjoin-analysis`, `mappings` with `--run-dir` |
 | `<runs-root>/.pipeline.lock` | every other action |
 
@@ -532,16 +598,23 @@ jobs, the working data and the failure rules.
 These utilities take no experiment configuration; each parses its own arguments
 and reads the run's records.
 
-- `status` is read-only: the recorded jobs with their scheduler state from one
-  `qstat`, the emulation Job by run label, and with `--markers` the upload and
-  stage markers. `--s3-job-ids` reads the job IDs from the run prefix when the
-  local record is missing.
-- `stop` deletes the run's labelled Kubernetes resources and cancels every
-  recorded PBS job; `--save-pod-logs` keeps the pod output first. It does not
-  signal a process that still drives the run, which would report the cancelled
-  stages as failures.
-- `watch` follows the controller, uploader and engine pods, the PBS job output
-  and the frontend transcript in one stream.
+- `status` changes nothing about a run: the recorded jobs with their scheduler state from
+  one `qstat -w -u <user>` (the table OpenPBS prints for a user; a job missing from it has
+  left the queue), the emulation Job by run label, and with `--markers` the upload and stage
+  markers, the conductor's among them. `--s3-job-ids` reads the job IDs from the run prefix
+  when the local record is missing; `--refresh-records` reads them there for every listed
+  run and writes the ones the local record lacks, which is how the stages a conductor
+  submitted become known on the launching host.
+- `stop` cancels the conductor first and waits until PBS no longer lists it (up to 60 s, so
+  that the whole stop fits in the 110 s the Lab's frontend gives it; a conductor still listed
+  then leaves the stop incomplete, to be run again, but not the cleanup below),
+  because a live conductor could submit a stage after the records were read. It then reads
+  the job IDs again, with `--artifact-uri` also from the prefix, deletes the run's labelled
+  Kubernetes resources and cancels every recorded stage. `--save-pod-logs` keeps the pod
+  output first and, with `--artifact-uri`, copies it to `.pipeline/conductor/stop-pods.log`.
+- `watch` follows the controller, uploader and engine pods, the PBS job output and the
+  frontend transcript in one stream; `--conductor-log` adds the conductor's log from the run
+  prefix and takes the stage job IDs from there.
 - `download-report` fetches a finished report; `clean-s3` deletes the artifacts
   of one run or of a whole run root after a confirmation.
 - `full-run --resume-run` is described under [Resume](#resume).
@@ -565,7 +638,22 @@ unsupported index job fails on. `tests/unit/test_run_layout_json.py` keeps the
 exported layout in step with the modules that define it.
 
 The live paths are covered by the local suite (`run-all.sh local`): Docker,
-k3d, shared-storage PBS and Kubernetes → MinIO → PBS end-to-end tests. The
+k3d, shared-storage PBS and Kubernetes → MinIO → PBS end-to-end tests. The last one,
+`tests/test-kubernetes-s3-minio.sh`, drives its run through a conductor job in the local PBS
+container and then runs the control cases of `tests/support/s3-conductor-cases.sh`:
+
+| Case | What it does to the run | What must hold |
+|---|---|---|
+| `stopped` | detached launch, `stop` during the emulation | conductor job and the run's Kubernetes objects gone, pod logs in `.pipeline/conductor/stop-pods.log` |
+| `interrupted` | a second launch and a resume while the job is alive; `qrerun`; `qdel` during the emulation and again with the stages queued, each followed by `--resume-run` | both refused; one emulation attempt, every stage submitted exactly once, the report, the launch record with every command and the last one's outcome |
+| `retried` | `qdel`, then a failed emulation with nobody driving, then `--resume-run` with `emulation_retries: 1` | the first attempt archived under `.pipeline/attempts/1/`, the conductor's objects kept, a second attempt that passes the prefix check |
+
+`E2E_CONDUCTOR_CASES=0` skips the cases. `E2E_LAB_SCRIPT=<scenario-lab>/scripts/e2e-rig.sh`
+adds the Scenario Lab's own test over the same rig (its frontend program and its queue job
+drive runs through this pipeline), and `E2E_LAB_ONLY=1` runs only that after the rig is up.
+The control runs use ten wallets with `MinInputCountByRoundMultiplier` lowered to 0.06: a
+2.6.0 wallet registers one fresh coin per round, so ten wallets never reach the catalogue
+scenario's minimum of twelve inputs. The
 `Tests` workflow runs the same groups as separate jobs, among them
 `kubernetes-s3-minio` (the thesis path against k3d, MinIO and a local OpenPBS
 with Apptainer), `bitcoin-block-archive-s3-minio` and the bounded
