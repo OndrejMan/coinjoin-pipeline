@@ -25,11 +25,9 @@ from .run_records import RUN_RESOURCE_TYPES, add_namespace_argument, add_record_
 from .run_ids import validate_run_id
 from .storage.s3 import (
     ArtifactTransportError,
-    S3Access,
     add_s3_arguments,
     conductor_uri,
-    run_prefix_uri,
-    s3_arguments_access,
+    s3_arguments_root,
     upload_s3_file,
 )
 
@@ -163,10 +161,7 @@ def _stop_conductor(result: StopResult, job_id: str) -> None:
 
 def stop_run(args: argparse.Namespace, roots: list[Path]) -> StopResult:
     result = StopResult(validate_run_id(args.run_id))
-    s3: tuple[S3Access, str] | None = None
-    if args.artifact_uri:
-        artifact_uri, access = s3_arguments_access(args)
-        s3 = (access, artifact_uri)
+    s3 = s3_arguments_root(args) if args.artifact_uri else None
     jobs, job_warnings = recorded_jobs([result.run_id], roots, s3, merge_s3=True)
     conductor = jobs[result.run_id].get(CONDUCTOR_STAGE)
     if conductor:
@@ -181,9 +176,9 @@ def stop_run(args: argparse.Namespace, roots: list[Path]) -> StopResult:
                 # The logs are evidence, not cleanup: a failed copy leaves the stop complete.
                 result.warnings.append(warning)
             if s3 is not None and args.save_pod_logs.is_file():
-                uri = conductor_uri(run_prefix_uri(s3[1], result.run_id), STOP_POD_LOGS)
+                uri = conductor_uri(s3.run(result.run_id).run_prefix, STOP_POD_LOGS)
                 try:
-                    upload_s3_file(s3[0], args.save_pod_logs, uri, timeout=60)
+                    upload_s3_file(s3.access, args.save_pod_logs, uri, timeout=60)
                 except ArtifactTransportError as transport_error:
                     result.warnings.append(f"The saved pod logs were not copied to {uri}: {transport_error}")
         error = _delete_resources(kubeconfig, args.namespace, result.run_id)

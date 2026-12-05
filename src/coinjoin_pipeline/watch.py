@@ -31,11 +31,11 @@ from .run_records import marker_state
 from .storage.s3 import (
     ArtifactTransportError,
     S3Access,
+    S3Target,
     add_s3_arguments,
     conductor_uri,
-    run_prefix_uri,
     run_s5cmd,
-    s3_arguments_access,
+    s3_arguments_root,
     s3_job_ids,
     stage_marker_uri,
 )
@@ -509,7 +509,7 @@ def _pbs_sources(
     args: argparse.Namespace,
     runs_root: Path | None,
     frontend_log: Path | None,
-    s3: tuple[S3Access, str] | None = None,
+    s3: S3Target | None = None,
 ) -> dict[str, PbsJob]:
     root = runs_root.expanduser().resolve() if runs_root else default_runs_root()
     run_dir = args.run_dir.expanduser().resolve() if args.run_dir else root / args.run_id
@@ -517,7 +517,7 @@ def _pbs_sources(
     if s3 is not None:
         # The driving job submitted the stages from its node; only S3 holds their job IDs.
         try:
-            job_ids.update(s3_job_ids(*s3))
+            job_ids.update(s3_job_ids(s3.access, s3.run_prefix))
         except ArtifactTransportError as error:
             raise _SourceError(f"cannot read the run's job IDs from S3: {error}") from error
         # The driving job's own output is the log --conductor-log follows.
@@ -576,15 +576,16 @@ def main(
     sources: dict[str, list[str]] = {}
     pbs_jobs: dict[str, PbsJob] = {}
     readers: dict[str, Reader] = {}
-    s3: tuple[S3Access, str] | None = None
+    s3: S3Target | None = None
     try:
         if args.conductor_log:
             try:
-                artifact_uri, access = s3_arguments_access(args)
+                s3 = s3_arguments_root(args).run(args.run_id)
             except ValueError as error:
                 raise _SourceError(f"--conductor-log: {error}") from error
-            s3 = (access, run_prefix_uri(artifact_uri, args.run_id))
-            readers["conductor"] = partial(_conductor_log_reader, access=access, run_prefix=s3[1], follow=follow)
+            readers["conductor"] = partial(
+                _conductor_log_reader, access=s3.access, run_prefix=s3.run_prefix, follow=follow
+            )
         if watch_kubernetes:
             outer_pod, sources = _kubernetes_sources(args, components, follow)
         frontend_log = _frontend_log(args, watch_pbs)

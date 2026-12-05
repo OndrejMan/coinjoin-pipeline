@@ -20,7 +20,7 @@ from .run_records import (
     scheduler_states,
 )
 from .run_ids import validate_run_id
-from .storage.s3 import ArtifactTransportError, S3Access, add_s3_arguments, s3_arguments_access
+from .storage.s3 import ArtifactTransportError, S3Root, add_s3_arguments, s3_arguments_root
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,10 +60,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def collect(args: argparse.Namespace, roots: list[Path]) -> dict[str, object]:
     run_ids = list(dict.fromkeys(args.run_id))
-    s3: tuple[S3Access, str] | None = None
+    s3: S3Root | None = None
     if args.markers or args.s3_job_ids or args.refresh_records:
-        artifact_uri, access = s3_arguments_access(args)
-        s3 = (access, artifact_uri)
+        s3 = s3_arguments_root(args)
     jobs, warnings = recorded_jobs(
         run_ids, roots, s3 if args.s3_job_ids or args.refresh_records else None, merge_s3=args.refresh_records
     )
@@ -89,7 +88,7 @@ def collect(args: argparse.Namespace, roots: list[Path]) -> dict[str, object]:
             entry["emulation"] = emulations[run_id]
         if args.markers and s3 is not None:
             try:
-                entry["markers"] = run_markers(*s3, run_id, jobs[run_id])
+                entry["markers"] = run_markers(s3.access, s3.artifact_uri, run_id, jobs[run_id])
             except ArtifactTransportError as error:
                 warnings.append(f"{run_id}: S3 markers are unavailable: {error}")
         runs[run_id] = entry

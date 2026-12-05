@@ -26,6 +26,7 @@ from .configuration import KubernetesConfiguration
 from .storage.s3 import (
     ArtifactTransportError,
     S3Access,
+    S3Root,
     run_prefix_uri,
     s3_job_ids,
     s3_object_exists,
@@ -79,13 +80,13 @@ FINISHED = "finished"
 def recorded_jobs(
     run_ids: Iterable[str],
     roots: Iterable[Path],
-    s3: tuple[S3Access, str] | None = None,
+    s3: S3Root | None = None,
     *,
     merge_s3: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[str]]:
     """Recorded PBS job IDs by run and stage; an earlier root wins for the same stage.
 
-    With ``s3`` (access, artifact URI), a run with no local record takes the copies in its
+    With ``s3``, a run with no local record takes the copies in its
     S3 prefix, so its jobs are found from any frontend and after its directory is gone.
     ``merge_s3`` reads those copies for every run and lets them win over the roots: the job
     that drives a full-run submits and resubmits the stages from another host, so the
@@ -99,9 +100,9 @@ def recorded_jobs(
         found: dict[str, str] = {}
         records = [(str(root / run_id / ".pbs"), recorded_pbs_job_ids(root / run_id)) for root in roots]
         if s3 is not None and (merge_s3 or not any(recorded for _, recorded in records)):
-            prefix = run_prefix_uri(s3[1], run_id)
+            prefix = s3.run(run_id).run_prefix
             try:
-                records.insert(0 if merge_s3 else len(records), (f"{prefix}/.pbs", s3_job_ids(s3[0], prefix)))
+                records.insert(0 if merge_s3 else len(records), (f"{prefix}/.pbs", s3_job_ids(s3.access, prefix)))
             except ArtifactTransportError as error:
                 warnings.append(f"{run_id}: S3 job IDs are unavailable: {error}")
         for location, recorded in records:

@@ -103,6 +103,17 @@ class S3Target:
         )
 
 
+@dataclass(frozen=True)
+class S3Root:
+    """The S3 run root a utility command was given (``--artifact-uri``), for one run or many."""
+
+    artifact_uri: str
+    access: S3Access
+
+    def run(self, run_id: str) -> S3Target:
+        return S3Target(artifact_uri=self.artifact_uri, run_id=run_id, access=self.access)
+
+
 def validate_artifact_uri(uri: str | None) -> str:
     if not uri:
         raise ValueError("--artifact-uri is required")
@@ -200,6 +211,11 @@ def s3_arguments_access(args: argparse.Namespace) -> tuple[str, S3Access]:
     if shutil.which("s5cmd") is None:
         raise ValueError("s5cmd is required on the frontend PATH")
     return artifact_uri, access
+
+
+def s3_arguments_root(args: argparse.Namespace) -> S3Root:
+    """``s3_arguments_access`` as the run root it names; ValueError when unusable."""
+    return S3Root(*s3_arguments_access(args))
 
 
 def shell_assignment(name: str, value: str) -> str:
