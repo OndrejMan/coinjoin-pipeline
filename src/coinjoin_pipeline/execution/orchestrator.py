@@ -13,15 +13,12 @@ from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE, exit_with_error
 from coinjoin_pipeline.execution.locks import acquire_lock, command_lock_path
 from coinjoin_pipeline.execution.pbs.kerberos import kerberos_ticket_renewal
-from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.s3_emulation import run_s3_kubernetes_emulation
 from coinjoin_pipeline.execution.s3_markers import RunFailedError, is_setup_error
 from coinjoin_pipeline.execution.s3_staging import stage_kubernetes_s3_run
 from coinjoin_pipeline.execution.s3_submission import submit_s3_pbs_graph
 from coinjoin_pipeline.execution.s3_conductor import launch_s3_full_run
 from coinjoin_pipeline.execution.s3_resume import resume_s3_full_run
-from coinjoin_pipeline.storage.s3 import ArtifactTransportError
-
 
 
 def _print_dry_run(args: PipelineConfiguration) -> None:
@@ -45,6 +42,27 @@ def _pbs_credentials(args: PipelineConfiguration) -> AbstractContextManager[None
     return nullcontext() if args.dry_run else kerberos_ticket_renewal()
 
 
+def _dispatch(args: PipelineConfiguration) -> None:
+    if args.action == "mainnet-sync":
+        from coinjoin_pipeline.execution.mainnet_sync import submit_sync
+
+        submit_sync(args)
+    elif args.action == "pbs-from-s3":
+        submit_s3_pbs_graph(args)
+    elif args.action == "emulate":
+        if not args.dry_run:
+            stage_kubernetes_s3_run(args)
+        run_s3_kubernetes_emulation(args)
+    elif args.drive:
+        # What the conductor job runs: bring the run from its records to its report.
+        with _pbs_credentials(args):
+            resume_s3_full_run(args)
+    else:
+        # Submitting is one qsub; only following the job for hours needs a ticket that lasts.
+        with nullcontext() if args.detach else _pbs_credentials(args):
+            launch_s3_full_run(args)
+
+
 def run_configuration(args: PipelineConfiguration) -> None:
     if args.dry_run:
         _print_dry_run(args)
@@ -53,42 +71,15 @@ def run_configuration(args: PipelineConfiguration) -> None:
             acquire_lock(command_lock_path(args, args.runs_path))
         except RuntimeError as error:
             exit_with_error(error)
-
-    if args.action == "mainnet-sync":
-        from coinjoin_pipeline.execution.mainnet_sync import submit_sync
-
-        try:
-            submit_sync(args)
-        except (ArtifactTransportError, OSError, PBSError, RuntimeError) as error:
-            exit_with_error(error)
-    elif args.action == "pbs-from-s3":
-        try:
-            submit_s3_pbs_graph(args)
-        except (ArtifactTransportError, OSError, PBSError, RuntimeError) as error:
-            exit_with_error(error)
-    elif args.action == "emulate":
-        try:
-            if not args.dry_run:
-                stage_kubernetes_s3_run(args)
-            run_s3_kubernetes_emulation(args)
-        except (ArtifactTransportError, RuntimeError) as error:
-            exit_with_error(error)
-    else:
-        try:
-            if args.drive:
-                # What the conductor job runs: bring the run from its records to its report.
-                with _pbs_credentials(args):
-                    resume_s3_full_run(args)
-            else:
-                # Submitting is one qsub; only following the job for hours needs a ticket that lasts.
-                with nullcontext() if args.detach else _pbs_credentials(args):
-                    launch_s3_full_run(args)
-        except RunFailedError as error:
-            exit_with_error(error)
-        except (OSError, PBSError, RuntimeError) as error:
-            # Anything else that stops the job driving a run is S3's, Kubernetes' or PBS's,
-            # and that job drives the run again while the run's retries allow (conductor.sh).
-            # A setup that only the user can fix (a missing kubeconfig, credentials Kubernetes
-            # rejects, a queue PBS does not know) fails the run at once instead.
-            retryable = args.drive and not is_setup_error(error)
-            exit_with_error(error, EXIT_RETRYABLE if retryable else EXIT_FAILURE)
+    try:
+        _dispatch(args)
+    except RunFailedError as error:
+        exit_with_error(error)
+    except (OSError, RuntimeError) as error:
+        # S3, Kubernetes and PBS errors are all RuntimeErrors. Under --drive, one that stops
+        # the job driving a run is S3's, Kubernetes' or PBS's, and that job drives the run
+        # again while the run's retries allow (conductor.sh). A setup that only the user can
+        # fix (a missing kubeconfig, credentials Kubernetes rejects, a queue PBS does not know)
+        # fails the run at once instead.
+        retryable = args.drive and not is_setup_error(error)
+        exit_with_error(error, EXIT_RETRYABLE if retryable else EXIT_FAILURE)
