@@ -49,8 +49,8 @@ It also owns the `--help` text, which lists every YAML key by configuration
 section. `configuration.py` owns field types, YAML keys and value bounds; `option_rules.py` owns every
 cross-field rule (`PipelineConfiguration.validate` only calls it).
 `console.py` holds the exit codes and `ERROR:` output shared by `cli.py`, the
-utilities (`watch`, `status`, `stop`, `download-report`, `clean-s3`) and
-`pipeline_logging.exit_with_error`, which ends a failed run. There is no
+utilities (`watch`, `status`, `stop`, `download-report`, `clean-s3`), and
+`exit_with_error`, which ends a failed run. There is no
 YAML-to-argv conversion, metadata snapshot or second host Python process.
 An explicit `stages.<name>: false` is respected; assigning PBS resources to that
 disabled stage is an error. Cross-field rules read typed configuration attributes
@@ -128,7 +128,6 @@ Orchestration of the Kubernetes → S3 → PBS path:
 | Command locks and S3 PBS overlap detection | `execution/locks.py` |
 | Kerberos ticket check and renewal of a command that waits on PBS; skipped inside a PBS job, which has the ticket PBS gave it | `execution/pbs/kerberos.py` |
 | Required exporter files and their staging into a run prefix | `paths.py` (`REQUIRED_EXPORTERS`), `execution/s3_staging.py` |
-| Failure exit of a run; stage progress and per-stage evidence logs of the local paths | `execution/pipeline_logging.py` |
 
 PBS, on the frontend:
 

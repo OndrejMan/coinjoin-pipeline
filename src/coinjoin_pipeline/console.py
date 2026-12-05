@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from typing import NoReturn
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -12,7 +13,7 @@ EXIT_RETRYABLE = 75
 EXIT_INTERRUPTED = 130
 
 # Execution reports a failed run ("[ERROR] ...") with EXIT_FAILURE
-# (execution/pipeline_logging.exit_with_error). The job that drives an S3 full-run
+# (exit_with_error). The job that drives an S3 full-run
 # (--drive) exits with EXIT_RETRYABLE when S3, Kubernetes or PBS failed it
 # rather than the run itself, and its script then drives the run again.
 EXIT_CODES = (
@@ -30,3 +31,9 @@ def fail(*messages: str, code: int = EXIT_USAGE) -> int:
     for message in messages:
         print(f"ERROR: {message}", file=sys.stderr)
     return code
+
+
+def exit_with_error(error: Exception, code: int = EXIT_FAILURE) -> NoReturn:
+    """End a failed run with ``[ERROR] ...``; options were already validated, so this is not a usage error."""
+    print(f"[ERROR] {error}", file=sys.stderr)
+    raise SystemExit(code)

@@ -451,7 +451,7 @@ def test_kubeconfig_defaults_to_the_first_file_of_the_environment(tmp_path, monk
 
 def test_a_failed_run_exits_with_the_failure_code_not_the_usage_code(capsys) -> None:
     from coinjoin_pipeline.console import EXIT_FAILURE
-    from coinjoin_pipeline.execution.pipeline_logging import exit_with_error
+    from coinjoin_pipeline.console import exit_with_error
 
     with pytest.raises(SystemExit) as failure:
         exit_with_error(RuntimeError("the run failed"))

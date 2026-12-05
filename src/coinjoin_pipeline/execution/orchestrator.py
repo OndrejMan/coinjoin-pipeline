@@ -10,11 +10,10 @@ from __future__ import annotations
 from contextlib import AbstractContextManager, nullcontext
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
-from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE
+from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE, exit_with_error
 from coinjoin_pipeline.execution.locks import acquire_lock, command_lock_path
 from coinjoin_pipeline.execution.pbs.kerberos import kerberos_ticket_renewal
 from coinjoin_pipeline.execution.pbs.validation import PBSError
-from coinjoin_pipeline.execution.pipeline_logging import exit_with_error
 from coinjoin_pipeline.execution.s3_emulation import run_s3_kubernetes_emulation
 from coinjoin_pipeline.execution.s3_markers import RunFailedError, is_setup_error
 from coinjoin_pipeline.execution.s3_staging import stage_kubernetes_s3_run
