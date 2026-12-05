@@ -116,8 +116,8 @@ def test_the_walltime_covers_every_emulation_attempt_and_every_stage(tmp_path: P
 
 
 def test_the_conductor_asks_for_little_memory_on_the_shared_node(tmp_path: Path) -> None:
-    # The oven node is shared and has 8 GB; on its tools the whole job peaked at 87 MB.
-    assert full_run(tmp_path).pbs.conductor.mem == "150mb"
+    # The oven node is shared and has 8 GB; there the job reached 170 MB while kubectl applied the Job.
+    assert full_run(tmp_path).pbs.conductor.mem == "500mb"
     assert "#PBS -l select=1:ncpus=1:mem=150mb\n" in script(tmp_path, mem="150mb")
 
 
