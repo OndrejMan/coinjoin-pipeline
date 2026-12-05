@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# End-to-end S3-compatible full-run: Kubernetes emulation uploads artifacts to
-# a local MinIO bucket, the frontend waits on S3 markers, and PBS analyzers
-# download/upload through the same bucket. MinIO is published on the Docker
-# bridge gateway so one endpoint URL works from the host (marker polling),
-# from k3d pods (uploader egress), and from the PBS container (s5cmd).
+# End-to-end S3-compatible full-run: the launching command hands the run to a PBS
+# job, which starts the Kubernetes emulation, waits for its upload to a local MinIO
+# bucket and submits the PBS analyzers, which download and upload through the same
+# bucket. MinIO and the cluster's API are reached through the Docker bridge gateway,
+# so one endpoint URL and one kubeconfig work from the host (the launch, the checks),
+# from k3d pods (uploader egress) and from the PBS container (the driving job, s5cmd).
+#
+# After the plain run come the control cases of support/s3-conductor-cases.sh
+# (detach, cancel and resume, a retried emulation, stop); E2E_CONDUCTOR_CASES=0 skips them.
+# E2E_LAB_SCRIPT adds the Scenario Lab's test over the same rig, E2E_LAB_ONLY=1 runs only that.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,6 +17,8 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/support/local-images.sh"
 # shellcheck source=tests/support/pbs-images.sh
 source "${SCRIPT_DIR}/support/pbs-images.sh"
+# shellcheck source=tests/support/s3-conductor-cases.sh
+source "${SCRIPT_DIR}/support/s3-conductor-cases.sh"
 PBS_SUPPORT_ROOT="${PBS_SUPPORT_ROOT:-${SCRIPT_DIR}/support/pbs}"
 PBS_HELPER="${PBS_HELPER:-${PBS_SUPPORT_ROOT}/local-pbs.sh}"
 PBS_ENV="${PBS_ENV:-${PBS_SUPPORT_ROOT}/pbs-env.sh}"
@@ -159,13 +166,17 @@ dump_kubernetes_diagnostics() {
       done < <(kubectl --kubeconfig "${HOST_KUBECONFIG}" get pods -n "${NAMESPACE}" \
         -o name 2>/dev/null || true)
     fi
-    echo "===== bucket contents ====="
-    s5 ls "${ARTIFACT_URI}/${RUN_ID}/*" || true
-    # The bucket disappears with MinIO at exit, and with it the analyzers' own logs.
-    local stage
-    for stage in coinjoin-analysis blocksci unified-report; do
-      echo "===== last 150 lines of logs/${stage}.pbs.log ====="
-      s5 cat "${ARTIFACT_URI}/${RUN_ID}/logs/${stage}.pbs.log" 2>/dev/null | tail -n 150 || true
+    # The bucket disappears with MinIO at exit, and with it the logs of the driving and analyzer jobs.
+    local run stage
+    for run in "${RUN_ID}" "${CONTROL_RUN_IDS[@]}"; do
+      echo "===== bucket contents of ${run} ====="
+      s5 ls "${ARTIFACT_URI}/${run}/*" || true
+      echo "===== last 150 lines of the conductor log of ${run} ====="
+      s5 cat "${ARTIFACT_URI}/${run}/.pipeline/conductor/log" 2>/dev/null | tail -n 150 || true
+      for stage in coinjoin-analysis blocksci unified-report; do
+        echo "===== last 150 lines of logs/${stage}.pbs.log of ${run} ====="
+        s5 cat "${ARTIFACT_URI}/${run}/logs/${stage}.pbs.log" 2>/dev/null | tail -n 150 || true
+      done
     done
     echo "===== PBS job history ====="
     qstat -x 2>/dev/null || true
@@ -202,6 +213,9 @@ cleanup() {
       && cp "${KUBERNETES_DIAGNOSTICS_FILE}" "${RESULT_DIR}/${ENGINE}/"
     [[ -s "${PIPELINE_OUTPUT_FILE}" ]] \
       && cp "${PIPELINE_OUTPUT_FILE}" "${RESULT_DIR}/${ENGINE}/"
+    for artifact in "${WORK_ROOT}"/case-*.log; do
+      [[ -s "${artifact}" ]] && cp "${artifact}" "${RESULT_DIR}/${ENGINE}/"
+    done
     find "${RESULT_DIR}" -type d -empty -delete 2>/dev/null || true
   fi
   docker rm -f "${PBS_CONTAINER_NAME}" >/dev/null 2>&1 || true
@@ -320,8 +334,13 @@ s5 mb "s3://${BUCKET}" >/dev/null
 echo "Creating k3d cluster ${CLUSTER_NAME} (no shared storage needed in S3 mode)..."
 local_images_build "${ENGINE}" "${PROJECT_DIR}/scenarios/${SCENARIO}"
 
+# The job that drives the run reaches the API server from the PBS container, through the
+# bridge gateway, so the server's certificate has to name that address too. Three agents:
+# every node offers the host's CPUs, and two of the control runs request more than three
+# nodes do (support/s3-conductor-cases.sh).
 k3d cluster create "${CLUSTER_NAME}" \
-  --servers 1 --agents "${K3D_AGENTS:-2}" --wait --timeout "${K3D_WAIT_TIMEOUT:-240s}"
+  --servers 1 --agents "${K3D_AGENTS:-3}" --wait --timeout "${K3D_WAIT_TIMEOUT:-240s}" \
+  --k3s-arg "--tls-san=${GATEWAY}@server:*"
 echo "Importing wrapper, emulator, and btc-node images into ${CLUSTER_NAME}..."
 k3d image import --cluster "${CLUSTER_NAME}" \
   "${K3D_UPLOADER_IMAGE}" "${K3D_COINJOIN_EMULATOR_IMAGE}" "${K3D_BTC_NODE_IMAGE}"
@@ -342,7 +361,13 @@ UPLOADER_IMAGE="${K3D_UPLOADER_IMAGE}"
 COINJOIN_EMULATOR_IMAGE="${K3D_COINJOIN_EMULATOR_IMAGE}"
 COINJOIN_BTC_NODE_IMAGE="${K3D_BTC_NODE_IMAGE}"
 KUBERNETES_IMAGE_PULL_POLICY="${KUBERNETES_IMAGE_PULL_POLICY:-IfNotPresent}"
-k3d kubeconfig get "${CLUSTER_NAME}" >"${HOST_KUBECONFIG}"
+# One kubeconfig for the host and the PBS container: k3d publishes the API port on every
+# host address, and its own file names 0.0.0.0, which inside a container is the container.
+k3d kubeconfig get "${CLUSTER_NAME}" | sed "s#https://0\.0\.0\.0:#https://${GATEWAY}:#" >"${HOST_KUBECONFIG}"
+grep -q "server: https://${GATEWAY}:" "${HOST_KUBECONFIG}" || {
+  echo "FAIL: the k3d kubeconfig does not name the API server as expected" >&2
+  exit 1
+}
 local_images_import "${CLUSTER_NAME}"
 kubectl --kubeconfig "${HOST_KUBECONFIG}" wait node --all --for=condition=Ready --timeout=240s
 
@@ -358,6 +383,13 @@ source "${PBS_ENV}"
 # sees both. Install the local test binary where compute jobs can resolve it.
 docker cp "${WORK_ROOT}/bin/s5cmd" "${PBS_CONTAINER_NAME}:/usr/bin/s5cmd"
 docker exec -u root "${PBS_CONTAINER_NAME}" chmod 0755 /usr/bin/s5cmd
+# The job that drives the run runs the pipeline on the node and talks to the cluster from there.
+docker exec -u pbsuser "${PBS_CONTAINER_NAME}" bash -lc \
+  "python3.12 -c 'import yaml' && kubectl --kubeconfig '${HOST_KUBECONFIG}' -n '${NAMESPACE}' auth can-i create jobs >/dev/null" || {
+  echo "FAIL: the PBS container cannot drive a run: it needs Python 3.12 with PyYAML and kubectl" >&2
+  echo "      (rebuild the image with ${PBS_HELPER} build) and a route to the cluster's API server." >&2
+  exit 1
+}
 
 export PBS_CLIENT_WORKDIR="${WORK_ROOT}"
 export EMULATION_LOGS_DIR="${LOGS_ROOT}"
@@ -369,6 +401,24 @@ EMULATION_JOB_ARGS=(
 )
 if [[ -n "${COINJOIN_BTC_NODE_INITIAL_BLOCK_COUNT:-}" ]]; then
   EMULATION_JOB_ARGS+=("kubernetes.btc_node_initial_block_count=${COINJOIN_BTC_NODE_INITIAL_BLOCK_COUNT}")
+fi
+
+# The Scenario Lab's own end-to-end test over this rig: its frontend program and its queue
+# job drive runs through the pipeline here. E2E_LAB_SCRIPT is that test's entry point in a
+# scenario-lab checkout (scripts/e2e-rig.sh); it reads the rig from the environment.
+run_lab_script() {
+  echo "Running the Scenario Lab's end-to-end test over this rig..."
+  export E2E_RIG_WORK_ROOT="${WORK_ROOT}" E2E_RIG_KUBECONFIG="${HOST_KUBECONFIG}" E2E_RIG_NAMESPACE="${NAMESPACE}"
+  export E2E_RIG_ARTIFACT_URI="${ARTIFACT_URI}" E2E_RIG_ENDPOINT="${S3_ENDPOINT_URL}" E2E_RIG_PROFILE="${S3_PROFILE}"
+  export E2E_RIG_CREDENTIALS="${CREDENTIALS_FILE}" E2E_RIG_PBS_CONTAINER="${PBS_CONTAINER_NAME}"
+  export E2E_RIG_PIPELINE="${PROJECT_DIR}" E2E_RIG_IMAGE_PREFIX="${IMAGE_PREFIX}"
+  export E2E_RIG_SETTINGS="$(printf '%s\n' "${EMULATION_JOB_ARGS[@]}" "${PBS_IMAGE_ARGS[@]}" "images.uploader=${UPLOADER_IMAGE}" "images.emulator=${COINJOIN_EMULATOR_IMAGE}")"
+  bash "${E2E_LAB_SCRIPT}"
+}
+# E2E_LAB_ONLY=1 runs that test alone over the rig, for work on the Lab's side.
+if [[ "${E2E_LAB_ONLY:-0}" == 1 ]]; then
+  run_lab_script
+  exit 0
 fi
 
 # Records the run's objects while it is on, each once it is complete: the Job, the temporary
@@ -556,16 +606,79 @@ if s5 ls "${ARTIFACT_URI}/${RUN_ID}/coinjoin_emulator_data/emulation_logs.zip" >
   echo "FAIL: the uploader uploaded coinjoin_emulator_data/emulation_logs.zip" >&2
   exit 1
 fi
-# The frontend's launch record: uploaded before the Job, and again with the outcome.
+# The launch record: uploaded by the launching command before it submits the driving job,
+# which writes the run's outcome into it.
 s5 cat "${ARTIFACT_URI}/${RUN_ID}/research_manifest.json" | python3 -c '
 import json, sys
 launch = json.load(sys.stdin)["host_launcher"]
 assert launch["status"] == "completed" and launch["exit_code"] == 0, launch
 assert launch["configuration"]["run_id"] == sys.argv[1], launch["configuration"]["run_id"]
+assert any(argument.endswith("full-run.yaml") for argument in launch["user_arguments"]), launch["user_arguments"]
 ' "${RUN_ID}" || {
   echo "FAIL: the bucket holds no finished launch record of ${RUN_ID}" >&2
   exit 1
 }
+
+echo "Verifying the records of the job that drove the run..."
+CONDUCTOR_PREFIX="${ARTIFACT_URI}/${RUN_ID}/.pipeline/conductor"
+CONDUCTOR_JOB="$(conductor_job "${RUN_ID}")"
+[[ -n "${CONDUCTOR_JOB}" && "${CONDUCTOR_JOB}" == "$(tr -d '[:space:]' <"${LOGS_ROOT}/${RUN_ID}/.pbs/conductor.jobid")" ]] || {
+  echo "FAIL: the driving job is not recorded alike in S3 (${CONDUCTOR_JOB}) and in the run directory" >&2
+  exit 1
+}
+s3_has "${CONDUCTOR_PREFIX}/done" && ! s3_has "${CONDUCTOR_PREFIX}/failed" || {
+  echo "FAIL: the driving job ${CONDUCTOR_JOB} did not leave exactly its done marker" >&2
+  exit 1
+}
+qstat -x -f "${CONDUCTOR_JOB}" | grep -q "Exit_status = 0" || {
+  echo "FAIL: PBS does not record the driving job ${CONDUCTOR_JOB} as finished with exit status 0" >&2
+  exit 1
+}
+s5 cat "${CONDUCTOR_PREFIX}/log" | grep -q "\[conductor\] The pipeline ended with exit code 0" || {
+  echo "FAIL: the driving job's log in S3 does not hold its end" >&2
+  exit 1
+}
+[[ "$(emulation_attempt "${RUN_ID}")" == 1 ]] || {
+  echo "FAIL: the run does not record exactly one emulation attempt" >&2
+  exit 1
+}
+# The stages were submitted from the PBS node, so only S3 tells the launching host their job IDs.
+for stage in coinjoin-analysis blocksci unified-report; do
+  s3_has "${ARTIFACT_URI}/${RUN_ID}/.pbs/${stage}.jobid" || {
+    echo "FAIL: the job ID of stage ${stage} is not in S3" >&2
+    exit 1
+  }
+done
+# The bundle decides what the job runs: the launcher's images and scenario, not the node's defaults.
+mkdir -p "${WORK_ROOT}/bundle"
+s5 cp "${CONDUCTOR_PREFIX}/bundle.tar.gz" "${WORK_ROOT}/bundle.tar.gz" >/dev/null
+tar -xzf "${WORK_ROOT}/bundle.tar.gz" -C "${WORK_ROOT}/bundle"
+python3 - "${WORK_ROOT}/bundle" "${RUN_ID}" "${COINJOIN_EMULATOR_IMAGE}" "${UPLOADER_IMAGE}" "${EXPECTED_SCENARIO}" <<'BUNDLE' || exit 1
+import json
+import pathlib
+import sys
+
+bundle, run_id, emulator, uploader, scenario = pathlib.Path(sys.argv[1]), *sys.argv[2:]
+experiment = json.loads((bundle / "experiment.yaml").read_text())
+images = experiment["images"]
+problems = [
+    message
+    for condition, message in (
+        (experiment["run_id"] == run_id, f"run_id {experiment['run_id']!r}"),
+        (experiment["scenario"] == "scenario.json", f"scenario {experiment['scenario']!r}"),
+        (json.loads((bundle / "scenario.json").read_text())["name"] == scenario, "another scenario"),
+        (images.get("emulator", "").startswith(emulator), f"emulator image {images.get('emulator')!r}"),
+        (images.get("uploader", "").startswith(uploader), f"uploader image {images.get('uploader')!r}"),
+        ((bundle / "src/coinjoin_pipeline/cli.py").is_file(), "no pipeline source"),
+        ((bundle / "pipeline/exporters").is_dir(), "no exporters"),
+        (json.loads((bundle / "source.json").read_text()).get("origin") == "checkout", "no source record"),
+    )
+    if not condition
+]
+if problems:
+    sys.exit(f"FAIL: the conductor bundle is not what the launcher resolved: {'; '.join(problems)}")
+print("The driving job ran the launcher's source, images and scenario from the bundle")
+BUNDLE
 
 s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoinPipeline_data/unified_report.json" \
   "${WORK_ROOT}/results/unified_report.json" >/dev/null
@@ -646,3 +759,12 @@ LIQUIDITY_CHECKS=()
 [[ -n "${PBS_BLOCKSCI_LOCAL_IMAGE}" ]] && LIQUIDITY_CHECKS+=(--require-blocksci)
 [[ -n "${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE}" ]] && LIQUIDITY_CHECKS+=(--exact-baseline)
 python3 "${SCRIPT_DIR}/support/check_liquidity.py" "${WORK_ROOT}/results" "${LIQUIDITY_CHECKS[@]}"
+
+if [[ "${E2E_CONDUCTOR_CASES:-1}" != 0 ]]; then
+  echo "Running the control cases of the driving job..."
+  run_conductor_cases
+fi
+
+if [[ -n "${E2E_LAB_SCRIPT:-}" ]]; then
+  run_lab_script
+fi
