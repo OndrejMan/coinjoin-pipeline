@@ -14,6 +14,10 @@ from pathlib import Path
 from . import MANIFEST_SCHEMA_VERSION, __version__
 from .paths import PROJECT_ROOT
 
+#: JSON of the launcher's ``pipeline_source()``, set for the job that drives a full-run from a bundle.
+PIPELINE_SOURCE_ENVIRONMENT = "COINJOIN_PIPELINE_SOURCE"
+#: The launch whose conductor job this process is; its outcome is the run's.
+LAUNCH_ID_ENVIRONMENT = "COINJOIN_LAUNCH_ID"
 SENSITIVE = re.compile(r"(token|password|secret|credential|private[_-]?key|access[_-]?key)", re.I)
 PIPELINE_ENVIRONMENT_PREFIXES = (
     "BLOCKSCI_",
@@ -80,6 +84,11 @@ def pipeline_source() -> dict[str, object]:
             "commit": commit,
             "dirty": None if status is None else bool(status.strip()),
         }
+    recorded = os.environ.get(PIPELINE_SOURCE_ENVIRONMENT)
+    if recorded:
+        # The job that drives a full-run runs the launcher's tree from a bundle without .git.
+        source = json.loads(recorded)
+        return {"origin": source.get("origin"), "commit": source.get("commit"), "dirty": source.get("dirty")}
     commit = os.environ.get("COINJOIN_PIPELINE_GIT_COMMIT") or None
     return {"origin": "image" if commit else "unknown", "commit": commit, "dirty": False if commit else None}
 
@@ -97,11 +106,16 @@ def initial_manifest(**values: object) -> dict[str, object]:
     }
 
 
-def mark_finished(manifest: dict[str, object], exit_code: int) -> None:
+#: The command gave the run to a conductor job: its own end is not the run's, whose outcome
+#: that job writes into the copy of the record in S3.
+HANDED_OVER = "handed-over"
+
+
+def mark_finished(manifest: dict[str, object], exit_code: int, *, handed_over: bool = False) -> None:
     manifest.update(
         {
             "finished_at": datetime.now(timezone.utc).isoformat(),
             "exit_code": exit_code,
-            "status": "completed" if exit_code == 0 else "failed",
+            "status": HANDED_OVER if handed_over else "completed" if exit_code == 0 else "failed",
         }
     )

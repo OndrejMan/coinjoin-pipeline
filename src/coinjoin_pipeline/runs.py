@@ -10,7 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .configuration import PipelineConfiguration
-from .manifest import atomic_write
+from .manifest import HANDED_OVER, atomic_write
 from .run_ids import RUN_ID_MAX_LENGTH
 
 
@@ -101,18 +101,26 @@ def adopt_recorded_launches(target: Path, recorded: dict[str, object]) -> None:
 
     A run continued from another frontend starts from an empty run directory, so its
     manifest knows only the continuing launch. The launches of the copy in S3 that it
-    lacks, told apart by ``launch_id``, become its earliest ones.
+    lacks, told apart by ``launch_id``, become its earliest ones. A launch this copy
+    handed to a conductor job is taken from the other copy too, because only that one
+    holds what the job recorded.
     """
     existing = read_host_manifest(target)
     held = existing.get("earlier_host_launchers")
     earlier = list(held) if isinstance(held, list) else []
     known = {item.get("launch_id") for item in (*earlier, existing.get("host_launcher")) if isinstance(item, dict)}
-    theirs = recorded.get("earlier_host_launchers")
-    adopted = [
+    listed = recorded.get("earlier_host_launchers")
+    theirs = [
         item
-        for item in (*(theirs if isinstance(theirs, list) else []), recorded.get("host_launcher"))
-        if isinstance(item, dict) and item.get("launch_id") not in known
+        for item in (*(listed if isinstance(listed, list) else []), recorded.get("host_launcher"))
+        if isinstance(item, dict)
     ]
-    if adopted:
-        existing["earlier_host_launchers"] = [*adopted, *earlier]
+    by_id = {item.get("launch_id"): item for item in theirs}
+    merged = [
+        by_id.get(item.get("launch_id"), item) if isinstance(item, dict) and item.get("status") == HANDED_OVER else item
+        for item in earlier
+    ]
+    adopted = [item for item in theirs if item.get("launch_id") not in known]
+    if adopted or merged != earlier:
+        existing["earlier_host_launchers"] = [*adopted, *merged]
         atomic_write(target, existing)
