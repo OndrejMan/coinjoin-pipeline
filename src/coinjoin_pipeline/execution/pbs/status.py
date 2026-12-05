@@ -39,6 +39,11 @@ def job_phase(state: str) -> str | None:
     return None
 
 
+def job_ended(state: str) -> bool:
+    """Whether a job in this qstat state can do nothing more: it ended or PBS no longer knows it."""
+    return job_phase(state) == PROBE_TERMINAL
+
+
 def parse_qstat(payload: str) -> dict[str, str]:
     fields: dict[str, str] = {}
     current: str | None = None

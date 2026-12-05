@@ -19,9 +19,8 @@ from exporters.artifact_paths import CONDUCTOR_STAGE
 
 from .console import EXIT_FAILURE, EXIT_OK, fail
 from .execution.kubernetes import RUN_ID_LABEL, kubectl, kubectl_command, resolve_kubeconfig
-from .execution.pbs.status import LEFT_SCHEDULER, job_phase
+from .execution.pbs.status import job_ended
 from .execution.pbs.submission import qdel_error, qstat_job_state
-from .execution.probes import PROBE_TERMINAL
 from .run_records import RUN_RESOURCE_TYPES, add_namespace_argument, add_record_arguments, recorded_jobs
 from .run_ids import validate_run_id
 from .storage.s3 import (
@@ -77,7 +76,7 @@ def _left_scheduler(job_id: str) -> bool | None:
     state = qstat_job_state(job_id)
     if state is None:
         return None
-    return state == LEFT_SCHEDULER or job_phase(state) == PROBE_TERMINAL
+    return job_ended(state)
 
 
 def _wait_until_left_scheduler(job_id: str) -> bool:

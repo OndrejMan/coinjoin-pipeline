@@ -32,7 +32,7 @@ from exporters.artifact_paths import CONDUCTOR_DIR, CONDUCTOR_STAGE, RUN_MANIFES
 from coinjoin_pipeline.configuration import PipelineConfiguration, required, set_mapping_path
 from coinjoin_pipeline.execution.kubernetes import S3_JOB_START_TIMEOUT_SECONDS
 from coinjoin_pipeline.execution.pbs.scripts import template
-from coinjoin_pipeline.execution.pbs.status import LEFT_SCHEDULER, job_phase
+from coinjoin_pipeline.execution.pbs.status import job_ended
 from coinjoin_pipeline.execution.pbs.submission import (
     pbs_job_id_path,
     pbs_job_probe,
@@ -48,7 +48,6 @@ from coinjoin_pipeline.execution.pbs.validation import (
     walltime_to_seconds,
 )
 from coinjoin_pipeline.execution.pbs_settings import pbs_wait_timeout, stage_pbs_resources
-from coinjoin_pipeline.execution.probes import PROBE_TERMINAL
 from coinjoin_pipeline.execution.s3_emulation import pin_emulation_images
 from coinjoin_pipeline.execution.s3_markers import wait_for_s3_marker
 from coinjoin_pipeline.execution.s3_run_manifest import hand_over_run_manifests, publish_run_manifest
@@ -250,7 +249,7 @@ def live_conductor(access: S3Access, run_prefix: str) -> str | None:
     state = qstat_job_state(job_id)
     if state is None:
         raise RuntimeError(f"PBS cannot confirm the state of the run's conductor job {job_id}; retry later")
-    return None if state == LEFT_SCHEDULER or job_phase(state) == PROBE_TERMINAL else job_id
+    return None if job_ended(state) else job_id
 
 
 def _print_conductor_log(access: S3Access, run_prefix: str) -> None:
