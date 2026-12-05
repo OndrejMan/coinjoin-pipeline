@@ -30,7 +30,7 @@ exit 0
 EOF
 chmod +x "${FAKE_BIN}/docker"
 
-cat >"${ISOLATED_PROJECT}/tests/pipeline/test_emulate_exit_status.sh" <<'EOF'
+cat >"${ISOLATED_PROJECT}/tests/test-run-all-local-failure-report.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 trap 'touch "${CHILD_INTERRUPTED:?}"; exit 130' INT TERM
@@ -39,23 +39,11 @@ while true; do
   sleep 1
 done
 EOF
-chmod +x "${ISOLATED_PROJECT}/tests/pipeline/test_emulate_exit_status.sh"
+chmod +x "${ISOLATED_PROJECT}/tests/test-run-all-local-failure-report.sh"
 
 for test_script in \
-  test-runIt-overactive-local.sh \
-  pipeline/test_emulate_interrupt_cleanup.sh \
-  pipeline/test_emulate_log_follower_cleanup.sh \
-  pipeline/test_delete_profiles.sh \
-  test-run-all-local-failure-report.sh \
-  test-podman-no-host-docker.sh \
-  test-runIt-overactive-local-docker.sh \
-  test-runIt-liquidity-local-docker.sh \
-  test-runIt-joinmarket-local-docker.sh \
-  test-runIt-parallel-local-docker.sh \
-  test-kubernetes-k3d.sh \
-  test-kubernetes-pbs-analysis.sh \
-  test-parallel-pbs-analysis.sh \
-  test-kubernetes-s3-minio.sh
+  test-kubernetes-s3-minio.sh \
+  test-bitcoin-block-archive-s3-minio.sh
 do
   cat >"${ISOLATED_PROJECT}/tests/${test_script}" <<'EOF'
 #!/usr/bin/env bash

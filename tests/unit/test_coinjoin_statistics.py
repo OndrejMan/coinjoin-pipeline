@@ -2,12 +2,10 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 
 import pytest
 
-from coinjoin_pipeline.context import resolve_run_images
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.execution import coinjoin_tools
 from job_scripts import embedded_file
@@ -164,7 +162,6 @@ def test_pbs_job_writes_the_script_next_to_the_input_and_runs_it(tmp_path):
             "run_id": "r1",
             "stages": {"analysis": True},
             "artifacts": {
-                "backend": "s3",
                 "uri": "s3://bucket/runs",
                 "endpoint_url": "https://s3.example",
                 "credentials_file": "/tmp/credentials",
@@ -192,33 +189,3 @@ def test_pbs_job_writes_the_script_next_to_the_input_and_runs_it(tmp_path):
     subprocess.run(["bash", "-n", str(path)], check=True)
 
 
-def test_local_run_copies_the_workflow_script(monkeypatch, tmp_path):
-    source = tmp_path / "snapshot"
-    source.mkdir()
-    (source / "Wasabi2CoinJoins.txt").write_text("")
-    model = resolve_run_images(PipelineConfiguration.from_mapping(
-        {
-            "action": "coinjoin-analysis",
-            "run_dir": "r1",
-            "coinjoin_analysis": {
-                "program": "coinjoin_statistics",
-                "data_mode": "mainnet",
-                "actions": ["wasabi2"],
-                "input_dir": str(source),
-            },
-        }
-    ))[0]
-    model.validate()
-    seen = {}
-
-    def execute(argv, **_kwargs):
-        work = Path(argv[argv.index("--volume") + 1].removesuffix(":/work:rw"))
-        seen["script"] = (work / "coinjoin_statistics.sh").read_text()
-        seen["entrypoint"] = argv[argv.index("--entrypoint") + 1]
-        seen["command"] = argv[-2:]
-
-    monkeypatch.setattr(coinjoin_tools.subprocess, "run", execute)
-    coinjoin_tools.run_local(model, tmp_path / "r1")
-    assert seen["script"] == SCRIPT.read_text()
-    assert seen["entrypoint"] == "bash"
-    assert seen["command"] == ["/work/coinjoin_statistics.sh", "wasabi2"]

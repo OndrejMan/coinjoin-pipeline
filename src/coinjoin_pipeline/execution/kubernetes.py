@@ -1,7 +1,7 @@
-"""Kubernetes for the emulation: kubectl access, the auth preflights of both drivers, and the S3 Job.
+"""Kubernetes for the emulation: kubectl access, the auth preflight and the S3 emulation Job.
 
 The S3 emulation Job's resources, probe, diagnostics and cleanup live here, next to the
-kubectl helpers and the preflight that the shared-storage Kubernetes path uses too.
+kubectl helpers.
 """
 
 from __future__ import annotations
@@ -105,39 +105,17 @@ def _require_permissions(kubeconfig: Path, checks: tuple[tuple[str, str], ...], 
             raise ValueError(f"Kubernetes permission denied: can-i {verb} {resource} returned {output!r}")
 
 
-def kubernetes_auth_preflight(kubeconfig_path: Path, namespace: str, reuse_namespace: bool) -> None:
-    """Validate the permissions the emulator controller needs with this kubeconfig."""
-    print(f"[kubernetes] Auth preflight using kubeconfig: {kubeconfig_path}")
-    _preflight(kubeconfig_path, "get", "--raw=/version")
-    pod_and_service = (("create", "pods"), ("create", "services"), ("delete", "pods"), ("delete", "services"))
-    _require_permissions(kubeconfig_path, pod_and_service, namespace)
-    if reuse_namespace:
-        _preflight(kubeconfig_path, "get", "namespace", namespace)
-        _require_permissions(
-            kubeconfig_path,
-            (("list", "pods"), ("list", "services"), ("delete", "pods"), ("delete", "services")),
-            namespace,
-        )
-    else:
-        _require_permissions(kubeconfig_path, (("create", "namespaces"), ("delete", "namespaces")), None)
-    print(f"[kubernetes] Auth preflight OK for namespace={namespace}, reuse_namespace={reuse_namespace}")
-
-
 def kubernetes_s3_auth_preflight(
     kubeconfig_path: Path,
     namespace: str,
-    reuse_namespace: bool,
     secret_name: str | None,
 ) -> None:
     """Validate permissions and prerequisites for the S3-compatible emulation Job.
 
     With ``secret_name`` the Secret must already exist; without it the frontend creates a
     temporary one per run, so it needs the right to create, own and delete Secrets.
+    The namespace must exist: the pipeline never creates or deletes one.
     """
-    if not reuse_namespace:
-        raise RuntimeError(
-            "Kubernetes S3-compatible mode requires an existing namespace and Secret; pass kubernetes.reuse_namespace"
-        )
     print(f"[kubernetes] S3-compatible auth preflight using kubeconfig: {kubeconfig_path}")
     _preflight(kubeconfig_path, "get", "--raw=/version")
     owned = (

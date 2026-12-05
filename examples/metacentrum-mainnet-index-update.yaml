@@ -15,7 +15,6 @@ images:
   version: latest
 
 artifacts:
-  backend: s3
   uri: s3://your-bucket/runs
   endpoint_url: https://s3.cl4.du.cesnet.cz
   credentials_file: /storage/brno2/home/<login>/.aws/credentials

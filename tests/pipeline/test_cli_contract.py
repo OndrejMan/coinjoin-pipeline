@@ -6,6 +6,13 @@ from coinjoin_pipeline.cli import main
 from coinjoin_pipeline.context import resolve_configuration
 
 
+# What every full-run and emulate needs besides its scenario.
+S3_YAML = (
+    "artifacts:\n  uri: s3://bucket/runs\n  endpoint_url: https://s3.example\n"
+    "  credentials_file: /tmp/credentials\n  profile: test\n"
+)
+
+
 def experiment(tmp_path, text, name="experiment.yaml"):
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
@@ -35,14 +42,14 @@ def test_only_launch_values_are_command_line_options(tmp_path):
     assert (config.run_id, config.dry_run) == ("new", True)
 
 
-@pytest.mark.parametrize("action", ["analyze", "export", "full-run"])
+@pytest.mark.parametrize("action", ["pbs-from-s3", "full-run"])
 def test_analysis_actions_reject_unknown_coinjoin_type(action):
     with pytest.raises(ConfigurationError):
         PipelineConfiguration.from_paths({"action": action, "coinjoin_type": "unknown"})
 
 
 def test_an_override_replaces_the_file_value(tmp_path):
-    path = experiment(tmp_path, "action: emulate\nengine: joinmarket\nrun_id: old\n")
+    path = experiment(tmp_path, "action: emulate\nengine: joinmarket\nrun_id: old\n" + S3_YAML)
     config = load_configuration(["run", path, "--run-id", "new"])
     assert config.run_id == "new"
     assert resolve_configuration(config).coinjoin_type == "joinmarket"
@@ -124,7 +131,7 @@ def test_help_documents_every_yaml_key(capsys):
     assert "exit" in output
 
 
-@pytest.mark.parametrize("argv", [["doctor", "--help"], ["pull", "-h"], ["run", "--help"]])
+@pytest.mark.parametrize("argv", [["doctor", "--help"], ["version", "-h"], ["run", "--help"]])
 def test_help_of_commands_without_their_own_parser(argv, capsys, monkeypatch):
     monkeypatch.setattr("coinjoin_pipeline.cli.RunContext.prepare", lambda *_: pytest.fail("help must not run"))
     assert main(argv) == 0
@@ -139,16 +146,16 @@ def test_unknown_command_lists_the_valid_ones(capsys):
 
 
 def test_an_action_word_points_to_the_yaml_file(capsys):
-    assert main(["analyze", "--run-dir", "run-a"]) == 2
-    assert "put `action: analyze` in a file" in capsys.readouterr().err
+    assert main(["full-run", "--run-id", "run-a"]) == 2
+    assert "put `action: full-run` in a file" in capsys.readouterr().err
 
 
 def test_yaml_takes_one_spelling_of_each_action(tmp_path):
     path = experiment(tmp_path, "action: coinjoin\nrun_dir: run-a\n")
     with pytest.raises(ConfigurationError):
         load_configuration(["run", path])
-    path = experiment(tmp_path, "action: external-analyze\nrun_id: x\n")
-    assert load_configuration(["run", path]).action == "external-analyze"
+    path = experiment(tmp_path, "action: pbs-from-s3\nrun_id: x\n")
+    assert load_configuration(["run", path]).action == "pbs-from-s3"
 
 
 def test_value_errors_name_the_yaml_key():
@@ -160,7 +167,7 @@ def test_value_errors_name_the_yaml_key():
 
 def test_dry_run_prints_the_resolved_run_and_images(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr("coinjoin_pipeline.cli.execute", lambda _context: None)
-    path = experiment(tmp_path, "action: full-run\nscenario: scenarios/overactive-local.json\n")
+    path = experiment(tmp_path, "action: full-run\nscenario: scenarios/overactive-local.json\n" + S3_YAML)
     argv = ["run", path, "--runs-root", str(tmp_path), "--run-id", "run-a", "--version", "v9", "--dry-run"]
     assert main(argv) == 0
     output = capsys.readouterr().out
@@ -171,7 +178,7 @@ def test_dry_run_prints_the_resolved_run_and_images(tmp_path, capsys, monkeypatc
 @pytest.mark.parametrize("text", ["action: emulate\n", "action: full-run\n", "action: full-run\nengine: wasabi\n"])
 def test_a_run_requires_an_explicit_scenario(tmp_path, capsys, monkeypatch, text):
     monkeypatch.setattr("coinjoin_pipeline.cli.execute", lambda _context: pytest.fail("must not execute"))
-    assert main(["run", experiment(tmp_path, text), "--runs-root", str(tmp_path), "--dry-run"]) == 2
+    assert main(["run", experiment(tmp_path, text + S3_YAML), "--runs-root", str(tmp_path), "--dry-run"]) == 2
     assert "requires scenario; there is no default scenario" in capsys.readouterr().err
 
 
@@ -183,7 +190,7 @@ def test_doctor_needs_no_scenario(tmp_path, monkeypatch):
 def test_every_preflight_error_gets_its_own_line(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr("coinjoin_pipeline.cli.execute", lambda _context: pytest.fail("must not execute"))
     monkeypatch.setattr("coinjoin_pipeline.cli.doctor_check", lambda *_args, **_kwargs: ["first", "second"])
-    path = experiment(tmp_path, "action: emulate\nscenario: scenarios/overactive-local.json\n")
+    path = experiment(tmp_path, "action: emulate\nscenario: scenarios/overactive-local.json\n" + S3_YAML)
     assert main(["run", path, "--runs-root", str(tmp_path), "--run-id", "run-a"]) == 2
     assert capsys.readouterr().err.splitlines() == ["ERROR: first", "ERROR: second"]
 
@@ -197,17 +204,13 @@ def test_every_key_has_a_description():
 
 
 def test_the_scenario_catalogue_is_one_variable_read_when_needed(tmp_path, monkeypatch):
-    from coinjoin_pipeline.execution.containers import compose_env
     import shutil
 
-    from coinjoin_pipeline.execution.scenarios import packaged_scenarios, resolve_scenario
     from coinjoin_pipeline.paths import SCENARIOS_ROOT
+    from coinjoin_pipeline.runs import scenario_file
 
     catalogue = tmp_path / "catalogue"
     catalogue.mkdir()
     shutil.copyfile(SCENARIOS_ROOT / "overactive-local.json", catalogue / "tiny.json")
     monkeypatch.setenv("SCENARIOS_DIR", str(catalogue))
-    monkeypatch.setenv("EMULATION_LOGS_DIR", str(tmp_path / "runs"))
-    assert resolve_scenario("tiny") == catalogue / "tiny.json"
-    assert [entry["path"] for entry in packaged_scenarios()] == [str(catalogue / "tiny.json")]
-    assert compose_env(include_scenario=False, create_directories=False)["SCENARIOS_DIR"] == str(catalogue)
+    assert scenario_file("tiny") == catalogue / "tiny.json"

@@ -24,19 +24,12 @@ uv run lint
 
 coinjoin-pipeline version
 cjp doctor
-coinjoin-pipeline pull
 
 # An experiment is a YAML file; the command line only adds launch values.
-cat > joinmarket.yaml <<'YAML'
-action: full-run
-engine: joinmarket
-scenario: scenarios/defaultJoinMarket.json
-YAML
-cjp run joinmarket.yaml --dry-run
-cjp run joinmarket.yaml
-# Small regtest Wasabi rounds need an explicit input threshold.
-printf 'action: full-run\nengine: wasabi\nscenario: scenarios/overactive-local.json\nmin_input_count: 15\n' > wasabi.yaml
-cjp run wasabi.yaml
+# Every run goes Kubernetes → S3 → PBS: fill in the namespace, kubeconfig and S3 keys first.
+cjp run examples/metacentrum-regtest-s3.yaml --dry-run
+cjp run examples/metacentrum-regtest-s3.yaml
+cjp run examples/metacentrum-regtest-s3.yaml --set min_input_count=15
 
 # CI-style live output for a Kubernetes run.
 RUN_ID='<run-id>'
@@ -66,9 +59,8 @@ min_input_count: 10
 ```
 
 Relative `scenario` paths are resolved from
-the directory where the CLI is invoked. Local Docker/Podman and Kubernetes
-launchers mount the selected file's directory read-only; Kubernetes → S3 embeds
-its contents in the Job's ConfigMap. No copy into the emulator checkout is needed.
+the directory where the CLI is invoked. The emulation Job gets the file's
+contents in its ConfigMap. No copy into the emulator checkout is needed.
 `emulate` and `full-run` always need a scenario; there is no default. The pipeline's
 own `scenarios/` holds only the scenarios its tests pass explicitly.
 Optional top-level `description` and `category` fields are catalogue metadata:
@@ -163,20 +155,20 @@ generations.
 Developer compatibility entrypoints use the same CLI:
 
 ```bash
-./runIt.sh run joinmarket.yaml --local-build --dry-run
+./runIt.sh run examples/metacentrum-joinmarket-regtest-s3.yaml --local-build --dry-run
 ./run-all.sh local --build-only
 ```
 
 The host CLI and orchestration run in one Python process from an editable
 checkout (`pip install -e .` or `pipx install --editable .`). Container workloads
-remain separate processes. `pipeline/compose.yaml`, the standalone exporters
+remain separate processes. The standalone exporters
 and scenarios are resolved relative to the checkout; a relocated wheel alone
 is not a complete execution installation.
 
 The only entry point for an experiment is `cjp run experiment.yaml`. The file
 loads into one typed configuration; the command line adds only what belongs to
-one launch or one host: `--dry-run`, `--run-id`, `--run-dir`, `--resume-run`,
-`--detach`, `--runs-root`, `--runtime` and the image options. For a quick variation of an
+one launch or one host: `--dry-run`, `--run-id`, `--resume-run`,
+`--detach`, `--drive`, `--runs-root` and the image options. For a quick variation of an
 existing file, `--set KEY=VALUE` (repeatable) replaces one YAML key, for example
 `cjp run examples/metacentrum-regtest-s3.yaml --set pbs.ncpus=4 --dry-run`. A
 string key takes the value as written, any other key reads it as JSON (`true`,
@@ -184,14 +176,9 @@ string key takes the value as written, any other key reads it as JSON (`true`,
 that option. The run manifest records the command and the resolved
 configuration, so a launch with `--set` stays reproducible; for a variation you
 keep, write it into a file. Defaults, image selection and
-run identity are resolved before execution. The stage-only actions have small
-files in `examples/stages/`, for example
-`cjp run examples/stages/analyze.yaml --run-dir <run-id>`.
-See [Current architecture](docs/architecture.md).
-
-The `--scenario` workflow of `run-all.sh` keeps the generated YAML in
-`$EMULATION_LOGS_DIR/.run-all-experiments/` beside the run directories. The
-manifest's launch command refers to that file and can start a fresh run from it.
+run identity are resolved before execution. A stored run is analyzed again with
+`pbs-from-s3` (see below). The local Docker, Podman and shared-storage paths and their
+actions were removed on 2026-12-05. See [Current architecture](docs/architecture.md).
 
 ## Commands and contracts
 
@@ -255,12 +242,9 @@ the PBS job that drives it (the launching command's own record says `handed-over
 lacks, so a resume from another frontend keeps the original launch. `pbs-from-s3`
 records no launch.
 
-## Artifact backends
+## S3 artifacts
 
-`shared-storage` remains the default. Kubernetes and PBS continue to use the
-same `/storage` paths in this mode.
-
-The optional `s3` backend uses CESNET/MetaCentrum S3-compatible object storage,
+Every run keeps its artifacts in CESNET/MetaCentrum S3-compatible object storage,
 not Amazon AWS. Kubernetes uploads from inside its Job. PBS compute nodes
 download into `$SCRATCHDIR`, analyze locally, and upload results. The frontend
 only submits `kubectl` and `qsub`.
@@ -310,7 +294,7 @@ kubectl create secret generic coinjoin-s3-credentials \
 
 ### Single-command full run
 
-A `full-run` with `artifacts.backend: s3` orchestrates the whole chain from a
+A `full-run` orchestrates the whole chain from a
 MetaCentrum frontend and waits for every stage: it submits the Kubernetes
 emulation Job, polls the bucket for `.k8s/upload.done`, submits both PBS
 analyzers in parallel followed by a report job dependent on both, and polls
@@ -320,7 +304,7 @@ only part of the chain. Without coinjoin-analysis there is no baseline, so Block
 publishes its results without the unified report and `stages.mappings` is refused;
 without either analyzer the run ends at the emulation upload.
 Requirements: kubeconfig + `qsub` + `s5cmd` on
-the frontend, and a pre-created namespace (`kubernetes.reuse_namespace: true` is required).
+the frontend, and a namespace that already exists (the pipeline never creates one).
 
 The command does not drive the run itself. It stages the run, uploads a bundle (this
 checkout's source, the resolved experiment, the scenario) to the run prefix and submits one
@@ -342,14 +326,11 @@ access.
 action: full-run
 engine: wasabi
 coinjoin_type: wasabi2
-driver: kubernetes
 min_input_count: 15
 emulation_timeout: 21600
 kubernetes:
   namespace: <namespace>
-  reuse_namespace: true
 artifacts:
-  backend: s3
   uri: s3://coinjoin-thesis/runs
   endpoint_url: https://s3.cl4.du.cesnet.cz
   credentials_file: /storage/brno2/home/<login>/.aws/credentials
@@ -456,7 +437,7 @@ not ground-truth precision/recall.
 
 Before submission, set the same `run_id` and immutable `images.version` in
 both mainnet files, update the inclusive `blocksci.max_block`, and replace the
-shared-storage paths. The analyze job writes the summary under
+`/storage` paths. The analyze job writes the summary under
 `blocksci-custom-analysis_data/` in the same S3 run. It is detector output
 without emulator ground truth, not a precision/recall unified report.
 
@@ -474,25 +455,13 @@ workflows:
   external Bitcoin or BlockSci source, network, and inclusive maximum block;
 - `joinmarket`: detector selection, base fee, percentage fee, and search depth;
 - `mappings`: fee model, decomposition limit, mode, timeouts, and Sake seed;
-- `external`: external Bitcoin datadir, baseline JSON, repeatable false-positive
-  files, network, minimum free disk space, and resume mode for
-  `action: external-analyze`;
 - `images`: coordinated version/local-build selection and every component image
   override, including the separately versioned `uploader` and
   `unified_report` images;
-- `pbs`: shared and per-stage resources, PBS image overrides, Bitcoin datadir,
+- `pbs`: shared and per-stage resources, PBS image overrides, the conductor job
   and unified-report resources;
-- top-level operational fields such as `action`, `runtime`, `runs_root`,
-  `run_dir`, `analysis_action`, and `emulation_timeout`.
-
-External mainnet analysis can therefore use the same typed configuration path:
-
-```bash
-./runIt.sh run examples/external-analysis.yaml
-```
-
-For an existing external run, run `examples/stages/external-resume.yaml` with
-`--run-id` of that run.
+- top-level operational fields such as `action`, `runs_root`, `emulation_timeout`
+  and `emulation_retries`.
 
 Cross-field restrictions apply to every file. For example,
 external Bitcoin and external BlockSci sources are mutually exclusive, and
@@ -509,12 +478,9 @@ Submit Kubernetes emulation and upload (`emulate.yaml`):
 ```yaml
 action: emulate
 engine: wasabi
-driver: kubernetes
 kubernetes:
   namespace: <namespace>
-  reuse_namespace: true
 artifacts:
-  backend: s3
   uri: s3://coinjoin-thesis/runs
   endpoint_url: https://s3.cl4.du.cesnet.cz
   credentials_file: /storage/brno2/home/<login>/.aws/credentials
@@ -528,7 +494,6 @@ action: pbs-from-s3
 engine: wasabi
 min_input_count: 15
 artifacts:
-  backend: s3
   uri: s3://coinjoin-thesis/runs
   endpoint_url: https://s3.cl4.du.cesnet.cz
   credentials_file: /storage/brno2/home/<login>/.aws/credentials
@@ -776,7 +741,7 @@ the home once S3 lists every file with its size and none changed during the
 upload. A supplied shared directory is uploaded too and always stays.
 
 After `.pbs/unified-report.done` appears, download the canonical report
-directly on the frontend without starting Docker or Podman:
+directly on the frontend:
 
 ```bash
 ./runIt.sh download-report \
@@ -792,10 +757,10 @@ The default destination is
 `--runs-root PATH` option or `--output-dir PATH` to change it. The command
 refuses a failed or incomplete report stage and requires `s5cmd` on `PATH`.
 
-### Cleaning the S3 backend
+### Cleaning S3
 
 To remove artifacts from the bucket, `clean-s3` deletes every object under an
-S3 run root (or a single run) directly on the frontend, without Docker/Podman.
+S3 run root (or a single run) directly on the frontend.
 It is irreversible, so it first lists the matching objects and, unless `--yes`
 is given, requires you to retype the target prefix at an interactive prompt
 (non-interactive stdin is refused without `--yes`). Use `--dry-run` to preview.
@@ -841,41 +806,21 @@ The report-only job defaults to 2 CPUs, 8 GB RAM, 10 GB scratch, and a one-hour
 walltime. Use `pbs.unified_report.{ncpus,mem,scratch,walltime}` to override
 only that job; the shared `pbs.*` resources remain the fallback.
 
-## Rootless Podman test host
-
-The Podman E2E test checks the host's inotify limits before launching DinD.
-Rootless containers share the host user's budget with IDEs and other processes;
-exhausting it can stop container startup with `too many open files` even when
-disk space and `ulimit -n` are sufficient. Configure the runner once:
-
-```bash
-sudo sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=524288
-```
-
-To keep these values after reboot, put the following in
-`/etc/sysctl.d/90-coinjoin-runner.conf` and run `sudo sysctl --system`:
-
-```text
-fs.inotify.max_user_instances = 1024
-fs.inotify.max_user_watches = 524288
-```
-
 ## Security
 
-The host process invokes the selected Docker or Podman CLI to manage component
-containers. Run trusted component images. Rootless Podman is selected with
-`--runtime podman`; Kubernetes and PBS work uses `kubectl`, `qsub`, `qstat`,
-`qdel` and the shared S3 client on the frontend.
+The host process starts no containers itself: Kubernetes and PBS run the component
+images, and the frontend uses `kubectl`, `qsub`, `qstat`, `qdel` and the shared S3
+client. Run trusted component images.
 
 ## Layout
 
 - `src/coinjoin_pipeline/`: CLI, typed configuration, run context and host commands.
-- `src/coinjoin_pipeline/execution/`: stage graph, container/Kubernetes/PBS adapters, templates and run catalog.
+- `src/coinjoin_pipeline/execution/`: stage graph, Kubernetes/PBS adapters, the conductor and job templates.
 - `src/coinjoin_pipeline/storage/`: shared S3 transport.
 - `pipeline/exporters/`: shared container worker, analytical artifact and JSON/Markdown report.
 - `container/`: uploader image build plus the committed image references
   (`uploader.image`, `unified-report.image`).
 - `scenarios/`: canonical scenarios.
-- `tests/`: configuration, worker/report, scheduler, Podman and Kubernetes coverage.
+- `tests/`: configuration, worker/report, scheduler and the Kubernetes → MinIO → PBS end-to-end tests.
 
 Historical emulation logs were deliberately not copied. See `MIGRATION.md`.

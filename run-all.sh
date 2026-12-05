@@ -36,7 +36,7 @@ RUN_TIMEOUT_SECONDS="${RUN_TIMEOUT_SECONDS:-}"
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") <local|github> [--build-only] [--pull-only] [--skip-build] [--skip-pull] [--skip-tests] [--tests-only] [--scenario <name-or-path>]...
+Usage: $(basename "$0") <local|github> [--build-only] [--pull-only] [--skip-build] [--skip-pull] [--skip-tests] [--tests-only]
 
 Run the bundled coinjoin-pipeline workflows with a selected image source.
 
@@ -51,8 +51,7 @@ Options:
   --skip-build                Reuse existing local image tags (local mode only).
   --skip-pull                 Do not pre-pull published images (github mode only).
   --skip-tests                Do not run the shell test suite.
-  --tests-only                Run tests and no explicit --scenario workflows.
-  --scenario <name-or-path>   Run one or more scenario workflows before tests.
+  --tests-only                Run the tests (the default; kept for the wrappers).
 
 Environment overrides:
   LOCAL_TAG                                  Local image tag suffix.
@@ -92,9 +91,7 @@ BUILD_IMAGES=""
 PULL_IMAGES=""
 BUILD_ONLY=0
 PULL_ONLY=0
-RUN_SCENARIOS=0
 RUN_TESTS=1
-SCENARIOS=()
 CURRENT_CHILD_PID=""
 CURRENT_CHILD_PGID=""
 CURRENT_STEP_LABEL=""
@@ -122,22 +119,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --tests-only)
-      RUN_SCENARIOS=0
       RUN_TESTS=1
-      shift
-      ;;
-    --scenario)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --scenario requires a scenario filename or path" >&2
-        exit 2
-      fi
-      RUN_SCENARIOS=1
-      SCENARIOS+=("$2")
-      shift 2
-      ;;
-    --scenario=*)
-      RUN_SCENARIOS=1
-      SCENARIOS+=("${1#--scenario=}")
       shift
       ;;
     -h|--help)
@@ -191,13 +173,7 @@ else
   COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD_VALUE="${COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD:-}"
 fi
 
-if [[ "${RUN_SCENARIOS}" == "1" && "${#SCENARIOS[@]}" -eq 0 ]]; then
-  echo "ERROR: --scenario was requested but no scenarios were provided" >&2
-  exit 2
-fi
-
 if [[ "${BUILD_ONLY}" == "1" || "${PULL_ONLY}" == "1" ]]; then
-  RUN_SCENARIOS=0
   RUN_TESTS=0
 fi
 
@@ -273,34 +249,6 @@ run_with_selected_images_in_dir() {
     "$@"
 }
 
-scenario_arg() {
-  local scenario="$1"
-  local candidate
-  for candidate in "${scenario}" "${SCRIPT_DIR}/${scenario}" "${SCRIPT_DIR}/scenarios/${scenario}"; do
-    if [[ -f "${candidate}" ]]; then
-      realpath -- "${candidate}"
-      return
-    fi
-  done
-  echo "ERROR: scenario not found: ${scenario}" >&2
-  exit 2
-}
-
-engine_for_scenario() {
-  local scenario="$1"
-  python3 - "$scenario" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-scenario = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-if scenario.get("default_version") == "joinmarket":
-    print("joinmarket")
-else:
-    print("wasabi")
-PY
-}
-
 pull_image() {
   local image="$1"
   if [[ "${image}" != */* ]]; then
@@ -345,15 +293,11 @@ prepare_local_uv_image() {
   run_step docker tag "${UPSTREAM_UV_IMAGE}" "${LOCAL_UV_IMAGE}"
 }
 
-if [[ "${RUN_SCENARIOS}" == "1" ]]; then
-  require_command python3
-fi
-
 if [[ "${RUN_TESTS}" == "1" ]]; then
   require_command uv
 fi
 
-if [[ "${BUILD_IMAGES}" == "1" || "${PULL_IMAGES}" == "1" || "${RUN_SCENARIOS}" == "1" || "${RUN_TESTS}" == "1" ]]; then
+if [[ "${BUILD_IMAGES}" == "1" || "${PULL_IMAGES}" == "1" || "${RUN_TESTS}" == "1" ]]; then
   require_command docker
   if ! docker info >/dev/null 2>&1; then
     echo "ERROR: docker daemon is not reachable" >&2
@@ -422,27 +366,6 @@ fi
 
 mkdir -p "${EMULATION_LOGS_DIR}"
 
-if [[ "${RUN_SCENARIOS}" == "1" ]]; then
-  EMULATION_LOGS_DIR="$(cd "${EMULATION_LOGS_DIR}" && pwd -P)"
-  experiment_dir="${EMULATION_LOGS_DIR}/.run-all-experiments"
-  mkdir -p "${experiment_dir}"
-  for scenario in "${SCENARIOS[@]}"; do
-    scenario_path="$(scenario_arg "${scenario}")"
-    scenario_engine="$(engine_for_scenario "${scenario_path}")"
-    # The manifest records this path. Keep the file beside the run directories,
-    # so replay can use the same YAML and let the pipeline assign a fresh run ID.
-    experiment_file="$(mktemp "${experiment_dir}/experiment.XXXXXX.yaml")"
-    python3 "${SCRIPT_DIR}/tests/support/experiment.py" "${experiment_file}" \
-      action=full-run "scenario=${scenario_path}" "engine=${scenario_engine}" \
-      "runs_root=${EMULATION_LOGS_DIR}" "images.blocksci=${BLOCKSCI_IMAGE}" \
-      "images.emulator=${COINJOIN_EMULATOR_IMAGE}" "images.coinjoin_analysis=${COINJOIN_ANALYSIS_IMAGE}"
-
-    echo "Running ${scenario_path} with ${IMAGE_MODE} images from ${experiment_file}..."
-    CURRENT_STEP_LABEL="scenario workflow ${scenario_path}"
-    run_with_selected_images_in_dir "${SCRIPT_DIR}" bash runIt.sh run "${experiment_file}"
-  done
-fi
-
 if [[ "${RUN_TESTS}" == "1" ]]; then
   # Answer "can this machine run the suite at all" before spending hours on it:
   # unreachable images, an expired registry credential, a full disk, leftovers
@@ -454,33 +377,12 @@ if [[ "${RUN_TESTS}" == "1" ]]; then
     fi
   fi
 
+  # The experimental local Docker, Podman and shared-storage tests were removed on 2026-12-05.
   tests=(
-    "tests/pipeline/test_emulate_exit_status.sh"
-    "tests/pipeline/test_emulate_interrupt_cleanup.sh"
-    "tests/pipeline/test_emulate_log_follower_cleanup.sh"
-    "tests/pipeline/test_delete_profiles.sh"
     "tests/test-run-all-local-failure-report.sh"
-    "tests/test-runIt-overactive-local.sh"
-    "tests/test-wrapper-signal-cleanup.sh"
-    "tests/test-podman-no-host-docker.sh"
-    "tests/test-runIt-overactive-local-docker.sh"
-    "tests/test-runIt-liquidity-local-docker.sh"
-    "tests/test-runIt-joinmarket-local-docker.sh"
-    "tests/test-runIt-parallel-local-docker.sh"
-    "tests/test-kubernetes-k3d.sh"
-    "tests/test-kubernetes-pbs-analysis.sh"
-    "tests/test-parallel-pbs-analysis.sh"
     "tests/test-kubernetes-s3-minio.sh"
     "tests/test-bitcoin-block-archive-s3-minio.sh"
   )
-
-  # Docker-built local images normally live in a different image store from
-  # rootless Podman. The dedicated Podman E2E can build its own local images
-  # when invoked directly, but the shared local suite must not silently pull
-  # published images instead of testing its selected local inputs.
-  if [[ "${IMAGE_MODE}" != "local" ]]; then
-    tests+=("tests/test-runIt-overactive-local-podman.sh")
-  fi
 
   for test_script in "${tests[@]}"; do
     if [[ ! -x "${SCRIPT_DIR}/${test_script}" ]]; then
@@ -490,45 +392,7 @@ if [[ "${RUN_TESTS}" == "1" ]]; then
 
     echo "Running ${test_script} with ${IMAGE_MODE} images..."
     CURRENT_STEP_LABEL="test ${test_script}"
-    if [[ "${test_script}" == "tests/test-runIt-joinmarket-local-docker.sh" ]]; then
-      run_in_dir "${SCRIPT_DIR}" env \
-        EMULATION_LOGS_DIR="${EMULATION_LOGS_DIR}" \
-        LOCAL_BLOCKSCI_BASE_IMAGE="${LOCAL_BLOCKSCI_BASE_IMAGE}" \
-        LOCAL_BLOCKSCI_IMAGE="${BLOCKSCI_IMAGE}" \
-        LOCAL_EMULATOR_IMAGE="${COINJOIN_EMULATOR_IMAGE}" \
-        LOCAL_COINJOIN_ANALYSIS_IMAGE="${COINJOIN_ANALYSIS_IMAGE}" \
-        UPSTREAM_BLOCKSCI_IMAGE="${BLOCKSCI_IMAGE}" \
-        UPSTREAM_EMULATOR_IMAGE="${COINJOIN_EMULATOR_IMAGE}" \
-        UPSTREAM_COINJOIN_ANALYSIS_IMAGE="${COINJOIN_ANALYSIS_IMAGE}" \
-        COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD="${COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD_VALUE}" \
-        LOCAL_IMAGES_PREBUILT=1 \
-        RUN_TIMEOUT_SECONDS="${RUN_TIMEOUT_SECONDS}" \
-        bash "${test_script}" "${CHILD_IMAGE_MODE}"
-    elif [[ "${test_script}" == "tests/test-kubernetes-pbs-analysis.sh" ||
-      "${test_script}" == "tests/test-parallel-pbs-analysis.sh" ]]; then
-      # PBS executes analyzer images inside Apptainer, which cannot see host
-      # Docker tags. In github mode the analyzers stay registry-backed docker://
-      # references (MetaCentrum parity); in local mode the test exports the
-      # freshly built analyzer images as docker-archive tarballs so the whole
-      # suite runs offline against local code.
-      pbs_local_image_env=()
-      if [[ "${IMAGE_MODE}" == "local" ]]; then
-        pbs_local_image_env=(
-          "PBS_BLOCKSCI_LOCAL_IMAGE=${BLOCKSCI_IMAGE}"
-          "PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE=${COINJOIN_ANALYSIS_IMAGE}"
-        )
-      fi
-      run_in_dir "${SCRIPT_DIR}" env \
-        EMULATION_LOGS_DIR="${EMULATION_LOGS_DIR}" \
-        COINJOIN_EMULATOR_IMAGE="${COINJOIN_EMULATOR_IMAGE}" \
-        COINJOIN_EMULATOR_PULL_POLICY="${COINJOIN_EMULATOR_PULL_POLICY_VALUE}" \
-        BLOCKSCI_IMAGE="${BLOCKSCI_IMAGE}" \
-        COINJOIN_ANALYSIS_IMAGE="${COINJOIN_ANALYSIS_IMAGE}" \
-        "${pbs_local_image_env[@]}" \
-        IMAGE_PREFIX="${UPSTREAM_COINJOIN_EMULATOR_IMAGE_PREFIX}" \
-        COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD= \
-        bash "${test_script}" all
-    elif [[ "${test_script}" == "tests/test-kubernetes-s3-minio.sh" ]]; then
+    if [[ "${test_script}" == "tests/test-kubernetes-s3-minio.sh" ]]; then
       # The S3-compatible e2e imports the selected wrapper/emulator images into
       # k3d. In local mode, analyzer images are exported as docker-archive
       # tarballs because Apptainer cannot see host Docker tags. Supporting
@@ -559,30 +423,6 @@ if [[ "${RUN_TESTS}" == "1" ]]; then
         S5CMD_IMAGE="${UPLOADER_IMAGE}" \
         "${pbs_local_image_env[@]}" \
         bash "${test_script}"
-    elif [[ "${test_script}" == "tests/test-kubernetes-k3d.sh" ]]; then
-      run_in_dir "${SCRIPT_DIR}" env \
-        EMULATOR_IMAGE="${COINJOIN_EMULATOR_IMAGE}" \
-        IMAGE_PREFIX="${UPSTREAM_COINJOIN_EMULATOR_IMAGE_PREFIX}" \
-        EMULATION_LOGS_DIR="${EMULATION_LOGS_DIR}" \
-        COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD= \
-        RUN_TIMEOUT_SECONDS="${RUN_TIMEOUT_SECONDS}" \
-        bash "${test_script}"
-    elif [[ "${test_script}" == "tests/test-runIt-overactive-local-docker.sh" ||
-      "${test_script}" == "tests/test-runIt-liquidity-local-docker.sh" ||
-      "${test_script}" == "tests/test-runIt-parallel-local-docker.sh" ]]; then
-      run_in_dir "${SCRIPT_DIR}" env \
-        EMULATION_LOGS_DIR="${EMULATION_LOGS_DIR}" \
-        LOCAL_TAG="${LOCAL_TAG}" \
-        LOCAL_BLOCKSCI_BASE_IMAGE="${LOCAL_BLOCKSCI_BASE_IMAGE}" \
-        LOCAL_BLOCKSCI_IMAGE="${BLOCKSCI_IMAGE}" \
-        LOCAL_EMULATOR_IMAGE="${COINJOIN_EMULATOR_IMAGE}" \
-        LOCAL_COINJOIN_ANALYSIS_IMAGE="${COINJOIN_ANALYSIS_IMAGE}" \
-        BLOCKSCI_IMAGE="${BLOCKSCI_IMAGE}" \
-        COINJOIN_EMULATOR_IMAGE="${COINJOIN_EMULATOR_IMAGE}" \
-        COINJOIN_ANALYSIS_IMAGE="${COINJOIN_ANALYSIS_IMAGE}" \
-        LOCAL_IMAGES_PREBUILT=1 \
-        RUN_TIMEOUT_SECONDS="${RUN_TIMEOUT_SECONDS}" \
-        bash "${test_script}" "${CHILD_IMAGE_MODE}"
     else
       run_with_selected_images_in_dir "${SCRIPT_DIR}" bash "${test_script}"
     fi
@@ -590,9 +430,6 @@ if [[ "${RUN_TESTS}" == "1" ]]; then
 fi
 
 completed_parts=()
-if [[ "${RUN_SCENARIOS}" == "1" ]]; then
-  completed_parts+=("${#SCENARIOS[@]} ${IMAGE_MODE} coinjoin-pipeline run(s)")
-fi
 if [[ "${RUN_TESTS}" == "1" ]]; then
   completed_parts+=("all coinjoin-pipeline shell tests")
 fi

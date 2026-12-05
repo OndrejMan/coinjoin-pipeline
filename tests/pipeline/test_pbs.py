@@ -1,4 +1,3 @@
-import io
 import subprocess
 import sys
 import tempfile
@@ -6,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from coinjoin_pipeline.context import resolve_run_images
-from coinjoin_pipeline.configuration import MappingsConfiguration, PipelineConfiguration
+from coinjoin_pipeline.configuration import PipelineConfiguration
 from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2] / "pipeline"
@@ -22,7 +21,6 @@ from coinjoin_pipeline.execution.pbs.defaults import (
     PBS_ACTIVE_STATES,
     PBS_QUEUED_STATES,
     PBS_TERMINAL_STATES,
-    PBSResources,
 )
 from coinjoin_pipeline.execution.pbs.submission import (
     pbs_job_probe,
@@ -30,18 +28,6 @@ from coinjoin_pipeline.execution.pbs.submission import (
     qdel_pbs_job,
     qstat_job_state,
     submit_pbs,
-)
-from coinjoin_pipeline.execution.pbs.submission_local import (
-    report_stage_log,
-    stage_log_path,
-    submit_blocksci_pbs,
-    submit_coinjoin_analysis_pbs,
-    wait_for_pbs_marker,
-)
-from coinjoin_pipeline.execution.pbs.templates_local import (
-    render_blocksci_pbs,
-    render_coinjoin_analysis_pbs,
-    render_mappings_pbs,
 )
 from coinjoin_pipeline.execution.pbs.validation import PBSError, require_qsub, require_storage_path
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
@@ -120,9 +106,9 @@ class PBSStateSetParityTest(unittest.TestCase):
 
     def test_clients_classify_states_by_job_phase(self):
         from coinjoin_pipeline import run_records, watch
-        from coinjoin_pipeline.execution.pbs import status, submission, submission_local
+        from coinjoin_pipeline.execution.pbs import status, submission
 
-        for client in (watch, run_records, submission, submission_local):
+        for client in (watch, run_records, submission):
             with self.subTest(client=client.__name__):
                 self.assertIs(client.job_phase, status.job_phase)
 
@@ -298,82 +284,8 @@ class PBSStdinSubmissionTest(unittest.TestCase):
 
 
 class PBSTemplateTest(unittest.TestCase):
-    def test_render_mappings_pbs_runs_both_images_and_writes_markers(self):
-        script = render_mappings_pbs(
-            Path("/storage/run-a"),
-            "docker://enumerator",
-            "docker://sake",
-            MappingsConfiguration(timeout=60, retry_timeout=600, sake_seed=42),
-        )
-        self.assertIn("ENUMERATOR_IMAGE=docker://enumerator", script)
-        self.assertIn("SAKE_IMAGE=docker://sake", script)
-        self.assertIn('fetch_sif "$ENUMERATOR_IMAGE" "$ENUMERATOR_SIF"', script)
-        self.assertIn('singularity pull --force "$2" "$1"', script)
-        self.assertIn("in_enumerator python3 /app/run.py", script)
-        self.assertIn('"$SAKE_SIF" dotnet /app/Sake.dll', script)
-        self.assertIn("--timeout 60 --retry-timeout 600", script)
-        self.assertIn("--seed 42", script)
-        self.assertIn('SINGULARITY_CACHEDIR="$SCRATCHDIR"', script)
-        self.assertIn('ENUMERATOR_DIGEST="$(image_digest "$ENUMERATOR_IMAGE" "$ENUMERATOR_SIF")"', script)
-        self.assertIn("ENUMERATOR_STATUS=$?", script)
-        self.assertIn("SAKE_STATUS=$?", script)
-        self.assertIn('get("errors",0)>0', script)
-        self.assertIn('"status": "partial" if any(failures) else "complete"', script)
-        self.assertIn('sake_summary.get("errors", 0)', script)
-        self.assertIn("coinjoin_mappings.json", script)
-        self.assertIn("coinjoin-mappings.done", script)
-        self.assertIn("coinjoin-mappings.failed", script)
 
-    def test_render_blocksci_pbs_includes_select_line(self):
-        run_dir = Path("/storage/run-a")
-        script = render_blocksci_pbs(
-            run_dir,
-            Path("/storage/logs"),
-            Path("/storage/bitcoin-data"),
-            Path("/storage/exporters"),
-            "docker://image",
-            "echo hello",
-        )
-        self.assertIn("#PBS -l select=1:ncpus=8:mem=64gb:scratch_ssd=100gb", script)
-        self.assertIn("#PBS -l walltime=24:00:00", script)
-        # Shared storage keeps PBS's output file in the run; only the S3 jobs discard it.
-        self.assertEqual(script.count("#PBS -o "), 1)
-        self.assertIn("#PBS -o /storage/run-a/logs/blocksci.pbs.log", script)
-        self.assertIn("/storage/run-a", script)
-        self.assertIn('BITCOIN_DATADIR="/storage/bitcoin-data"', script)
-        self.assertIn('--bind "$BITCOIN_DATADIR:/mnt/data:ro"', script)
-        self.assertIn('--bind "$EXPORTERS_DIR:/mnt/exporters:ro"', script)
-        self.assertIn("echo hello", script)
-        self.assertIn("singularity exec", script)
-        self.assertNotIn("docker run", script)
-        self.assertNotIn("EXECUTOR", script)
-        self.assertNotIn("PBS_JOB_CONTAINER_RUNTIME", script)
 
-    def test_render_coinjoin_analysis_pbs_includes_select_line(self):
-        run_dir = Path("/storage/run-a")
-        script = render_coinjoin_analysis_pbs(
-            run_dir,
-            run_dir / "coinjoin-analysis_data",
-            run_dir / "coinjoin_emulator_data" / "data",
-            "docker://image",
-            "analyze-emul",
-        )
-        self.assertIn("#PBS -l select=1:ncpus=4:mem=16gb:scratch_ssd=50gb", script)
-        self.assertIn("analyze-emul", script)
-        self.assertIn('OUTPUT_DIR="/storage/run-a/coinjoin-analysis_data"', script)
-        self.assertIn('INPUT_DATA_DIR="/storage/run-a/coinjoin_emulator_data/data"', script)
-        self.assertIn(
-            '--bind "$OUTPUT_DIR:/runs/emulation/selected/$(basename "$RUN_DIR"):rw"',
-            script,
-        )
-        self.assertIn(
-            '--bind "$INPUT_DATA_DIR:/runs/emulation/selected/$(basename "$RUN_DIR")/data:ro"',
-            script,
-        )
-        self.assertIn("singularity exec", script)
-        self.assertNotIn("docker run", script)
-        self.assertNotIn("EXECUTOR", script)
-        self.assertNotIn("PBS_JOB_CONTAINER_RUNTIME", script)
 
     def test_blocksci_pbs_command_contains_parser_and_report(self):
         run_dir = Path("/storage/run-a")
@@ -567,36 +479,8 @@ class PBSTemplateTest(unittest.TestCase):
 
 
 class PBSValidationTest(unittest.TestCase):
-    def test_render_rejects_resource_directive_injection(self):
-        with self.assertRaisesRegex(PBSError, "memory"):
-            render_blocksci_pbs(
-                Path("/storage/run-a"),
-                Path("/storage/logs"),
-                Path("/storage/bitcoin-data"),
-                Path("/storage/exporters"),
-                "docker://image",
-                "echo hello",
-                PBSResources(8, "64gb\n#PBS -q attacker", "100gb", "24:00:00"),
-            )
 
-    def test_render_rejects_image_shell_injection(self):
-        with self.assertRaisesRegex(PBSError, "container image"):
-            render_coinjoin_analysis_pbs(
-                Path("/storage/run-a"),
-                Path("/storage/run-a/output"),
-                Path("/storage/run-a/input"),
-                'docker://image"; touch /tmp/injected; #',
-                "analyze-emul",
-            )
 
-    def test_render_rejects_invalid_walltime_components(self):
-        with self.assertRaisesRegex(PBSError, "walltime"):
-            render_mappings_pbs(
-                Path("/storage/run-a"),
-                "docker://enumerator",
-                "docker://sake",
-                resources=PBSResources(4, "16gb", "50gb", "04:99:00"),
-            )
 
     def test_require_qsub_raises_when_missing(self):
         with mock.patch("coinjoin_pipeline.execution.pbs.validation.shutil.which", return_value=None):
@@ -656,337 +540,15 @@ class PBSSubmissionTest(unittest.TestCase):
             ],
         )
 
-    def test_submit_blocksci_pbs_writes_script_and_calls_qsub(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.validation.shutil.which",
-                    return_value="/usr/bin/qsub",
-                ),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_storage_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_existing_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_bitcoin_datadir"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission.subprocess.run") as run_mock,
-            ):
-                run_mock.return_value = subprocess.CompletedProcess(
-                    [],
-                    0,
-                    stdout="12345.meta-pbs\n",
-                    stderr="",
-                )
-                job_id = submit_blocksci_pbs(
-                    run_dir=run_dir,
-                    logs_root=run_dir.parent,
-                    bitcoin_datadir=run_dir / "bitcoin-data",
-                    exporters_dir=run_dir / "exporters",
-                    image="docker://image",
-                    command="echo hello",
-                    dry_run=False,
-                )
-            self.assertEqual(job_id, "12345.meta-pbs")
-            pbs_script = run_dir / ".pbs" / "blocksci.pbs"
-            self.assertTrue(pbs_script.exists())
-            qsub_call = run_mock.call_args
-            self.assertEqual(qsub_call.args[0], ["qsub", str(pbs_script)])
-
-    def test_submit_blocksci_pbs_supports_report_stage_markers(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.validation.shutil.which",
-                    return_value="/usr/bin/qsub",
-                ),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_storage_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_existing_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_bitcoin_datadir"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission.subprocess.run") as run_mock,
-            ):
-                run_mock.return_value = subprocess.CompletedProcess([], 0, stdout="42\n", stderr="")
-                submit_blocksci_pbs(
-                    run_dir=run_dir,
-                    logs_root=run_dir.parent,
-                    bitcoin_datadir=run_dir / "bitcoin-data",
-                    exporters_dir=run_dir / "exporters",
-                    image="docker://image",
-                    command="echo report",
-                    stage="unified-report",
-                )
-
-            script_path = run_dir / ".pbs" / "unified-report.pbs"
-            script = script_path.read_text(encoding="utf-8")
-            self.assertIn("#PBS -N unified_report", script)
-            self.assertIn("unified-report.done", script)
-            self.assertIn("unified-report.failed", script)
-
-    def test_submit_coinjoin_analysis_pbs_dry_run_does_not_submit(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.validation.shutil.which",
-                    return_value="/usr/bin/qsub",
-                ),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_storage_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission.subprocess.run") as run_mock,
-            ):
-                input_data_dir = run_dir / "coinjoin_emulator_data" / "data"
-                input_data_dir.mkdir(parents=True)
-                job_id = submit_coinjoin_analysis_pbs(
-                    run_dir=run_dir,
-                    output_dir=run_dir / "coinjoin-analysis_data",
-                    input_data_dir=input_data_dir,
-                    image="docker://image",
-                    command="analyze-emul",
-                    dry_run=True,
-                )
-            self.assertIsNone(job_id)
-            run_mock.assert_not_called()
-
-    def test_submit_blocksci_pbs_dry_run_prints_script(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.validation.shutil.which",
-                    return_value="/usr/bin/qsub",
-                ),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_storage_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_existing_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_bitcoin_datadir"),
-            ):
-                job_id = submit_blocksci_pbs(
-                    run_dir=run_dir,
-                    logs_root=run_dir.parent,
-                    bitcoin_datadir=run_dir / "bitcoin-data",
-                    exporters_dir=run_dir / "exporters",
-                    image="docker://image",
-                    command="echo hello",
-                    dry_run=True,
-                )
-            self.assertIsNone(job_id)
-            pbs_script = run_dir / ".pbs" / "blocksci.pbs"
-            self.assertFalse(pbs_script.exists())
-
-    def test_submit_blocksci_pbs_raises_on_qsub_failure(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.validation.shutil.which",
-                    return_value="/usr/bin/qsub",
-                ),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_storage_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_existing_path"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.require_bitcoin_datadir"),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission.subprocess.run") as run_mock,
-            ):
-                run_mock.return_value = subprocess.CompletedProcess(
-                    [],
-                    1,
-                    stdout="",
-                    stderr="qsub: error\n",
-                )
-                with self.assertRaises(PBSError):
-                    submit_blocksci_pbs(
-                        run_dir=run_dir,
-                        logs_root=run_dir.parent,
-                        bitcoin_datadir=run_dir / "bitcoin-data",
-                        exporters_dir=run_dir / "exporters",
-                        image="docker://image",
-                        command="echo hello",
-                        dry_run=False,
-                    )
-
-    def test_submit_blocksci_pbs_rejects_non_storage_path(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            with mock.patch(
-                "coinjoin_pipeline.execution.pbs.validation.shutil.which",
-                return_value="/usr/bin/qsub",
-            ):
-                with self.assertRaises(PBSError):
-                    submit_blocksci_pbs(
-                        run_dir=run_dir,
-                        logs_root=run_dir.parent,
-                        bitcoin_datadir=run_dir / "bitcoin-data",
-                        exporters_dir=run_dir / "exporters",
-                        image="docker://image",
-                        command="echo hello",
-                        dry_run=False,
-                    )
 
 
-class PBSMarkerWaitTest(unittest.TestCase):
-    def test_wait_for_pbs_marker_returns_on_done(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            done = run_dir / ".pbs" / "blocksci.done"
-            done.parent.mkdir(parents=True)
-            done.write_text("", encoding="utf-8")
-            wait_for_pbs_marker(run_dir, "blocksci", poll_interval=0)
-
-    def test_wait_for_pbs_marker_raises_on_failed(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            failed = run_dir / ".pbs" / "blocksci.failed"
-            failed.parent.mkdir(parents=True)
-            failed.write_text("", encoding="utf-8")
-            with self.assertRaises(PBSError):
-                wait_for_pbs_marker(run_dir, "blocksci", poll_interval=0)
-
-    def test_wait_for_pbs_marker_polls_until_done(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            done = run_dir / ".pbs" / "blocksci.done"
-            done.parent.mkdir(parents=True)
-            call_count = [0]
-
-            def fake_sleep(_seconds):
-                call_count[0] += 1
-                if call_count[0] == 2:
-                    done.write_text("", encoding="utf-8")
-
-            with mock.patch(
-                "coinjoin_pipeline.execution.pbs.submission_local.time.sleep",
-                side_effect=fake_sleep,
-            ):
-                wait_for_pbs_marker(run_dir, "blocksci", poll_interval=0)
-            self.assertGreaterEqual(call_count[0], 2)
-
-    def test_wait_for_pbs_marker_extends_deadline_while_queued(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            done = run_dir / ".pbs" / "blocksci.done"
-            done.parent.mkdir(parents=True)
-            call_count = [0]
-
-            def fake_sleep(_seconds):
-                # A job stuck in the queue (state Q) past the deadline must not
-                # be failed; the marker only appears after several extensions.
-                call_count[0] += 1
-                if call_count[0] == 3:
-                    done.write_text("", encoding="utf-8")
-
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.submission.qstat_job_state",
-                    return_value="Q",
-                ),
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.submission_local.time.sleep",
-                    side_effect=fake_sleep,
-                ),
-            ):
-                wait_for_pbs_marker(
-                    run_dir,
-                    "blocksci",
-                    poll_interval=0,
-                    job_id="7.server",
-                    timeout_seconds=0,
-                )
-            self.assertGreaterEqual(call_count[0], 3)
 
 
-class PBSStageLogReportTest(unittest.TestCase):
-    """The job log is the only record of *why* a PBS stage failed."""
 
-    def test_report_stage_log_prints_tail_and_returns_path(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            log_path = stage_log_path(run_dir, "blocksci")
-            log_path.parent.mkdir(parents=True)
-            log_path.write_text(
-                "\n".join(f"line-{index}" for index in range(10)) + "\n",
-                encoding="utf-8",
-            )
-            with mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                reported = report_stage_log(run_dir, "blocksci", tail_lines=3)
-            output = stderr.getvalue()
-            self.assertEqual(reported, log_path)
-            self.assertIn(str(log_path), output)
-            self.assertIn("line-9", output)
-            self.assertNotIn("line-6", output)
-            self.assertIn("7 earlier lines omitted", output)
 
-    def test_report_stage_log_without_log_does_not_wait(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            run_dir.mkdir()
-            with (
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.time.sleep") as sleep,
-                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
-            ):
-                reported = report_stage_log(run_dir, "blocksci")
-            # Nothing was ever written, so there is no copy-back to wait for.
-            sleep.assert_not_called()
-            self.assertIsNone(reported)
-            self.assertIn("No blocksci job log available", stderr.getvalue())
 
-    def test_report_stage_log_waits_for_copy_back(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            log_path = stage_log_path(run_dir, "blocksci")
-            log_path.parent.mkdir(parents=True)
 
-            def fake_sleep(_seconds):
-                log_path.write_text("late arrival\n", encoding="utf-8")
 
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.submission_local.time.sleep",
-                    side_effect=fake_sleep,
-                ),
-                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
-            ):
-                reported = report_stage_log(run_dir, "blocksci")
-            self.assertEqual(reported, log_path)
-            self.assertIn("late arrival", stderr.getvalue())
-
-    def test_wait_for_pbs_marker_reports_log_on_failure(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            log_path = stage_log_path(run_dir, "blocksci")
-            log_path.parent.mkdir(parents=True)
-            log_path.write_text("blocksci_parser: fatal error\n", encoding="utf-8")
-            failed = run_dir / ".pbs" / "blocksci.failed"
-            failed.parent.mkdir(parents=True)
-            failed.write_text("failed", encoding="utf-8")
-            with mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                with self.assertRaises(PBSError) as raised:
-                    wait_for_pbs_marker(run_dir, "blocksci", poll_interval=0)
-            self.assertIn("blocksci_parser: fatal error", stderr.getvalue())
-            self.assertIn(str(log_path), str(raised.exception))
-
-    def test_wait_for_pbs_marker_reports_log_when_marker_is_missing(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run-a"
-            log_path = stage_log_path(run_dir, "blocksci")
-            log_path.parent.mkdir(parents=True)
-            log_path.write_text("killed by the scheduler\n", encoding="utf-8")
-            with (
-                mock.patch(
-                    "coinjoin_pipeline.execution.pbs.submission.qstat_job_state",
-                    return_value="F",
-                ),
-                mock.patch("coinjoin_pipeline.execution.pbs.submission_local.time.sleep"),
-                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
-            ):
-                with self.assertRaises(PBSError) as raised:
-                    wait_for_pbs_marker(run_dir, "blocksci", poll_interval=0, job_id="7.server")
-            self.assertIn("killed by the scheduler", stderr.getvalue())
-            self.assertIn("ended without marker", str(raised.exception))
 
 
 if __name__ == "__main__":

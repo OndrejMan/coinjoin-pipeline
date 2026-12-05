@@ -35,7 +35,6 @@ def configuration(work: Path, endpoint: str, run: str, mode: str, target: int) -
         "run_id": run,
         "runs_root": str(work / "runs"),
         "artifacts": {
-            "backend": "s3",
             "endpoint_url": endpoint,
             "credentials_file": str(work / "credentials"),
             "profile": "local",

@@ -20,11 +20,8 @@ S3 = {
 PBS_FROM_S3 = {"action": "pbs-from-s3", "run_id": "run-2", "engine": "wasabi", **S3}
 S3_EMULATION = {
     "engine": "wasabi",
-    "driver": "kubernetes",
-    "artifacts.backend": "s3",
     "run_id": "run-1",
     "artifacts.secret_name": "coinjoin-s3",
-    "kubernetes.reuse_namespace": True,
 }
 # The emulation options the S3 Job forwards to its controller.
 EMULATION_OVERRIDES = {
@@ -54,7 +51,6 @@ PERSISTENT_UPDATE = {
 
 VALID = {
     "Dumplings added to a finished S3 run": {**PBS_FROM_S3, "stages.dumplings": True, "min_input_count": 10},
-    "analyze": {"action": "analyze", "engine": "wasabi", "run_dir": "run-1"},
     "reusable parse from a bitcoin-blocks URI": {
         **PBS_FROM_S3,
         "stages.blocksci": True,
@@ -134,12 +130,6 @@ VALID = {
 }
 
 INVALID = {
-    "Dumplings outside S3": {
-        "action": "full-run",
-        "engine": "wasabi",
-        "scenario": "overactive-local.json",
-        "stages.dumplings": True,
-    },
     "Dumplings with a Dumplings baseline": {
         **PBS_FROM_S3,
         "stages.analysis": True,
@@ -308,7 +298,6 @@ INVALID = {
     "S3 Job overrides on a Kubernetes run without S3": {
         "action": "full-run",
         "engine": "wasabi",
-        "driver": "kubernetes",
         "kubernetes.btc_node_image": "btc-node:test",
     },
     "report resources without a report job": {**PBS_FROM_S3, "stages.analysis": True, "pbs.unified_report.ncpus": 2},
@@ -359,7 +348,6 @@ def test_an_invalid_experiment_is_refused(values, tmp_path):
             "blocksci.external_false_cjtxs_uri requires blocksci.task external",
         ),
         ("Dumplings baseline without its PBS stage", "dumplings_uri requires pbs-from-s3 stages.analysis"),
-        ("Dumplings outside S3", "stages.dumplings requires artifacts.backend s3"),
         ("Dumplings with a Dumplings baseline", "dumplings_uri does not support stages.dumplings"),
     ],
 )

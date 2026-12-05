@@ -13,7 +13,6 @@ run_id: liquidity-large-wallet-20261015-1653
 min_input_count: 10
 
 artifacts:
-  backend: s3
   uri: s3://your-bucket/runs
   endpoint_url: https://s3.cl4.du.cesnet.cz
   credentials_file: /storage/brno2/home/<login>/.aws/credentials

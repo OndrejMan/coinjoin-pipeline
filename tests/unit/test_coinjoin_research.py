@@ -14,13 +14,12 @@ import pytest
 
 from exporters import coinjoin_research as research
 
-from coinjoin_pipeline.context import resolve_run_images
 from coinjoin_pipeline.configuration import PipelineConfiguration, ConfigurationError
 from coinjoin_pipeline.execution.coinjoin_tools import command_argv
-from coinjoin_pipeline.execution.coinjoin_tools import run_local
 from job_scripts import embedded_file
 from coinjoin_pipeline.execution.pbs.templates_s3 import render_coinjoin_tools_s3_pbs
 from coinjoin_pipeline.storage.s3 import S3Target
+from s3_settings import S3_SETTINGS
 
 ANALYZER = Path(__file__).resolve().parents[3] / "coinjoin-analysis"
 
@@ -36,8 +35,10 @@ def workspace(tmp_path):
 def test_research_cli_parses_typed_indices_and_retains_literal_values():
     config = PipelineConfiguration.from_paths(
         {
-            "action": "coinjoin-analysis",
-            "run_dir": "r1",
+            **S3_SETTINGS,
+            "action": "pbs-from-s3",
+            "run_id": "r1",
+            "stages.analysis": True,
             "coinjoin_analysis.program": "analyze_tx_size",
             "coinjoin_analysis.data_mode": "mainnet",
             "coinjoin_analysis.research.tx_hex": "abcd",
@@ -73,7 +74,7 @@ def test_research_cli_parses_typed_indices_and_retains_literal_values():
 )
 def test_modes_and_research_parameters_are_checked_before_submission(options, match):
     config = PipelineConfiguration.from_mapping(
-        {"action": "coinjoin-analysis", "run_dir": "r1", "coinjoin_analysis": options}
+        {"action": "pbs-from-s3", "stages": {"analysis": True}, "coinjoin_analysis": options}
     )
     with pytest.raises(ConfigurationError, match=match):
         config.validate()
@@ -209,35 +210,6 @@ def test_llm_refuses_missing_ground_truth_before_loading_the_generator(workspace
         research.generate_inputs(source, output, {}, "emulation", ANALYZER, "r1", [])
 
 
-def test_local_refresh_stages_its_helper_even_when_the_image_omits_scripts(monkeypatch, tmp_path):
-    run = tmp_path / "r1"
-    run.mkdir()
-    config = resolve_run_images(
-        PipelineConfiguration.from_mapping(
-            {
-                "action": "coinjoin-analysis",
-                "run_dir": "r1",
-                "coinjoin_analysis": {
-                    "program": "update_txids_with_wabisator",
-                    "data_mode": "mainnet",
-                    "research": {"allow_network": True},
-                },
-            }
-        )
-    )[0]
-    config.validate()
-
-    def execute(argv, **kwargs):
-        work = Path(argv[argv.index("--volume") + 1].removesuffix(":/work:rw"))
-        assert (work / "coinjoin_research.py").is_file()
-        assert (work / "wabisator_source.py").is_file()
-        assert (work / "input").is_dir()
-        assert "--settings" in argv
-        kwargs["stdout"].write("mock refresh\n")
-
-    monkeypatch.setattr("coinjoin_pipeline.execution.coinjoin_tools.subprocess.run", execute)
-    output = run_local(config, run)
-    assert (output / "analysis.log").read_text() == "mock refresh\n"
 
 
 @pytest.mark.skipif(not ANALYZER.is_dir(), reason="Sibling analyzer source is not installed")

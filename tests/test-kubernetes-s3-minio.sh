@@ -466,10 +466,10 @@ OBSERVER_PID=$!
 echo "Running the S3-compatible full-run for run ${RUN_ID}..."
 # The S3 emulation settings both launches share; the second one emulates only.
 S3_EMULATION_SETTINGS=(
-  "engine=${ENGINE}" "scenario=${SCENARIO}" driver=kubernetes
-  "kubernetes.namespace=${NAMESPACE}" kubernetes.reuse_namespace=true
+  "engine=${ENGINE}" "scenario=${SCENARIO}"
+  "kubernetes.namespace=${NAMESPACE}"
   "kubernetes.kubeconfig=${HOST_KUBECONFIG}" "kubernetes.image_prefix=${IMAGE_PREFIX}"
-  artifacts.backend=s3 "artifacts.uri=${ARTIFACT_URI}" "artifacts.endpoint_url=${S3_ENDPOINT_URL}"
+  "artifacts.uri=${ARTIFACT_URI}" "artifacts.endpoint_url=${S3_ENDPOINT_URL}"
   "artifacts.credentials_file=${CREDENTIALS_FILE}" "artifacts.profile=${S3_PROFILE}"
   "images.uploader=${UPLOADER_IMAGE}" "kubernetes.owner=${E2E_OWNER}"
 )

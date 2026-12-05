@@ -30,30 +30,15 @@ def required(value: T | None, name: str) -> T:
     return value
 
 
-PipelineAction = Literal[
-    "full-run",
-    "emulate",
-    "analyze",
-    "export",
-    "coinjoin-analysis",
-    "mappings",
-    "pbs-from-s3",
-    "mainnet-sync",
-    "initialize",
-    "clean",
-    "external-analyze",
-]
+# The local Docker, Podman and shared-storage paths (with the driver, artifacts.backend and
+# kubernetes.reuse_namespace keys) were removed on 2026-12-05: everything runs on Kubernetes, S3 and PBS.
+PipelineAction = Literal["full-run", "emulate", "pbs-from-s3", "mainnet-sync"]
 Engine = Literal["wasabi", "joinmarket"]
-Driver = Literal["docker", "kubernetes"]
 CoinjoinType = Literal["wasabi2", "joinmarket"]
-ArtifactBackend = Literal["shared-storage", "s3"]
-ContainerRuntime = Literal["docker", "podman"]
 BlockSciTask = Literal["detect", "parse", "update", "script", "notebook", "external", "backup"]
 BlockSciNetwork = Literal["bitcoin", "bitcoin_testnet", "bitcoin_regtest"]
 JoinMarketDetector = Literal["possible", "definite"]
 MappingMode = Literal["numeric", "all"]
-AnalysisAction = Literal["collect_docker", "analyze_only"]
-ExternalNetwork = Literal["bitcoin"]
 ImagePullPolicy = Literal["Always", "IfNotPresent", "Never"]
 
 
@@ -82,12 +67,8 @@ class ConfigurationModel:
 @dataclass(frozen=True, slots=True)
 class KubernetesConfiguration(ConfigurationModel):
     namespace: str = option("coinjoin")
-    reuse_namespace: bool = option(False)
     kubeconfig: str | None = option(None)
     image_prefix: str = option("ghcr.io/ondrejman/")
-    btc_datadir: str | None = option(None)
-    copy_to_host: bool = option(False)
-    infrastructure_local_build: bool = option(False)
     # Overrides the S3 emulation Job forwards to its controller; the emulator's defaults apply when unset.
     distributor_startup_timeout: int | None = option(None, minimum=1)
     btc_node_image: str | None = option(None)
@@ -101,7 +82,6 @@ class KubernetesConfiguration(ConfigurationModel):
 
 @dataclass(frozen=True, slots=True)
 class ArtifactConfiguration(ConfigurationModel):
-    backend: ArtifactBackend = option("shared-storage")
     uri: str | None = option(None)
     endpoint_url: str | None = option(None)
     secret_name: str | None = option(None)
@@ -192,20 +172,6 @@ class DumplingsConfiguration(ConfigurationModel):
 
 
 @dataclass(frozen=True, slots=True)
-class ExternalAnalysisConfiguration(ConfigurationModel):
-    bitcoin_datadir: str | None = option(None)
-    baseline: str | None = option(None)
-    false_cjtxs: tuple[str, ...] = option(())
-    network: ExternalNetwork | None = option(None)
-    min_free_gb: int | None = option(None, minimum=0)
-    resume: bool = option(False)
-
-    @property
-    def configured(self) -> bool:
-        return any_option_set(self)
-
-
-@dataclass(frozen=True, slots=True)
 class StageConfiguration(ConfigurationModel):
     analysis: bool = option(False)
     blocksci: bool = option(False)
@@ -254,7 +220,6 @@ class PBSConfiguration(ConfigurationModel):
     coinjoin_analysis_image: str | None = option(None)
     mappings_enumerator_image: str | None = option(None)
     sake_image: str | None = option(None)
-    bitcoin_datadir: str | None = option(None)
     analysis: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     blocksci: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     mappings: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
@@ -334,7 +299,6 @@ class CoinjoinAnalysisConfiguration(ConfigurationModel):
     load_config: str | None = option(None)
     env_vars: str | None = option(None)
     input_uri: str | None = option(None)
-    input_dir: str | None = option(None)
     filename: str | None = option(None)
     data_mode: Literal["emulation", "mainnet"] = option("emulation")
     research: ResearchAnalysisConfiguration = field(default_factory=ResearchAnalysisConfiguration)
@@ -343,26 +307,17 @@ class CoinjoinAnalysisConfiguration(ConfigurationModel):
 @dataclass(frozen=True, slots=True)
 class PipelineConfiguration(ConfigurationModel):
     action: PipelineAction = option("full-run")
-    runtime: ContainerRuntime = option("docker")
     runs_root: str | None = option(None)
     engine: Engine = option("wasabi")
     coinjoin_type: CoinjoinType = option("wasabi2")
-    driver: Driver = option("docker")
     scenario: str | None = option(None)
-    run_dir: str | None = option(None, actions=("analyze", "mappings", "export", "coinjoin-analysis"))
-    run_id: str | None = option(
-        None, actions=("emulate", "full-run", "pbs-from-s3", "mainnet-sync", "external-analyze")
-    )
+    run_id: str | None = option(None)
     run_timezone: str = option("Europe/Prague")
     min_input_count: int | None = option(None, minimum=1)
     dry_run: bool = option(False)
-    parallel: bool = option(False, actions=("full-run",))
     resume_run: bool = option(False, actions=("full-run",))
     detach: bool = option(False, actions=("full-run",))
     drive: bool = option(False, actions=("full-run",))
-    all_runs: bool = option(False, actions=("coinjoin-analysis",))
-    yes: bool = option(False, actions=("clean",))
-    analysis_action: AnalysisAction = option("collect_docker", actions=("coinjoin-analysis",))
     # Mainnet baseline: the S3 prefix holding the Dumplings Scanner/ copy and its manifest.json.
     dumplings_uri: str | None = option(None)
     # With the baseline: the fixed prefix of the CoinJoin Explorer data the job brings up to date.
@@ -380,7 +335,6 @@ class PipelineConfiguration(ConfigurationModel):
     joinmarket: JoinMarketConfiguration = field(default_factory=JoinMarketConfiguration)
     mappings: MappingsConfiguration = field(default_factory=MappingsConfiguration)
     dumplings: DumplingsConfiguration = field(default_factory=DumplingsConfiguration)
-    external: ExternalAnalysisConfiguration = field(default_factory=ExternalAnalysisConfiguration)
     stages: StageConfiguration = field(default_factory=StageConfiguration)
     pbs: PBSConfiguration = field(default_factory=PBSConfiguration)
     stage_exporters: bool = option(False)

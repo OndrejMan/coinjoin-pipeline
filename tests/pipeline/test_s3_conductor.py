@@ -28,8 +28,6 @@ PREFIX = "s3://bucket/runs/run-1"
 SOURCE = {"origin": "checkout", "commit": "c5292fc", "dirty": True}
 FULL_RUN = {
     "action": "full-run",
-    "driver": "kubernetes",
-    "artifacts.backend": "s3",
     "stages.analysis": True,
     "stages.blocksci": True,
     "emulation_retries": 2,
@@ -85,13 +83,12 @@ def test_the_bundle_is_a_checkout_the_conductor_can_run_from(tmp_path: Path) -> 
         experiment = json.load(archive.extractfile("experiment.yaml"))
         assert archive.extractfile("scenario.json").read() == b'{"name": "fin"}'
         assert json.load(archive.extractfile("source.json")) == SOURCE
-    # paths.py derives the exporters, the Compose file and the package data from this layout.
+    # paths.py derives the exporters and the package data from this layout.
     assert {
         "src/coinjoin_pipeline/cli.py",
         "src/coinjoin_pipeline/execution/s3_resume.py",
         "src/coinjoin_pipeline/execution/pbs/templates/conductor.sh",
         "pipeline/exporters/worker.py",
-        "pipeline/compose.yaml",
     } <= names
     assert not [name for name in names if "__pycache__" in name or name.endswith((".pyc", ".egg-info"))]
     assert experiment["scenario"] == "scenario.json"
@@ -449,8 +446,8 @@ def test_only_the_job_driving_a_run_reports_an_infrastructure_failure_as_retryab
 
 def test_detach_and_drive_belong_to_the_s3_full_run(tmp_path: Path) -> None:
     assert not cross_option_errors(full_run(tmp_path, {"detach": True}))
-    local = emulation_args(tmp_path, {"action": "full-run", "detach": True})
-    assert any("detach applies only" in error for error in cross_option_errors(local))
+    reanalysis = emulation_args(tmp_path, {"action": "pbs-from-s3", "stages.analysis": True, "detach": True})
+    assert any("detach applies only" in error for error in cross_option_errors(reanalysis))
     with pytest.raises(ConfigurationError, match="drive and detach exclude each other"):
         full_run(tmp_path, {"detach": True, "drive": True})
 

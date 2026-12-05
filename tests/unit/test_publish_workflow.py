@@ -67,13 +67,7 @@ class PublishWorkflowTests(unittest.TestCase):
 
     def test_kubernetes_jobs_checkout_the_sources_they_build(self) -> None:
         jobs = yaml.safe_load((WORKFLOWS / "tests.yaml").read_text())["jobs"]
-        for name in (
-            "kubernetes-k3d",
-            "kubernetes-pbs-wasabi",
-            "kubernetes-pbs-joinmarket",
-            "kubernetes-pbs-parallel",
-            "kubernetes-s3-minio",
-        ):
+        for name in ("kubernetes-s3-minio",):
             with self.subTest(job=name):
                 job = jobs[name]
                 checkouts = [

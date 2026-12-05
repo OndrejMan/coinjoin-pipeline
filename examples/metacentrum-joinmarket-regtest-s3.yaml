@@ -1,7 +1,6 @@
 action: full-run
 engine: joinmarket
 coinjoin_type: joinmarket
-driver: kubernetes
 scenario: scenarios/defaultJoinMarket.json
 emulation_timeout: 21600
 
@@ -11,10 +10,8 @@ images:
 
 kubernetes:
   namespace: your-namespace
-  reuse_namespace: true
 
 artifacts:
-  backend: s3
   uri: s3://your-bucket/runs
   endpoint_url: https://s3.cl4.du.cesnet.cz
   secret_name: coinjoin-s3-credentials

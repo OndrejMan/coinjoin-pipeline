@@ -16,11 +16,8 @@ from coinjoin_pipeline.execution import s3_emulation
 S3_EMULATE = {
     "action": "emulate",
     "engine": "wasabi",
-    "driver": "kubernetes",
-    "artifacts.backend": "s3",
     "run_id": "run-1",
     "artifacts.secret_name": "coinjoin-s3",
-    "kubernetes.reuse_namespace": True,
     "artifacts.uri": "s3://bucket/runs",
     "artifacts.endpoint_url": "https://s3.example.invalid",
     "artifacts.credentials_file": "/storage/user/.aws/credentials",

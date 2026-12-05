@@ -71,7 +71,7 @@ fi
 mapfile -t registry_images < <(
   {
     grep -ohE 'ghcr\.io/[a-zA-Z0-9._/-]+(:[A-Za-z0-9._-]+)?' \
-      "${PROJECT_DIR}/pipeline/compose.yaml" "${PROJECT_DIR}"/tests/*.sh \
+      "${PROJECT_DIR}"/tests/*.sh \
       "${PROJECT_DIR}/container/uploader.image" 2>/dev/null
     # The S3 tests pull MinIO from Docker Hub; a local copy used to hide that
     # minio/minio had disappeared from the registry.
@@ -147,8 +147,7 @@ image_freshness() {  # <package> <repo dir> [path within repo]
 
 EMULATOR_REPO="${COINJOIN_EMULATOR_SOURCE_DIR:-${PROJECT_DIR}/../coinjoin-emulator}"
 # Only the images the Kubernetes tests really pull. In local mode the manager
-# image is the locally built coinjoin-emulator:local and test-kubernetes-k3d.sh
-# builds and imports its own btc-node, so those two would be false alarms here.
+# image is the locally built coinjoin-emulator:local, so it would be a false alarm here.
 image_freshness joinmarket-client-server "${EMULATOR_REPO}" containers/joinmarket-client-server
 image_freshness irc-server "${EMULATOR_REPO}" containers/irc-server
 image_freshness btc-node "${EMULATOR_REPO}" containers/btc-node

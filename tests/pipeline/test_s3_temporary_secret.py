@@ -55,7 +55,6 @@ def emulation_args(tmp_path: Path, overrides=None):
         "artifacts.endpoint_url": "https://s3.example.invalid",
         "artifacts.credentials_file": str(credentials(tmp_path)),
         "artifacts.profile": "coinjoin",
-        "kubernetes.reuse_namespace": True,
         "images.uploader": "uploader:test",
         **(overrides or {}),
     }
@@ -268,7 +267,7 @@ def _checked_permissions(secret_name: str | None) -> tuple[list[tuple[str, str]]
         return ""
 
     with mock.patch.object(kubernetes, "_preflight", side_effect=preflight):
-        kubernetes_s3_auth_preflight(Path("/kubeconfig"), "shared-ns", True, secret_name)
+        kubernetes_s3_auth_preflight(Path("/kubeconfig"), "shared-ns", secret_name)
     return permissions, reads
 
 

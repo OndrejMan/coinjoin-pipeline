@@ -7,17 +7,10 @@ import json
 from pathlib import Path, PurePosixPath
 import shlex
 import re
-import shutil
-import subprocess
 from typing import TYPE_CHECKING
-import time
-from uuid import uuid4
 
-from exporters.artifact_paths import COINJOIN_ANALYSIS_DIR, COINJOIN_ANALYSIS_TOOLS_DIR, EMULATOR_DIR
 
-from coinjoin_pipeline.configuration import required
 from coinjoin_pipeline.storage.s3 import validate_artifact_uri
-from coinjoin_pipeline.paths import EXPORTERS_ROOT
 
 if TYPE_CHECKING:
     from coinjoin_pipeline.configuration import CoinjoinAnalysisConfiguration, PipelineConfiguration
@@ -159,16 +152,14 @@ def _data_mode_errors(options: CoinjoinAnalysisConfiguration) -> list[str]:
 
 
 def _placement_errors(config: PipelineConfiguration) -> list[str]:
-    """Analyzer operations run alone, locally through coinjoin-analysis or on PBS through pbs-from-s3."""
+    """Analyzer operations run alone on PBS through pbs-from-s3."""
     errors = []
-    if config.action not in {"coinjoin-analysis", "pbs-from-s3"}:
-        errors.append("coinjoin_analysis.program requires coinjoin-analysis or pbs-from-s3")
-    if config.action == "pbs-from-s3" and not config.stages.analysis:
+    if config.action != "pbs-from-s3":
+        errors.append("coinjoin_analysis.program requires pbs-from-s3")
+    elif not config.stages.analysis:
         errors.append("coinjoin_analysis.program on PBS requires stages.analysis")
-    if config.stages.blocksci or config.stages.mappings or config.all_runs or config.dumplings_uri:
-        errors.append("coinjoin-analysis operations run alone; disable BlockSci/mappings and select one run")
-    if config.action == "coinjoin-analysis" and config.stages.analysis:
-        errors.append("analysis operations on PBS use pbs-from-s3; local operations use Docker/Podman")
+    if config.stages.blocksci or config.stages.mappings or config.dumplings_uri:
+        errors.append("coinjoin-analysis operations run alone; disable BlockSci and mappings")
     return errors
 
 
@@ -202,7 +193,7 @@ def _operation_errors(options: CoinjoinAnalysisConfiguration) -> list[str]:
 
 
 def _input_errors(config: PipelineConfiguration) -> list[str]:
-    """Target paths stay inside the input dataset, which comes from S3 on PBS and a directory locally."""
+    """Target paths stay inside the input dataset, which comes from S3."""
     options = config.coinjoin_analysis
     errors = []
     if options.program != "parse_cj_logs" and len(options.target_paths) > 1:
@@ -214,17 +205,15 @@ def _input_errors(config: PipelineConfiguration) -> list[str]:
         for path in (*options.target_paths, *([options.load_config] if options.load_config else []))
     ):
         errors.append("analysis target/config paths must be relative to the input and must not contain '..'")
-    if needs_external_input(options) and not (options.input_uri or options.input_dir):
-        errors.append("this operation needs its own input dataset (coinjoin_analysis.input_uri or coinjoin_analysis.input_dir)")
+    if needs_external_input(options) and not options.input_uri:
+        errors.append("this operation needs its own input dataset (coinjoin_analysis.input_uri)")
     if options.input_uri:
         try:
             validate_artifact_uri(options.input_uri)
         except ValueError as error:
             errors.append(f"invalid analysis input URI: {error}")
         if config.action != "pbs-from-s3":
-            errors.append("coinjoin_analysis.input_uri requires pbs-from-s3; use coinjoin_analysis.input_dir locally")
-    if options.input_dir and config.action != "coinjoin-analysis":
-        errors.append("coinjoin_analysis.input_dir is local; use coinjoin_analysis.input_uri on PBS")
+            errors.append("coinjoin_analysis.input_uri requires pbs-from-s3")
     return errors
 
 
@@ -246,7 +235,7 @@ def command_argv(options: CoinjoinAnalysisConfiguration, run_id: str) -> list[st
             json.dumps(asdict(options.research)),
         ]
         paths = options.target_paths
-        if options.program == "generate_llm_inputs" and not paths and (options.input_dir or options.input_uri):
+        if options.program == "generate_llm_inputs" and not paths and options.input_uri:
             paths = ("coinjoin_tx_info.json",)
         for path in paths:
             argv.extend(["--target-path", path])
@@ -254,7 +243,7 @@ def command_argv(options: CoinjoinAnalysisConfiguration, run_id: str) -> list[st
     if options.program in WORKFLOW_PROGRAMS:
         return ["bash", f"/work/{options.program}.sh", *options.actions]
     default = (
-        run_id if options.program == "ww2_analyze_client" and not (options.input_uri or options.input_dir) else "."
+        run_id if options.program == "ww2_analyze_client" and not options.input_uri else "."
     )
     targets = [str(PurePosixPath("/work/input") / path) for path in options.target_paths or (default,)]
     module = "helpers.perf_processing" if options.program == "perf_processing" else f"cj_process.{options.program}"
@@ -276,70 +265,3 @@ def command_argv(options: CoinjoinAnalysisConfiguration, run_id: str) -> list[st
 
 def command(options: CoinjoinAnalysisConfiguration, run_id: str) -> str:
     return shlex.join(command_argv(options, run_id))
-
-
-def run_local(config: PipelineConfiguration, run_dir: Path) -> Path:
-    """Run the shipped image command on a writable copy, retaining the canonical baseline."""
-    options = config.coinjoin_analysis
-    # Named like a PBS result (UTC time, then the job), so both sort by when they ran.
-    result_id = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-local-{uuid4().hex[:8]}"
-    output = run_dir / COINJOIN_ANALYSIS_TOOLS_DIR / str(options.program) / result_id
-    image = required(config.images.coinjoin_analysis, "images.coinjoin_analysis")
-    analyzer = command_argv(options, run_dir.name)
-    argv = [
-        config.runtime,
-        "run",
-        "--rm",
-        "--entrypoint",
-        analyzer[0],
-        "-w",
-        "/work",
-        "--env",
-        "MPLBACKEND=Agg",
-        "--env",
-        "MPLCONFIGDIR=/tmp/matplotlib",
-        "--volume",
-        f"{output}:/work:rw",
-        image,
-        *analyzer[1:],
-    ]
-    if config.dry_run:
-        print(f"[dry-run] Copy analysis inputs into {output}/input")
-        print(shlex.join(argv))
-        return output
-    source = Path(options.input_dir).expanduser().resolve() if options.input_dir else run_dir
-    if not source.is_dir():
-        raise ValueError(f"Analysis input directory does not exist: {source}")
-    if source == output or (source in output.parents and options.input_dir):
-        raise ValueError("Analysis input directory must not contain the output directory")
-    if options.input_dir:
-        shutil.copytree(source, output / "input")
-    elif not uses_run_input(options):
-        (output / "input").mkdir(parents=True)
-    else:
-        experiment = output / "input" / run_dir.name
-        baseline, data = run_dir / COINJOIN_ANALYSIS_DIR, run_dir / EMULATOR_DIR / "data"
-        if not baseline.is_dir() and not data.is_dir():
-            raise ValueError("The run has neither a coinjoin-analysis baseline nor emulator data")
-        experiment.mkdir(parents=True)
-        if baseline.is_dir():
-            shutil.copytree(baseline, experiment, dirs_exist_ok=True)
-        if data.is_dir():
-            shutil.copytree(data, experiment / "data", dirs_exist_ok=True)
-    if options.program in RESEARCH_PROGRAMS:
-        shutil.copyfile(EXPORTERS_ROOT / "coinjoin_research.py", output / "coinjoin_research.py")
-    if options.program in WORKFLOW_SCRIPTS:
-        shutil.copyfile(WORKFLOW_SCRIPTS[options.program], output / f"{options.program}.sh")
-    if options.program == "update_txids_with_wabisator":
-        shutil.copyfile(Path(__file__).parent / "pbs/templates/wabisator_source.txt", output / "wabisator_source.py")
-    (output / "invocation.json").write_text(
-        json.dumps(
-            {"argv": command_argv(options, run_dir.name), "image": image, "input_dir": options.input_dir}, indent=2
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    print(f"coinjoin-analysis outputs and log: {output}")
-    with (output / "analysis.log").open("w", encoding="utf-8") as log:
-        subprocess.run(argv, check=True, stdout=log, stderr=subprocess.STDOUT)
-    return output

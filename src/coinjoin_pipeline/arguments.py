@@ -36,53 +36,38 @@ def field_type(path: str):
 UTILITIES = (
     "version",
     "doctor",
-    "pull",
     "watch",
     "status",
     "stop",
     "download-report",
     "clean-s3",
-    "runs",
-    "scenarios",
 )
-DELEGATING_UTILITIES = frozenset({"watch", "status", "stop", "download-report", "clean-s3", "runs", "scenarios"})
+DELEGATING_UTILITIES = frozenset({"watch", "status", "stop", "download-report", "clean-s3"})
 UTILITY_SUMMARIES = {
     "version": "print the CLI version and the default component images",
-    "doctor": "check the container runtime, the runs root and the default images",
-    "pull": "pull every component image with the container runtime",
+    "doctor": "check the runs root and the kubectl, PBS and s5cmd commands",
     "watch": "stream Kubernetes and PBS logs of one run",
     "status": "report the PBS, Kubernetes and S3 marker state of runs",
     "stop": "delete a run's Kubernetes resources and cancel its PBS jobs",
     "download-report": "download the finished unified report of an S3 run",
     "clean-s3": "delete S3 artifacts of one run or a whole run root",
-    "runs": "list, inspect or validate local run directories",
-    "scenarios": "list, show or validate the packaged scenarios",
 }
 ACTION_SUMMARIES = {
     "full-run": "emulate a new run, then analyze it and export its report",
     "emulate": "emulate a new run only",
-    "analyze": "BlockSci analysis of run_dir",
-    "export": "unified report of run_dir",
-    "coinjoin-analysis": "baseline coinjoin-analysis of run_dir or all_runs",
-    "mappings": "Wasabi mappings and Sake of run_dir on PBS",
     "pbs-from-s3": "submit PBS analysis jobs for a run already in S3",
     "mainnet-sync": "synchronize Bitcoin Core, Dumplings and the BlockSci index on PBS",
-    "initialize": "pull the emulation and analysis images through Compose",
-    "clean": "remove the local pipeline containers and volumes (needs yes: true)",
-    "external-analyze": "analyze an external Bitcoin datadir against a baseline",
 }
 
 # The command line sets only what belongs to one launch or to this host, never the experiment.
-# They override the YAML file; the utilities accept the host ones (runtime, runs root, images).
+# They override the YAML file; the utilities accept the host ones (runs root, images).
 OVERRIDES = {
     "dry_run": "--dry-run",
     "run_id": "--run-id",
-    "run_dir": "--run-dir",
     "resume_run": "--resume-run",
     "detach": "--detach",
     "drive": "--drive",
     "runs_root": "--runs-root",
-    "runtime": "--runtime",
     "images.version": "--version",
     "images.registry": "--image-registry",
     "images.local_build": "--local-build",
@@ -92,25 +77,25 @@ OVERRIDES = {
         if item.name not in {"version", "registry", "local_build"}
     },
 }
-HOST_OVERRIDES = frozenset(path for path in OVERRIDES if path in {"runtime", "runs_root"} or path.startswith("images."))
+HOST_OVERRIDES = frozenset(path for path in OVERRIDES if path == "runs_root" or path.startswith("images."))
 # Replaces one YAML key for this launch; the manifest records the command and the resolved configuration.
 SET_FLAG = "--set"
 
 # Sections of the YAML reference by the first segment of the model path; top-level keys are "".
 SECTIONS = {
     "": ("run options", None),
-    "kubernetes": ("Kubernetes driver", "Used with driver kubernetes."),
-    "artifacts": ("artifact backend", "Required by artifacts.backend s3 and by pbs-from-s3."),
+    "kubernetes": ("Kubernetes emulation", "Used by full-run and emulate."),
+    "artifacts": ("S3 artifacts", "Required by every action except mainnet-sync, which has its own S3 prefixes."),
     "images": (
         "component images",
         "Each image is its key or override, else its environment variable, else the images.local_build tag, "
         "else the release tag images.version.",
     ),
-    "stages": ("PBS stages", "Run an analyzer as a PBS job instead of a local container."),
+    "stages": ("PBS stages", "Which analyzers run as PBS jobs."),
     "blocksci": ("BlockSci", "Reusable tasks are submitted with pbs-from-s3 stages.blocksci."),
     "joinmarket": ("JoinMarket detector", None),
     "mappings": ("Wasabi mappings and Sake", "Used with stages.mappings (Wasabi runs only)."),
-    "dumplings": ("Dumplings over the emulated chain", "Used with stages.dumplings (S3 runs only)."),
+    "dumplings": ("Dumplings over the emulated chain", "Used with stages.dumplings."),
     "coinjoin_analysis": (
         "coinjoin-analysis programs",
         "Run one upstream program instead of the default baseline; see docs/coinjoin-analysis-operations.md.",
@@ -120,18 +105,14 @@ SECTIONS = {
         "A stage's pbs.<stage>.* value overrides the shared pbs.* fallback, which overrides the stage's default.",
     ),
     "mainnet": ("mainnet-sync", "Only for action mainnet-sync; see docs/mainnet-synchronization.md."),
-    "external": ("external-analyze", "Only for action external-analyze."),
 }
 
 # Help text by model path. The default is appended automatically.
 HELP = {
-    "runtime": "container runtime for local stages",
     "runs_root": "directory holding the run directories (default: $EMULATION_LOGS_DIR, else ./coinjoin-runs)",
     "engine": "CoinJoin implementation to emulate and analyze",
     "coinjoin_type": "protocol the analyzers look for (default: joinmarket for engine joinmarket)",
-    "driver": "where the emulation runs",
     "scenario": "scenario JSON file, or the file name of a packaged scenario",
-    "run_dir": "existing run, as a name inside the runs root or a path to it",
     "run_id": "run ID; emulate and full-run generate <timestamp>_<scenario> when omitted",
     "run_timezone": "IANA timezone of generated run IDs",
     "min_input_count": (
@@ -139,7 +120,6 @@ HELP = {
         "(default: BlockSci's height-aware threshold; small regtest rounds need an explicit value)"
     ),
     "dry_run": "validate and print the plan without starting containers, jobs or uploads",
-    "parallel": "run the local analysis stages of a full-run in parallel",
     "resume_run": (
         "continue the S3 full-run of run_id from its markers and recorded PBS jobs "
         "after the process that drove it died; give the original configuration"
@@ -161,9 +141,6 @@ HELP = {
     "pbs.conductor.walltime": (
         "walltime of that job; unset: every emulation attempt and every stage's walltime with its queue margin"
     ),
-    "all_runs": "run coinjoin-analysis over every run in the runs root",
-    "yes": "confirm the destructive clean action",
-    "analysis_action": "collect_docker collects the emulator logs first; analyze_only needs an existing baseline",
     "dumplings_uri": "S3 prefix holding the Dumplings Scanner/ copy and its manifest.json, used as the mainnet baseline",
     "explorer_uri": (
         "with dumplings_uri: parse every protocol and update the CoinJoin Explorer data under this fixed S3 prefix"
@@ -178,12 +155,8 @@ HELP = {
     ),
     "stage_exporters": "always upload the exporters into the S3 run prefix, even when no PBS stage needs them",
     "kubernetes.namespace": "namespace of the run's Kubernetes resources",
-    "kubernetes.reuse_namespace": "use an existing namespace instead of creating and deleting one",
     "kubernetes.kubeconfig": "kubeconfig file (default: ~/.kube/config)",
     "kubernetes.image_prefix": "registry prefix the emulator uses for its infrastructure images",
-    "kubernetes.btc_datadir": "shared Bitcoin datadir of the Kubernetes emulation (shared-storage backend only)",
-    "kubernetes.copy_to_host": "copy the emulation's Bitcoin data to the host (shared-storage backend only)",
-    "kubernetes.infrastructure_local_build": "let the emulator build its infrastructure images locally",
     "kubernetes.distributor_startup_timeout": (
         "seconds the Wasabi distributor may take to start in the S3 emulation Job (default: the emulator's own)"
     ),
@@ -200,7 +173,6 @@ HELP = {
         "login of whoever launches the run, set as the coinjoin.owner label of the S3 emulation's "
         "Job, Secret and pods so a shared namespace shows whose they are"
     ),
-    "artifacts.backend": "where run artifacts are kept between stages",
     "artifacts.uri": "S3 run root, for example s3://bucket/runs",
     "artifacts.endpoint_url": "S3-compatible HTTP(S) endpoint URL",
     "artifacts.secret_name": (
@@ -228,7 +200,7 @@ HELP = {
     "dumplings.core_image": "image running the regtest Bitcoin Core that serves the chain to Dumplings",
     "blocksci.workflow": "combined parses and detects in one job; reusable keeps the index; cached reuses one",
     "blocksci.task": "what the BlockSci job does; detect is the regular analysis",
-    "blocksci.script": "Python script run over the parsed index (local analyze, or blocksci.task script)",
+    "blocksci.script": "Python script run over the parsed index (blocksci.task script)",
     "blocksci.cache_source_run_id": "run whose BlockSci index cache this task reads",
     "blocksci.notebook_port": "preferred Jupyter port of blocksci.task notebook (1024-65535)",
     "blocksci.notebook_vnode": "require this PBS vnode for blocksci.task notebook",
@@ -261,19 +233,11 @@ HELP = {
     "blocksci.dumplings_dir": "notebook task over an index read in place: Scanner/ read in place, seen at /mnt/dumplings",
     "blocksci.storage_report_uri": "with blocksci.restore_index: S3 object receiving the kept copy's size",
     "pbs.image": "Singularity image of every PBS stage without its own pbs.*_image",
-    "pbs.bitcoin_datadir": "Bitcoin datadir the PBS BlockSci stage reads",
     "coinjoin_analysis.actions": "program operation (repeatable)",
     "coinjoin_analysis.target_paths": "program target path (repeatable)",
     "coinjoin_analysis.input_uri": "S3 input of the program (pbs-from-s3)",
-    "coinjoin_analysis.input_dir": "local input directory of the program (coinjoin-analysis)",
     "coinjoin_analysis.research.input_indices": "input index (repeatable)",
     "coinjoin_analysis.research.output_indices": "output index (repeatable)",
-    "external.bitcoin_datadir": "Bitcoin datadir to analyze",
-    "external.baseline": "baseline to compare the detections against",
-    "external.false_cjtxs": "false_cjtxs.json applied to the baseline (repeatable)",
-    "external.min_free_gb": "free space the run directory needs, in GiB (default: 20)",
-    "external.resume": "resume the external analysis of run_id",
-    "external.network": "chain of the external Bitcoin datadir",
     "joinmarket.detector": "deprecated subset-matching JoinMarket scan of the report; definite matches more strictly",
     "joinmarket.min_base_fee": (
         "deprecated subset-matching scan: smallest fee allowance of one participant, in satoshis"
@@ -417,7 +381,6 @@ def _epilog() -> str:
         "",
         "examples:",
         "  cjp run examples/metacentrum-regtest-s3.yaml --dry-run",
-        "  cjp run examples/stages/analyze.yaml --run-dir <run-id>",
         "  cjp run examples/metacentrum-regtest-s3.yaml --set pbs.ncpus=4 --set stages.mappings=false --dry-run",
         "  cjp watch --run-id <run-id> --pbs-only",
         "",

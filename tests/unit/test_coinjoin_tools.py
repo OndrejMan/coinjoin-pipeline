@@ -16,6 +16,7 @@ from job_scripts import embedded_file
 from coinjoin_pipeline.execution.pbs.templates_s3 import render_coinjoin_tools_s3_pbs
 from coinjoin_pipeline.execution.s3_submission import S3StageRunner, s3_full_run_plan_from_args
 from coinjoin_pipeline.storage.s3 import S3Target
+from s3_settings import S3_SETTINGS
 
 
 def config(options, **overrides):
@@ -29,7 +30,6 @@ def config(options, **overrides):
                 "run_id": "r1",
                 "stages": {"analysis": True},
                 "artifacts": {
-                    "backend": "s3",
                     "uri": "s3://bucket/runs",
                     "endpoint_url": "https://s3.example",
                     "credentials_file": "/tmp/credentials",
@@ -123,8 +123,10 @@ def test_every_public_operation_can_be_selected_without_report_dependencies(prog
 def test_cli_accepts_multiple_actions_targets_and_switches_as_values():
     model = PipelineConfiguration.from_paths(
         {
-            "action": "coinjoin-analysis",
-            "run_dir": "r1",
+            **S3_SETTINGS,
+            "action": "pbs-from-s3",
+            "run_id": "r1",
+            "stages.analysis": True,
             "coinjoin_analysis.program": "parse_cj_logs",
             "coinjoin_analysis.actions": ["analyze_only"],
             "coinjoin_analysis.target_paths": ["set one", "set two"],
@@ -205,49 +207,8 @@ def test_s3_runner_dispatches_the_selected_program_and_retains_all_outputs(monke
     assert (settings["output_directory"], settings["program"]) == ("coinjoin-analysis-tools_data", "parse_dumplings")
 
 
-def test_local_uses_a_copy_logs_results_and_keeps_the_baseline(monkeypatch, tmp_path):
-    run = tmp_path / "r1"
-    baseline = run / "coinjoin-analysis_data"
-    baseline.mkdir(parents=True)
-    (baseline / "coinjoin_tx_info.json").write_text('{"original": true}')
-    data = run / "coinjoin_emulator_data/data/btc-node"
-    data.mkdir(parents=True)
-    (data / "block_1.json").write_text("{}")
-    model = config(
-        {"program": "parse_cj_logs", "actions": ["analyze_only"]}, action="coinjoin-analysis", run_dir="r1", stages={}
-    )
-
-    def execute(argv, **kwargs):
-        volume = argv[argv.index("--volume") + 1].removesuffix(":/work:rw")
-        work = Path(volume)
-        copied = work / "input/r1/coinjoin_tx_info.json"
-        assert copied.read_text() == '{"original": true}'
-        copied.write_text('{"changed": true}')
-        assert (work / "input/r1/data/btc-node/block_1.json").is_file()
-        kwargs["stdout"].write("finished\n")
-
-    monkeypatch.setattr(coinjoin_tools.subprocess, "run", execute)
-    first = coinjoin_tools.run_local(model, run)
-    second = coinjoin_tools.run_local(model, run)
-    assert first != second
-    assert (first / "analysis.log").read_text() == "finished\n"
-    assert json.loads((first / "invocation.json").read_text())["argv"][2] == "cj_process.parse_cj_logs"
-    assert (baseline / "coinjoin_tx_info.json").read_text() == '{"original": true}'
 
 
-def test_local_dry_run_does_not_copy_inputs_or_start_a_container(monkeypatch, tmp_path):
-    model = config(
-        {"program": "parse_cj_logs", "actions": ["analyze_only"]},
-        action="coinjoin-analysis",
-        run_dir="r1",
-        stages={},
-        dry_run=True,
-    )
-    execute = Mock()
-    monkeypatch.setattr(coinjoin_tools.subprocess, "run", execute)
-    output = coinjoin_tools.run_local(model, tmp_path / "r1")
-    assert not output.exists()
-    execute.assert_not_called()
 
 
 def test_rendered_shell_handles_quoted_values(tmp_path):
@@ -314,7 +275,6 @@ sys.exit(int(os.environ['TEST_ANALYZER_EXIT']))
             "env_vars": 'NAME="a\'b $(never)"',
         },
         artifacts={
-            "backend": "s3",
             "uri": "s3://bucket/runs",
             "endpoint_url": "https://s3.example",
             "credentials_file": str(credentials),

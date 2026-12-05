@@ -50,21 +50,14 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
     # option rules apply to stages a file asks for.
     if (
         config.action == "full-run"
-        and config.artifacts.backend == "s3"
         and (config.stages.analysis or config.stages.blocksci)
         and "stages.dumplings" not in provided
     ):
         config = replace_path(config, "stages.dumplings", True)
-    if config.action in {"pbs-from-s3", "mainnet-sync"}:
-        if "artifacts.backend" in provided and config.artifacts.backend != "s3":
-            raise ConfigurationError(
-                f"{config.action} reads its artifacts from S3; drop artifacts.backend shared-storage"
-            )
-        config = replace_path(config, "artifacts.backend", "s3")
     if config.engine == "joinmarket" and "coinjoin_type" not in provided:
         config = replace(config, coinjoin_type="joinmarket")
     # A resume continues an existing run, so it never invents one.
-    if config.action in {"full-run", "emulate"} and not config.run_dir and not config.resume_run:
+    if config.action in {"full-run", "emulate"} and not config.resume_run:
         config = replace(config, run_id=run_id_for(config))
         provided.add("run_id")
     config = replace(config, _provided=frozenset(provided))
@@ -118,25 +111,21 @@ def resolve_run_images(config: PipelineConfiguration) -> tuple[PipelineConfigura
             sake_image=pbs.sake_image or pbs.image or images.sake,
         ),
     )
-    if config.artifacts.backend == "s3":
-        from .images import resolve_unified_report_image, resolve_uploader_image
+    from .images import resolve_unified_report_image, resolve_uploader_image
 
-        config = replace(
-            config,
-            images=replace(
-                config.images,
-                uploader=resolve_uploader_image(config),
-                unified_report=resolve_unified_report_image(config),
-            ),
-        )
+    config = replace(
+        config,
+        images=replace(
+            config.images,
+            uploader=resolve_uploader_image(config),
+            unified_report=resolve_unified_report_image(config),
+        ),
+    )
     return config, images
 
 
 def selected_run_dir(config: PipelineConfiguration) -> Path | None:
-    """run_dir relative to the runs root, else the directory of the run ID."""
-    if config.run_dir:
-        selected = Path(config.run_dir).expanduser()
-        return (selected if selected.is_absolute() else config.runs_path / selected).resolve()
+    """The directory of the run ID in the runs root."""
     return config.runs_path / config.run_id if config.run_id else None
 
 
@@ -144,7 +133,6 @@ def host_environment(config: PipelineConfiguration, images: Images, reproduction
     """Variables the launched stages read, set only while the run executes."""
     root = config.runs_path
     environment = {
-        "CONTAINER_RUNTIME": config.runtime,
         "EXPORTERS_DIR": str(EXPORTERS_ROOT),
         "SCENARIOS_DIR": str(scenarios_dir()),
         "NOTEBOOKS_DIR": str(root / ".notebooks"),
@@ -158,15 +146,8 @@ def host_environment(config: PipelineConfiguration, images: Images, reproduction
         "REPRODUCTION_COMMAND": reproduction,
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    # The local report reads its image here; the S3 path takes the uploader from the configuration.
-    if config.images.unified_report:
-        environment["COINJOIN_UNIFIED_REPORT_IMAGE"] = config.images.unified_report
     if config.run_id:
         environment["PIPELINE_RUN_ID"] = config.run_id
-    if config.kubernetes.copy_to_host:
-        environment["KUBERNETES_COPY_TO_HOST_DIR"] = os.environ.get("KUBERNETES_COPY_TO_HOST_DIR") or str(
-            root / ".kubernetes-btc-data"
-        )
     if config.engine == "joinmarket" and platform.machine() in {"arm64", "aarch64"}:
         environment["COINJOIN_EMULATOR_DOCKER_PLATFORM"] = (
             os.environ.get("COINJOIN_EMULATOR_DOCKER_PLATFORM") or "linux/amd64"

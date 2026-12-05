@@ -667,13 +667,10 @@ def test_standalone_s3_emulation_can_supply_frontend_credentials() -> None:
     arguments = {
         "action": "emulate",
         "engine": "wasabi",
-        "driver": "kubernetes",
-        "artifacts.backend": "s3",
         "artifacts.uri": "s3://bucket/runs",
         "artifacts.endpoint_url": "https://s3.example.invalid",
         "artifacts.secret_name": "coinjoin-s3",
         "run_id": "run-1",
-        "kubernetes.reuse_namespace": True,
         "kubernetes.kubeconfig": "/dev/null",
     }
     parser = build_parser()
@@ -710,7 +707,6 @@ def test_s3_emulation_forwards_timeout_to_uploader_manifest(
             "artifacts.credentials_file": "/storage/user/.aws/credentials",
             "artifacts.profile": "coinjoin",
             "emulation_timeout": 123,
-            "kubernetes.reuse_namespace": True,
             "images.uploader": "uploader:test",
         }
     )

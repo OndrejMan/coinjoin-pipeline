@@ -79,8 +79,7 @@ local_images_build() {  # <engine> [scenario-file]
     return 1
   fi
 
-  # test-kubernetes-k3d.sh builds and imports its own btc-node under a
-  # cluster-specific tag; do not build a second copy behind its back.
+  # A test that builds its own btc-node names it in COINJOIN_BTC_NODE_IMAGE.
   if [[ -z "${COINJOIN_BTC_NODE_IMAGE:-}" ]]; then
     _local_images_build_one "${prefix}btc-node:latest" "${emulator_dir}/containers/btc-node" || return 1
   fi

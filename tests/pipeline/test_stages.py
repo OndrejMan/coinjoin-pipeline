@@ -8,47 +8,9 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from coinjoin_pipeline.execution.stages import (
     StageKind,
-    analysis_plan,
     runs_unified_report,
     s3_full_run_plan,
 )
-
-
-def test_shared_plan_declares_independent_analysis_and_report_join() -> None:
-    plan = analysis_plan(
-        analysis_pbs=True,
-        blocksci_pbs=False,
-        mappings_pbs=True,
-    )
-    by_name = {stage.name: stage for stage in plan}
-
-    assert by_name["coinjoin-analysis"].runner == "pbs"
-    assert by_name["coinjoin-mappings"].dependencies == ("coinjoin-analysis",)
-    assert by_name["blocksci"].dependencies == ()
-    assert by_name["unified-report"].dependencies == (
-        "coinjoin-analysis",
-        "blocksci",
-        "coinjoin-mappings",
-    )
-
-
-def test_parallel_plan_declares_join_dependencies() -> None:
-    plan = analysis_plan(
-        analysis_pbs=False,
-        blocksci_pbs=True,
-        mappings_pbs=True,
-    )
-    by_name = {stage.name: stage for stage in plan}
-    report = by_name.get("unified-report")
-
-    assert by_name["blocksci"].dependencies == ()
-    assert report is not None
-    assert report.runner == "pbs"
-    assert report.dependencies == (
-        "coinjoin-analysis",
-        "blocksci",
-        "coinjoin-mappings",
-    )
 
 
 def test_s3_reusable_plan_inserts_the_parser_stage() -> None:

@@ -28,11 +28,12 @@ exit 0
 EOF
 chmod +x "${FAKE_BIN}/docker"
 
-cat >"${ISOLATED_PROJECT}/tests/pipeline/test_emulate_exit_status.sh" <<'EOF'
+# The suite runs this test first; in the isolated copy it fails.
+cat >"${ISOLATED_PROJECT}/tests/test-run-all-local-failure-report.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 23
 EOF
-chmod +x "${ISOLATED_PROJECT}/tests/pipeline/test_emulate_exit_status.sh"
+chmod +x "${ISOLATED_PROJECT}/tests/test-run-all-local-failure-report.sh"
 
 set +e
 (
@@ -49,7 +50,7 @@ if [[ "${RUN_EXIT_CODE}" -ne 23 ]]; then
   exit 1
 fi
 
-if ! grep -Fq "FAILED: test tests/pipeline/test_emulate_exit_status.sh (exit code 23). Logs: ${ISOLATED_PROJECT}/emulation_logs" "${RUN_LOG}"; then
+if ! grep -Fq "FAILED: test tests/test-run-all-local-failure-report.sh (exit code 23). Logs: ${ISOLATED_PROJECT}/emulation_logs" "${RUN_LOG}"; then
   echo "FAIL: expected a named failure summary with the log directory" >&2
   cat "${RUN_LOG}" >&2
   exit 1

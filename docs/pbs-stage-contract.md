@@ -22,18 +22,13 @@ installed `coinjoin_pipeline` never shadows the shipped one. The renderers valid
 the options and assemble the settings; the worker does the work. `settings.json` names
 the stage (its markers and logs) and the `job` function, since several jobs share a
 stage name. All s5cmd calls go through `S5Client`, which drops every `AWS_*` variable
-of the node. Shared-storage jobs keep `templates/local_preamble.sh`; both mappings
-jobs run the enumerator and Sake from `templates/mappings_run.sh`.
+of the node. The mappings job runs the enumerator and Sake from `templates/mappings_run.sh`.
 
 ## Stages
 
 | Stage name          | Submitted by                          | Template                          |
 |---------------------|---------------------------------------|-----------------------------------|
-| `blocksci`          | `stages.blocksci`                      | `local_blocksci.sh`               |
-| `coinjoin-analysis` | `stages.analysis`                      | `local_coinjoin_analysis.sh`      |
-| `coinjoin-mappings` | `stages.mappings`                      | `local_mappings.sh`               |
-| `unified-report`    | serial or parallel, after analyzers    | `local_blocksci.sh` (report-only command) |
-| S3 analyzer variants | `pbs-from-s3`, `full-run` with `artifacts.backend: s3` | `analyzer_jobs.py` (`coinjoin_analysis`), `blocksci_jobs.py` (`blocksci`) |
+| S3 analyzer variants | `pbs-from-s3`, `full-run` | `analyzer_jobs.py` (`coinjoin_analysis`), `blocksci_jobs.py` (`blocksci`) |
 | S3 mainnet baseline | `pbs-from-s3`, `stages.analysis` and `dumplings_uri` | `analyzer_jobs.py` (`dumplings_baseline`) |
 | S3 `coinjoin-mappings` | Wasabi `stages.mappings` | `analyzer_jobs.py` (`coinjoin_mappings`) running `mappings_run.sh` |
 | S3 `dumplings` | `stages.dumplings` | `dumplings_jobs.py` (`dumplings`), shipped only with this job |
@@ -47,8 +42,6 @@ jobs run the enumerator and Sake from `templates/mappings_run.sh`.
 
 All coordination state lives in the run directory under `.pbs/`:
 
-- `.pbs/<stage>.pbs` — the rendered job script (kept for reproducibility;
-  shared-storage jobs only, S3 jobs are piped to `qsub`).
 - `.pbs/<stage>.jobid` — the `qsub` job id and a newline, written atomically
   right after submission. Watch, overlap detection, cancellation and
   scenario-lab read it; it is never pruned. S3 submissions also copy it to
@@ -57,8 +50,7 @@ All coordination state lives in the run directory under `.pbs/`:
 - `.pbs/<stage>.done` — written by the job's `on_exit` trap on exit status 0.
 - `.pbs/<stage>.failed` — written by the trap on any non-zero exit status.
 
-Shared-storage scripts remove stale local `done`/`failed` markers at startup.
-For S3 submissions, the frontend strictly removes each stage's two exact
+The frontend strictly removes each stage's two exact
 remote marker keys immediately before `qsub`; a missing object is accepted,
 but permission, endpoint, or failed-deletion errors abort submission. PBS
 compute jobs never remove remote markers, avoiding a queued old attempt
@@ -83,7 +75,7 @@ it empties `$SCRATCHDIR` with MetaCentrum's `clean_scratch`, or by deleting its
 contents where that tool is missing.
 
 For Wasabi 2 with `stages.mappings`, the S3 mappings job downloads
-`coinjoin-analysis_data/coinjoin_tx_info.json`, preserves the shared-storage
+`coinjoin-analysis_data/coinjoin_tx_info.json`, keeps the
 enumerator/Sake partial-result semantics, and uploads
 `coinjoin-mappings_data/`. When coinjoin-analysis is submitted in the same
 command, mappings uses `afterok:<coinjoin-analysis-job>`. When BlockSci is also
@@ -380,7 +372,7 @@ Robustness rules:
 
 ## S3 marker wait contract (`wait_for_s3_marker`)
 
-A `full-run` with `artifacts.backend: s3` is the only frontend-side consumer of the
+A `full-run` is the only frontend-side consumer of the
 markers uploaded to the bucket. It polls these exact keys every 30 s with
 `s5cmd --json ls` (credentials file + profile + endpoint from the CLI, AWS_* env
 vars scrubbed first) and matches the listed key exactly, since `ls` of a key also
@@ -433,8 +425,8 @@ Extra rules for the S3 chain:
 - Before submitting anything, the orchestrator refuses run prefixes that
   contain any object. This prevents stale partial artifacts as well as stale
   markers from being merged into a reused `--run-id`.
-- Full S3 runs require both analyzer stages and an existing namespace selected
-  with `kubernetes.reuse_namespace`; the S3 credentials Secret must predate the Job.
+- The emulation needs an existing namespace (the pipeline never creates one); a named
+  S3 credentials Secret (`artifacts.secret_name`) must predate the Job.
 - S3 job scripts are submitted to `qsub` via **stdin**
   (`submit_pbs_text`). Job IDs live in orchestrator memory and are also
   persisted under the frontend's shared
@@ -470,16 +462,10 @@ Extra rules for the S3 chain:
 
 ## Requirements checked before submission
 
-- The run directory, logs root, Bitcoin datadir, and exporters directory must
-  resolve under `/storage/` (MetaCentrum shared storage).
-- Before a shared-storage BlockSci submission, the frontend snapshots the
-  checkout exporter tree into `<run>/.pipeline/exporters/` and binds that
-  shared path on the compute node. A complete existing snapshot is reused so
-  retries execute the same exporter code; an incomplete snapshot is rejected
-  rather than mixed with a newer checkout. Python bytecode caches are excluded.
-- The BlockSci stage requires the Bitcoin datadir to contain `regtest/blocks`.
-- The mappings stage requires
-  `coinjoin-analysis_data/coinjoin_tx_info.json` to already exist.
+- An external Bitcoin or BlockSci directory, a script and a notebook given by path
+  must resolve under `/storage/` (MetaCentrum shared storage).
+- A `pbs-from-s3` mappings or report job without the baseline in the same command
+  requires `coinjoin-analysis_data/coinjoin_tx_info.json` in the run's prefix.
 - `qsub` must be on `PATH` (a MetaCentrum frontend, or the local shims from
   `scripts/pbs-env.sh` in the meta-repo).
 - When `kinit` is on `PATH`, an S3 `full-run` command that follows its conductor

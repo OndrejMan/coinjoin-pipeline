@@ -10,6 +10,7 @@ from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.cli import main
 from coinjoin_pipeline.context import resolve_configuration
 from coinjoin_pipeline.runs import run_id_for
+from s3_settings import S3_SETTINGS
 
 
 def test_relative_external_scenario_survives_launcher_working_directory(tmp_path: Path, monkeypatch) -> None:
@@ -21,12 +22,18 @@ def test_relative_external_scenario_survives_launcher_working_directory(tmp_path
     checkout.mkdir()
     monkeypatch.chdir(checkout)
     config = resolve_configuration(
-        PipelineConfiguration.from_paths({"action": "emulate", "scenario": "../coinjoin-scenarios/fin-cliff.json"})
+        PipelineConfiguration.from_paths(
+            {"action": "emulate", "scenario": "../coinjoin-scenarios/fin-cliff.json", **S3_SETTINGS}
+        )
     )
     assert config.scenario == str(scenario)
 
 
-EMULATE = "action: emulate\nengine: wasabi\nscenario: scenarios/overactive-local.json\n"
+EMULATE = (
+    "action: emulate\nengine: wasabi\nscenario: scenarios/overactive-local.json\n"
+    "artifacts:\n  uri: s3://bucket/runs\n  endpoint_url: https://s3.example\n"
+    "  credentials_file: /tmp/credentials\n  profile: test\n"
+)
 
 
 def experiment(tmp_path: Path) -> str:

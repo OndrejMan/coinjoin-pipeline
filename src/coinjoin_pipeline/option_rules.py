@@ -153,33 +153,8 @@ def _general_errors(config: PipelineConfiguration) -> list[str]:
             value = config_value(config, path)
             if value is not None and value is not False:
                 errors.append(f"{path} is not supported for {config.action}")
-    if config.action == "external-analyze" and not config.run_id:
-        errors.append("external-analyze requires run_id")
-    if config.all_runs and config.stages.analysis:
-        errors.append("all_runs is not supported with stages.analysis; select one run")
     if not 1024 <= config.blocksci.notebook_port <= 65535:
         errors.append("blocksci.notebook_port must be between 1024 and 65535")
-    if config.artifacts.backend == "s3" and config.action != "pbs-from-s3":
-        for key, value in (
-            ("kubernetes.btc_datadir", config.kubernetes.btc_datadir),
-            ("pbs.bitcoin_datadir", config.pbs.bitcoin_datadir),
-            ("kubernetes.copy_to_host", config.kubernetes.copy_to_host),
-        ):
-            if value:
-                errors.append(f"Kubernetes S3-compatible mode does not support shared Bitcoin storage ({key})")
-    if config.driver == "kubernetes" and config.stages.blocksci and not config.kubernetes.copy_to_host:
-        first, second = config.kubernetes.btc_datadir, config.pbs.bitcoin_datadir
-        if first and second and Path(first).expanduser().resolve() != Path(second).expanduser().resolve():
-            errors.append("Kubernetes and PBS Bitcoin datadirs must identify the same directory")
-    external = config.external
-    if config.action != "external-analyze" and external.configured:
-        errors.append("external settings require action: external-analyze")
-    if config.action == "external-analyze":
-        supplied = external.bitcoin_datadir is not None or external.baseline is not None
-        if external.resume and supplied:
-            errors.append("external.resume cannot be combined with external.bitcoin_datadir or external.baseline")
-        if not external.resume and (not external.bitcoin_datadir or not external.baseline):
-            errors.append("a new external analysis requires external.bitcoin_datadir and external.baseline")
     return errors
 
 
@@ -214,8 +189,6 @@ def _action_errors(config: PipelineConfiguration) -> list[str]:
     stages = _PbsStages.requested(config)
     return [
         *option_errors(config),
-        *_run_selection_errors(config),
-        *_driver_errors(config),
         *_pbs_stage_errors(config, stages),
         *_blocksci_task_errors(config, stages),
         *_cache_source_errors(config),
@@ -229,49 +202,16 @@ def _action_errors(config: PipelineConfiguration) -> list[str]:
     ]
 
 
-def _run_selection_errors(config: PipelineConfiguration) -> list[str]:
-    errors: list[str] = []
-    action = config.action
-    if config.run_dir is not None and config.all_runs:
-        errors.append("run_dir and all_runs are mutually exclusive")
-    if action in {"analyze", "export", "coinjoin-analysis", "mappings"}:
-        if not _supplied(config, "run_dir", config.run_dir) and not _supplied(config, "all_runs", config.all_runs):
-            errors.append(f"{action} requires run_dir (or all_runs where supported)")
-    if (
-        action == "clean"
-        and not _supplied(config, "dry_run", config.dry_run)
-        and not _supplied(config, "yes", config.yes)
-    ):
-        errors.append("clean is destructive; set yes: true, or dry_run: true to preview")
-    return errors
-
-
-def _driver_errors(config: PipelineConfiguration) -> list[str]:
-    if config.driver == "kubernetes":
-        return []
-    kubernetes = config.kubernetes
-    return [
-        f"{path} requires driver kubernetes"
-        for path, value in (
-            ("kubernetes.kubeconfig", kubernetes.kubeconfig),
-            ("kubernetes.namespace", kubernetes.namespace),
-            ("kubernetes.reuse_namespace", kubernetes.reuse_namespace),
-            ("kubernetes.copy_to_host", kubernetes.copy_to_host),
-        )
-        if _supplied(config, path, value)
-    ]
-
-
 def _pbs_stage_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     errors: list[str] = []
-    for key, enabled, permitted in (
-        ("stages.analysis", stages.analysis, ("full-run", "coinjoin-analysis", "pbs-from-s3")),
-        ("stages.blocksci", stages.blocksci, ("full-run", "analyze", "pbs-from-s3")),
-        ("stages.mappings", stages.mappings, ("full-run", "mappings", "pbs-from-s3")),
-        ("stages.dumplings", stages.dumplings, ("full-run", "pbs-from-s3")),
+    for key, enabled in (
+        ("stages.analysis", stages.analysis),
+        ("stages.blocksci", stages.blocksci),
+        ("stages.mappings", stages.mappings),
+        ("stages.dumplings", stages.dumplings),
     ):
-        if enabled and config.action not in permitted:
-            errors.append(f"{key} is supported only by {', '.join(permitted)}")
+        if enabled and config.action not in ("full-run", "pbs-from-s3"):
+            errors.append(f"{key} is supported only by full-run, pbs-from-s3")
     for stage, resources, enabled, key in (
         ("analysis", config.pbs.analysis, stages.analysis, "stages.analysis"),
         ("blocksci", config.pbs.blocksci, stages.blocksci, "stages.blocksci"),
@@ -459,14 +399,12 @@ def _missing_s3_options(config: PipelineConfiguration) -> list[str]:
 def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     errors: list[str] = []
     action = config.action
-    s3_backend = config.artifacts.backend == "s3"
     if action == "pbs-from-s3":
         errors.extend(f"pbs-from-s3 requires {key}" for key in _missing_s3_options(config))
         if not any((stages.analysis, stages.blocksci, stages.mappings, stages.dumplings)):
             errors.append("pbs-from-s3 requires stages.analysis, stages.blocksci, stages.mappings, or stages.dumplings")
     if (
-        s3_backend
-        and action in ("full-run", "pbs-from-s3")
+        action in ("full-run", "pbs-from-s3")
         and _resources_supplied(config, "unified_report", config.pbs.unified_report)
         and not runs_unified_report(
             action=action,
@@ -480,23 +418,11 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
             "unified-report PBS resource overrides require a unified-report job: "
             "BlockSci detection with a coinjoin-analysis baseline"
         )
-    if stages.dumplings and not s3_backend:
-        errors.append("stages.dumplings requires artifacts.backend s3")
     if stages.dumplings and config.blocksci.task != "detect":
         errors.append("stages.dumplings requires blocksci.task detect")
-    if s3_backend and action in ("full-run", "emulate"):
-        mode = "full-run artifacts.backend s3" if action == "full-run" else "Kubernetes S3-compatible mode"
-        errors.extend(f"{mode} requires {key}" for key in _missing_s3_options(config))
-        if config.driver != "kubernetes":
-            errors.append(
-                f"{'full-run ' if action == 'full-run' else ''}artifacts.backend s3 requires driver kubernetes"
-            )
-        if not _supplied(config, "kubernetes.reuse_namespace", config.kubernetes.reuse_namespace):
-            errors.append(
-                "Kubernetes S3-compatible mode requires kubernetes.reuse_namespace because "
-                "the namespace must exist before the Job is created"
-            )
-    s3_emulation = s3_backend and action in ("full-run", "emulate") and config.driver == "kubernetes"
+    if action in ("full-run", "emulate"):
+        errors.extend(f"{action} requires {key}" for key in _missing_s3_options(config))
+    s3_emulation = action in ("full-run", "emulate")
     for path, value in (
         ("kubernetes.distributor_startup_timeout", config.kubernetes.distributor_startup_timeout),
         ("kubernetes.btc_node_image", config.kubernetes.btc_node_image),
@@ -506,7 +432,7 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
         ("kubernetes.planned_quota", config.kubernetes.planned_quota),
     ):
         if _supplied(config, path, value) and not s3_emulation:
-            errors.append(f"{path} applies only to the S3 emulation Job (driver kubernetes artifacts.backend s3)")
+            errors.append(f"{path} applies only to the emulation Job (full-run, emulate)")
     if config.kubernetes.planned_quota is not None:
         try:
             planned_quota_annotation(config.kubernetes.planned_quota)
@@ -516,51 +442,35 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     if owner is not None and not KUBERNETES_LABEL_VALUE.fullmatch(owner):
         errors.append("kubernetes.owner must be a Kubernetes label value: 1-63 letters, digits, '-', '_' or '.'")
     if config.emulation_retries and not s3_emulation:
-        errors.append("emulation_retries applies only to the S3 emulation Job (driver kubernetes artifacts.backend s3)")
-    if config.resume_run and not s3_backend:
-        errors.append("resume_run requires artifacts.backend s3")
+        errors.append("emulation_retries applies only to the emulation Job (full-run, emulate)")
     for name in ("detach", "drive"):
-        if getattr(config, name) and not (s3_backend and action == "full-run"):
-            errors.append(f"{name} applies only to the S3 full-run (action full-run artifacts.backend s3)")
+        if getattr(config, name) and action != "full-run":
+            errors.append(f"{name} applies only to full-run")
     if config.drive and config.detach:
         errors.append("drive and detach exclude each other: a run is driven in this process or by the job it is handed to")
-    if _supplied(config, "pbs.conductor.queue", config.pbs.conductor.queue) and not (
-        s3_backend and action == "full-run"
-    ):
-        errors.append("pbs.conductor applies only to the S3 full-run (action full-run artifacts.backend s3)")
+    if _supplied(config, "pbs.conductor.queue", config.pbs.conductor.queue) and action != "full-run":
+        errors.append("pbs.conductor applies only to full-run")
     if config.resume_run and not _supplied(config, "run_id", config.run_id):
         errors.append("resume_run requires the run_id of the run to continue")
-    if s3_backend and action == "full-run":
+    if action == "full-run":
         if config.blocksci.workflow == "cached":
             errors.append("full-run cannot reuse a cache before emulation; use blocksci.workflow reusable")
         # Any analyzer subset runs, emulation alone included. Mappings read the
         # coinjoin-analysis baseline, which a fresh run has only if it computes it.
         if stages.mappings and not stages.analysis:
-            errors.append("full-run artifacts.backend s3 stages.mappings requires stages.analysis")
-        for path, value in (
-            ("parallel", config.parallel),
-            ("blocksci.script", config.blocksci.script),
-        ):
-            if _supplied(config, path, value):
-                errors.append(f"full-run artifacts.backend s3 does not support {path}")
+            errors.append("full-run stages.mappings requires stages.analysis")
+        if _supplied(config, "blocksci.script", config.blocksci.script):
+            errors.append("full-run does not support blocksci.script")
     return errors
 
 
 def _remaining_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     errors: list[str] = []
     blocksci = config.blocksci
-    if (
-        config.action == "full-run"
-        and config.artifacts.backend != "s3"
-        and (blocksci.workflow != "combined" or blocksci.task != "detect")
-    ):
-        errors.append("reusable BlockSci workflows are currently supported only with the S3 artifact backend")
     if blocksci.script and not Path(blocksci.script).expanduser().is_file():
         errors.append(f"BlockSci script not found: {blocksci.script}")
     if stages.mappings and config.engine != "wasabi":
         errors.append("stages.mappings is supported only with engine wasabi")
     if stages.mappings and config.coinjoin_type != "wasabi2":
         errors.append("stages.mappings requires coinjoin_type wasabi2")
-    if config.action == "mappings" and not stages.mappings:
-        errors.append("mappings requires stages.mappings")
     return errors

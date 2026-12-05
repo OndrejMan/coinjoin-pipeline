@@ -1,13 +1,12 @@
-"""Dispatch a resolved configuration.
+"""Dispatch a resolved configuration: the Kubernetes → S3 → PBS path.
 
-The Kubernetes → S3 → PBS path (``pbs-from-s3`` and the S3 ``emulate`` and
-``full-run``) is handled here. Every other action belongs to the experimental
-local paths in ``local.py``.
+``full-run`` and ``emulate``, ``pbs-from-s3`` (re-analyses and
+notebooks over stored runs) and ``mainnet-sync``. The local Docker, Podman and
+shared-storage paths were removed on 2026-12-05.
 """
 
 from __future__ import annotations
 
-import os
 from contextlib import AbstractContextManager, nullcontext
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
@@ -24,40 +23,18 @@ from coinjoin_pipeline.execution.s3_conductor import launch_s3_full_run
 from coinjoin_pipeline.execution.s3_resume import resume_s3_full_run
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
-from . import local
 
 
-def _print_dry_run(args: PipelineConfiguration) -> bool:
-    """Print dry-run intent and return whether dispatch must continue."""
-    use_pbs_dry_run = (
-        args.action == "analyze"
-        and args.stages.blocksci
-        or (args.action == "coinjoin-analysis" and args.stages.analysis)
-        or (args.action == "mappings" and args.stages.mappings)
-        or (args.action == "pbs-from-s3")
-        or (args.action == "mainnet-sync")
-        or (args.action in ("emulate", "full-run") and args.artifacts.backend == "s3")
-    )
-    if not args.dry_run:
-        return True
+def _print_dry_run(args: PipelineConfiguration) -> None:
+    """Say what a dry run renders instead of applying it."""
     print(f"[dry-run] action: {args.action}")
-    print(f"[dry-run] runtime: {args.runtime}")
     print(f"[dry-run] engine: {args.engine}")
-    if use_pbs_dry_run:
-        if args.action == "emulate":
-            print("[dry-run] Kubernetes resources will be rendered but not applied with kubectl.")
-        elif args.action == "full-run":
-            print("[dry-run] Kubernetes resources and PBS job scripts will be rendered but not submitted.")
-        else:
-            print("[dry-run] PBS job script will be rendered but not submitted with qsub.")
-        return True
-    print("[dry-run] No containers, files, reports, or Kubernetes resources will be created.")
-    return False
-
-
-def truthy_env(name: str) -> bool:
-    """Interpret the conventional false-like environment values as false."""
-    return os.environ.get(name, "").lower() not in ("", "0", "false", "no")
+    if args.action == "emulate":
+        print("[dry-run] Kubernetes resources will be rendered but not applied with kubectl.")
+    elif args.action == "full-run":
+        print("[dry-run] Kubernetes resources and PBS job scripts will be rendered but not submitted.")
+    else:
+        print("[dry-run] PBS job script will be rendered but not submitted with qsub.")
 
 
 def _pbs_credentials(args: PipelineConfiguration) -> AbstractContextManager[None]:
@@ -70,19 +47,13 @@ def _pbs_credentials(args: PipelineConfiguration) -> AbstractContextManager[None
 
 
 def run_configuration(args: PipelineConfiguration) -> None:
-    if not _print_dry_run(args):
-        return
-    logs_root = args.runs_path
-    if not args.dry_run:
+    if args.dry_run:
+        _print_dry_run(args)
+    else:
         try:
-            acquire_lock(command_lock_path(args, logs_root))
+            acquire_lock(command_lock_path(args, args.runs_path))
         except RuntimeError as error:
             exit_with_error(error)
-    local_build = args.kubernetes.infrastructure_local_build or truthy_env(
-        "COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD"
-    )
-    if local_build:
-        os.environ["COINJOIN_EMULATOR_INFRASTRUCTURE_LOCAL_BUILD"] = "1"
 
     if args.action == "mainnet-sync":
         from coinjoin_pipeline.execution.mainnet_sync import submit_sync
@@ -96,14 +67,14 @@ def run_configuration(args: PipelineConfiguration) -> None:
             submit_s3_pbs_graph(args)
         except (ArtifactTransportError, OSError, PBSError, RuntimeError) as error:
             exit_with_error(error)
-    elif args.action == "emulate" and args.driver == "kubernetes" and args.artifacts.backend == "s3":
+    elif args.action == "emulate":
         try:
             if not args.dry_run:
                 stage_kubernetes_s3_run(args)
             run_s3_kubernetes_emulation(args)
         except (ArtifactTransportError, RuntimeError) as error:
             exit_with_error(error)
-    elif args.action == "full-run" and args.artifacts.backend == "s3":
+    else:
         try:
             if args.drive:
                 # What the conductor job runs: bring the run from its records to its report.
@@ -122,5 +93,3 @@ def run_configuration(args: PipelineConfiguration) -> None:
             # rejects, a queue PBS does not know) fails the run at once instead.
             retryable = args.drive and not is_setup_error(error)
             exit_with_error(error, EXIT_RETRYABLE if retryable else EXIT_FAILURE)
-    else:
-        local.run_configuration(args, logs_root, local_build)

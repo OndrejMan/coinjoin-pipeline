@@ -145,8 +145,7 @@ def ensure_staged_exporters(args: PipelineConfiguration) -> None:
 def stage_kubernetes_s3_run(args: PipelineConfiguration) -> None:
     """Prepare the S3 run prefix before any Kubernetes Job is created.
 
-    Shared by ``full-run artifacts.backend s3`` and the standalone ``emulate``
-    S3 branch. The preflights (S3 access, Kubernetes permissions, and a run ID that
+    Shared by ``full-run`` and ``emulate``. The preflights (S3 access, Kubernetes permissions, and a run ID that
     no Job, pod or temporary Secret in the namespace carries yet) run before the
     upload on purpose: a failed check must not leave staged exporters behind under
     a run id that then needs cleaning up. The launch record follows the exporters; the in-cluster prefix
@@ -159,7 +158,6 @@ def stage_kubernetes_s3_run(args: PipelineConfiguration) -> None:
     kubernetes_s3_auth_preflight(
         kubeconfig_path,
         args.kubernetes.namespace,
-        args.kubernetes.reuse_namespace,
         args.artifacts.secret_name,
     )
     require_unused_run_id(

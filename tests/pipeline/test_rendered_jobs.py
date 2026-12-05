@@ -35,7 +35,6 @@ EXAMPLES = sorted(
 )
 
 S3 = {
-    "backend": "s3",
     "uri": "s3://bucket/runs",
     "endpoint_url": "https://s3.example",
     "credentials_file": "/storage/home/user/.aws/credentials",

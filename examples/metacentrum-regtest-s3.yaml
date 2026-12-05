@@ -2,7 +2,6 @@ action: full-run
 engine: wasabi
 scenario: scenarios/overactive-local.json
 coinjoin_type: wasabi2
-driver: kubernetes
 emulation_timeout: 21600
 
 images:
@@ -11,10 +10,8 @@ images:
 
 kubernetes:
   namespace: your-namespace
-  reuse_namespace: true
 
 artifacts:
-  backend: s3
   uri: s3://your-bucket/runs
   endpoint_url: https://s3.cl4.du.cesnet.cz
   secret_name: coinjoin-s3-credentials

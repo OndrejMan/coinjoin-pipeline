@@ -4,7 +4,6 @@ run_id: mainnet-sync-CHANGE-ME
 # The state prefix and backups are fixed: every run replaces the previous one's state
 # and backups, and keeps only its logs under <state_uri>/logs/<run_id>/.
 artifacts:
-  backend: s3
   endpoint_url: https://s3.cl4.du.cesnet.cz
   credentials_file: /storage/brno2/home/<login>/.aws/credentials
   profile: coinjoin

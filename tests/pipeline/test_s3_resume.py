@@ -25,8 +25,6 @@ def _args(tmp_path, overrides=None):
     values = {
         "action": "full-run",
         "resume_run": True,
-        "artifacts.backend": "s3",
-        "driver": "kubernetes",
         "artifacts.uri": "s3://bucket/runs",
         "run_id": "run-1",
         "runs_root": tmp_path,
@@ -35,7 +33,6 @@ def _args(tmp_path, overrides=None):
         "artifacts.profile": "coinjoin",
         "artifacts.secret_name": "coinjoin-s3",
         "kubernetes.namespace": "coinjoin-ns",
-        "kubernetes.reuse_namespace": True,
         "stages.analysis": True,
         "stages.blocksci": True,
     }

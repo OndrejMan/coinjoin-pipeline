@@ -1,8 +1,8 @@
 # Current execution architecture
 
-Updated 2026-11-17. The thesis results come from the Kubernetes → S3 → PBS
-path. Every module outside that path carries an `EXPERIMENTAL` header and is
-listed under "Experimental paths" below.
+Updated 2026-12-05. Every run takes the Kubernetes → S3 → PBS path. The
+experimental local Docker, Podman, Kubernetes-without-S3 and shared-storage PBS
+paths were removed on 2026-12-05 (see [removed paths](#removed-paths)).
 
 Contents: [input and host layer](#input-and-host-layer) ·
 [module ownership](#module-ownership) ·
@@ -14,21 +14,19 @@ Contents: [input and host layer](#input-and-host-layer) ·
 [mainnet synchronization](#mainnet-synchronization) ·
 [operating a run](#operating-a-run) ·
 [verification boundary](#verification-boundary) ·
-[experimental paths](#experimental-paths) ·
+[removed paths](#removed-paths) ·
 [related documents](#related-documents)
 
 ```text
-cjp run FILE.yaml [options]   |   cjp <action> [options]   |   cjp <utility> ...
-  → PipelineConfiguration (one schema)                         └─ version, doctor, pull, watch, status, stop,
-  → RunContext.prepare (defaults, validation, identity, images)   download-report, clean-s3, runs, scenarios
-  → host preflight (option errors, then tools and images)         (no experiment; cli._utility)
+cjp run FILE.yaml [options]   |   cjp <utility> ...
+  → PipelineConfiguration (one schema)                         └─ version, doctor, watch, status, stop,
+  → RunContext.prepare (defaults, validation, identity, images)   download-report, clean-s3
+  → host preflight (option errors, then host tools)               (no experiment; cli._utility)
   → command lock, research_manifest.json
   → execution.orchestrator (same process)
        ├─ Kubernetes → S3 → PBS stage graph            (orchestrator.py, s3_*.py)
-       │    full-run and emulate with the S3 backend, pbs-from-s3
-       ├─ mainnet-sync: six chained PBS jobs            (mainnet_sync.py)
-       └─ EXPERIMENTAL local Docker/Podman, Kubernetes
-          without S3, shared-storage PBS                (local.py)
+       │    full-run, emulate, pbs-from-s3
+       └─ mainnet-sync: six chained PBS jobs            (mainnet_sync.py)
 ```
 
 The host CLI and the orchestration are one Python process. The heavy work runs
@@ -41,8 +39,8 @@ recorded outside it, which is what `status`, `stop` and `--resume-run` read.
 
 `arguments.py` is the input adapter. An experiment comes only from its YAML file
 (`cjp run CONFIG.yaml`); the command line adds the few launch values in
-`OVERRIDES` (`--dry-run`, `--run-id`, `--run-dir`, `--resume-run`, `--runs-root`,
-`--runtime` and the images), merged into the file's mapping before decoding.
+`OVERRIDES` (`--dry-run`, `--run-id`, `--resume-run`, `--detach`, `--drive`, `--runs-root`
+and the images), merged into the file's mapping before decoding.
 `--set KEY=VALUE` replaces any other YAML key for one launch: `parse_setting`
 checks the key against `option_specs()`, keeps the text for string keys and
 reads the rest as JSON, and the decoder then checks the type as for a file
@@ -66,11 +64,11 @@ exports it as `PIPELINE_RUN_ID`; `run_ids.py` holds the one rule a run ID must
 satisfy, because every path, S3 prefix, Kubernetes name and PBS job is built
 from it. `cli.preflight_errors` reports option errors first and then, for a real
 run, what `doctor.py` finds missing: the host tools the action needs
-(`required_capabilities`) and, on the local paths, the images.
+(`required_capabilities`: kubectl, the PBS client and s5cmd).
 
 `research_manifest.json` records top-level schema, mode and run ID, with the
 redacted launcher record of the latest invocation under `host_launcher`. A later
-invocation over the same run (`--resume-run`, a stage with `--run-dir`) moves the
+invocation over the same run (`--resume-run`) moves the
 previous record to `earlier_host_launchers`. The record is written only once the
 command lock is held, and a new run refuses a run ID that already records a
 launch. External import manifests keep their input provenance. The report's
@@ -200,7 +198,7 @@ Exporters (`pipeline/exporters/`, a standalone tree that never imports the host 
 `cjp run examples/metacentrum-regtest-s3.yaml` is an S3 `full-run`. The command does not
 wait through the run in its own process: it prepares the run and hands it to one PBS job,
 the **conductor**, which drives it to its report. The host the command ran on may then go
-away. The same pieces serve the two-command form: `emulate` with the S3 backend runs steps
+away. The same pieces serve the two-command form: `emulate` runs steps
 2 and 3 and returns, and `pbs-from-s3` runs step 5 for a run that is already in the bucket
 and returns once the jobs are submitted.
 
@@ -254,8 +252,8 @@ request the queue never grants. A quota that is full for now stays retryable.
 3. **Emulate** (`s3_emulation.py`, `kubernetes.render_s3_emulation_resources`).
    One `kubectl apply` creates a ServiceAccount, a ConfigMap with the scenario, a
    Role, a RoleBinding and the Job; the Job is then made the owner of the other
-   four, so deleting it removes them. The namespace must already exist
-   (`kubernetes.reuse_namespace`). Without `artifacts.secret_name` the frontend first creates the
+   four, so deleting it removes them. The namespace must already exist; the pipeline
+   never creates or deletes one. Without `artifacts.secret_name` the frontend first creates the
    run's own credentials Secret, named like the Job, from its credentials file
    (`kubectl create` on stdin, so no `last-applied` copy; an existing Secret of that
    name is an error, never replaced), makes the Job its owner too, and deletes it by
@@ -430,10 +428,8 @@ re-entrant within one process (`locks.command_lock_path`):
 
 | Lock | Held by |
 |---|---|
-| `<run>/.pipeline.lock` | S3 `full-run` and `emulate`; runs with different IDs proceed side by side |
+| `<run>/.pipeline.lock` | `full-run` and `emulate`; runs with different IDs proceed side by side |
 | `<run>/.pbs-submit.lock` | `pbs-from-s3`, `mainnet-sync`, and the submission step of a conductor, in its own run directory |
-| `<run>/.research.lock` | `analyze`, `export`, `coinjoin-analysis`, `mappings` with `--run-dir` |
-| `<runs-root>/.pipeline.lock` | every other action |
 
 ## A PBS job on the compute node
 
@@ -485,9 +481,7 @@ ready stages. Report is an ordinary node executed by the same executor.
 The S3 frontend submits `PBSJobSpec(stage, script, dependencies)` through one
 scheduler boundary. The ordered graph supplies dependencies. Before submission,
 each stage's stale terminal markers are cleared; job IDs are recorded immediately
-for overlap detection and rollback. Shared-storage failure cancels running
-siblings; S3 wait failure cancels only dependent jobs. These policies remain
-explicit and distinct.
+for overlap detection and rollback. A wait failure cancels only the dependent jobs.
 Stage adapters call their script renderers directly and pass a completed
 `PBSJobSpec` to submission. PBS worker commands consume the typed configuration;
 `pbs/commands.py` renders detector arguments for both analysis and report phases.
@@ -496,17 +490,17 @@ output checks; `templates_s3.py` adds the shared cache/index access and job life
 The BlockSci job renderers take the validated `BlockSciConfiguration` itself and
 write its values into `settings.json`, whose parts are typed in `stage_settings.py`.
 They do not repeat the rules of `option_rules.py`; what they still check is what
-only submission can know or what protects the job script: shared-storage paths
+only submission can know or what protects the job script: `/storage` paths
 that must exist, S3 URIs no configuration validator covers, and values
 interpolated into the script or its `#PBS` directives.
 
 `worker.py` supports parse, update, analyze, report, or parse+analyze (`run`).
-Docker and PBS choose mounts and interpreter, then invoke this same payload.
+The PBS job chooses mounts and interpreter, then invokes this payload under Apptainer.
 The report always consumes `blocksci-analysis_data/blocksci_analysis.json`.
 It never performs an implicit detector scan. The reader accepts only artifact
 schema 1.3, which records the mode and preserves detector parameters, the
 deprecated JoinMarket subset-matching scan, diagnostics and clustering; older runs
-need a new `analyze` run (`examples/stages/analyze.yaml`).
+need a new BlockSci analysis (`pbs-from-s3` with `stages.blocksci`).
 
 `exporters/cli.assemble_report` joins three sources. The baseline
 (`coinjoin_tx_info.json`, less the false-positive sidecars) is normalized. In
@@ -548,8 +542,7 @@ the analyzer's existing public commands through `coinjoin_analysis.*`.
 `execution/coinjoin_tools.py` owns their CLI arguments and input rules; the S3
 runner uses the ordinary analysis job lifecycle. These jobs retain separate
 invocation outputs in `coinjoin-analysis-tools_data/` and do not replace the
-comparison baseline or run the report. Local Docker/Podman uses the same CLI
-arguments on a copy of its input dataset.
+comparison baseline or run the report.
 The optional research adapters invoke existing functions for transaction size,
 labeled emulation sequences and mainnet coordinator refresh. They are delivered
 with each invocation rather than rebuilt into the analyzer image. Data-origin
@@ -637,8 +630,8 @@ them. `tests/unit/test_index_job_rules.py` names the configuration rule each
 unsupported index job fails on. `tests/unit/test_run_layout_json.py` keeps the
 exported layout in step with the modules that define it.
 
-The live paths are covered by the local suite (`run-all.sh local`): Docker,
-k3d, shared-storage PBS and Kubernetes → MinIO → PBS end-to-end tests. The last one,
+The path is covered by the local suite (`run-all.sh local`): the Kubernetes → MinIO → PBS
+end-to-end test and the block-archive parser test. The first,
 `tests/test-kubernetes-s3-minio.sh`, drives its run through a conductor job in the local PBS
 container and then runs the control cases of `tests/support/s3-conductor-cases.sh`:
 
@@ -661,24 +654,20 @@ with Apptainer), `bitcoin-block-archive-s3-minio` and the bounded
 MetaCentrum. Historic reports retain their original provenance; new exporter
 source hashes differ.
 
-## Experimental paths
+## Removed paths
 
-Kept for local development and reproduction, not read for the thesis review:
-
-| Path | Modules |
-|---|---|
-| Dispatch of every non-S3 action | `execution/local.py` |
-| Local Docker/Podman commands and Compose | `execution/containers.py`, `runtime.py`, `pipeline/compose.yaml`, `pipeline/*.sh` |
-| Kubernetes emulation without S3 | `execution/kubernetes_launch.py` |
-| Shared-storage PBS stages and graph | `execution/shared_storage_pbs.py`, `workflow.py`, `pbs/submission_local.py`, `pbs/templates_local.py`, `pbs/templates/local_*.sh` |
-| `runs`, `scenarios` and `external-analyze` commands | `execution/research.py`, `run_catalog.py` |
-
-A few modules without the header serve mostly these paths, because the S3 path
-imports a part of each: `stage_executor.py` (the bounded-concurrency executor;
-only `local.py` and `workflow.py` use it), `stages.analysis_plan` (the local
-graph), `run_context.py` (run-directory discovery; the S3 path uses it only for
-the `--run-dir` lock), `settings.py` (Compose and container path constants) and
-the stage logs of `pipeline_logging.py`.
+On 2026-12-05 the experimental paths were deleted with their tests and CI jobs, in one
+commit of this repository (`refactor(pipeline): remove the local Docker, Podman and
+shared-storage paths`) that can be reverted to bring them back: the local Docker and
+Podman runs with Compose and `pipeline/*.sh`, the Kubernetes emulation without S3, the
+shared-storage PBS stages, the local stage actions (`analyze`, `export`,
+`coinjoin-analysis`, `mappings`, `initialize`, `clean`, `external-analyze`), the
+`runs`, `scenarios` and `pull` utilities, and the keys that only chose between the paths
+(`driver`, `runtime`, `artifacts.backend`, `kubernetes.reuse_namespace`, `run_dir`,
+`parallel`, `all_runs`, `yes`, `analysis_action`, `external.*`, `kubernetes.copy_to_host`,
+`kubernetes.btc_datadir`, `kubernetes.infrastructure_local_build`, `pbs.bitcoin_datadir`,
+`coinjoin_analysis.input_dir`). An experiment file that still names one of these keys is
+refused as an unsupported key.
 
 ## Related documents
 

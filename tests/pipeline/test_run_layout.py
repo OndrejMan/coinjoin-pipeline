@@ -22,13 +22,11 @@ JOB_SOURCES = (
     *sorted(EXECUTION_ROOT.glob("*.sh")),
     *sorted((EXECUTION_ROOT / "pbs" / "templates").glob("*.sh")),
     EXECUTION_ROOT / "pbs" / "templates_s3.py",
-    EXECUTION_ROOT / "pbs" / "templates_local.py",
     EXECUTION_ROOT / "pbs" / "analysis_modes.py",
     EXECUTION_ROOT / "kubernetes.py",
     # The Python jobs a compute node runs; they import the names, so anything left is a literal.
     *(module for module in (*STAGE_RUNTIME_MODULES, *MAINNET_RUNTIME_MODULES) if module.name != "artifact_paths.py"),
     *sorted(PIPELINE_ROOT.glob("*.sh")),
-    PIPELINE_ROOT / "compose.yaml",
 )
 
 

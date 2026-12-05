@@ -2,7 +2,6 @@
 the report records about the images that produced a run."""
 
 import json
-import shlex
 from pathlib import Path
 from unittest import mock
 
@@ -15,8 +14,8 @@ from exporters.parameters import Detector
 from coinjoin_pipeline import cli
 from coinjoin_pipeline.arguments import load_configuration
 from coinjoin_pipeline.configuration import PipelineConfiguration
-from coinjoin_pipeline.context import RunContext, resolve_configuration
-from coinjoin_pipeline.execution import containers, research
+from coinjoin_pipeline.context import resolve_configuration
+
 
 
 def report_inputs(run_dir: Path) -> None:
@@ -62,62 +61,10 @@ def test_report_accepts_relative_runs_root(tmp_path, monkeypatch):
     assert (run / "coinjoinPipeline_data/unified_report.json").is_file()
 
 
-def test_export_needs_only_analytic_artifacts_and_report_image(tmp_path):
-    run = tmp_path / "run-a"
-    report_inputs(run)
-    context = RunContext.prepare(
-        PipelineConfiguration.from_paths(
-            {
-                "action": "export",
-                "runs_root": str(tmp_path),
-                "run_dir": "run-a",
-                "images.unified_report": "python:report-test",
-            }
-        ),
-        "test",
-    )
-    with (
-        context.activate(),
-        mock.patch.object(containers, "inspect_image_provenance", return_value=(None, None)),
-        mock.patch.object(containers, "run_command") as execute,
-    ):
-        containers.run_export_only(context.config)
-    command = execute.call_args.args[0]
-    assert "python:report-test" in command
-    assert command[command.index("python:report-test") + 1 :][:3] == ["python3", "/mnt/exporters/worker.py", "report"]
-    assert "compose" not in command
 
 
-def test_runs_validate_preserves_explicit_image_override(tmp_path):
-    with mock.patch.object(research, "validate_existing_run") as validate:
-        assert (
-            cli.main(
-                [
-                    "runs",
-                    "validate",
-                    "--run-dir",
-                    "run-a",
-                    "--runs-root",
-                    str(tmp_path),
-                    "--blocksci-image",
-                    "blocksci:chosen",
-                ]
-            )
-            == 0
-        )
-    assert validate.call_args.args[0].blocksci_image == "blocksci:chosen"
 
 
-def test_runs_validate_falls_back_to_the_configured_registry(tmp_path, monkeypatch):
-    monkeypatch.delenv("COINJOIN_IMAGE_REGISTRY", raising=False)
-    monkeypatch.delenv("BLOCKSCI_IMAGE", raising=False)
-    with mock.patch.object(research, "validate_existing_run") as validate:
-        arguments = ["runs", "validate", "--run-dir", "run-a", "--runs-root", str(tmp_path)]
-        assert cli.main([*arguments, "--image-registry", "ghcr.io/fork"]) == 0
-    selected = validate.call_args.args[0]
-    # Only a fallback: the image the report recorded still wins.
-    assert selected.blocksci_image is None
-    assert selected.default_blocksci_image == "ghcr.io/fork/blocksci-complete:latest"
 
 
 def test_utility_help_belongs_to_selected_command(capsys):
@@ -125,24 +72,15 @@ def test_utility_help_belongs_to_selected_command(capsys):
     assert "--pbs-only" in capsys.readouterr().out
 
 
-def test_external_requires_run_identity_before_execution():
-    config = PipelineConfiguration.from_paths(
-        {
-            "action": "external-analyze",
-            "external.bitcoin_datadir": "/tmp/btc",
-            "external.baseline": "/tmp/baseline.json",
-        }
-    )
-    with pytest.raises(ValueError, match="run.id"):
-        resolve_configuration(config)
 
 
 @pytest.mark.parametrize(
     "argv",
     [
         {"action": "full-run", "run_dir": "old-run"},
-        {"action": "export", "all_runs": True},
-        {"action": "analyze", "parallel": True, "run_dir": "run-a"},
+        {"action": "export"},
+        {"action": "full-run", "artifacts.backend": "shared-storage"},
+        {"action": "full-run", "driver": "docker"},
     ],
 )
 def test_unsupported_selectors_cannot_be_silently_ignored(argv):
@@ -188,52 +126,8 @@ def test_analysis_script_is_standalone_without_host_package(tmp_path, entry):
     assert "usage:" in result.stdout
 
 
-def test_shared_report_budget_matches_wait_budget_and_selected_image(tmp_path):
-    from coinjoin_pipeline.execution import shared_storage_pbs
-    from coinjoin_pipeline.execution.pbs_settings import stage_pbs_resources
-
-    config = RunContext.prepare(
-        PipelineConfiguration.from_paths(
-            {
-                "action": "full-run",
-                "stages.blocksci": True,
-                "pbs.bitcoin_datadir": str(tmp_path / "btc"),
-                "pbs.unified_report.walltime": "03:00:00",
-                "pbs.unified_report.ncpus": 3,
-                "images.unified_report": "python:report-test",
-                "runs_root": str(tmp_path),
-                "dry_run": True,
-            }
-        ),
-        "test",
-    ).config
-    run = tmp_path / "run-a"
-    with (
-        mock.patch.object(containers, "inspect_image_provenance", return_value=(None, None)),
-        mock.patch.object(shared_storage_pbs, "submit_blocksci_pbs") as submit,
-    ):
-        shared_storage_pbs.run_blocksci_export_stage(config, run, wait=False)
-    values = submit.call_args.kwargs
-    assert values["resources"].walltime == stage_pbs_resources(config, "unified_report").walltime == "03:00:00"
-    assert values["resources"].ncpus == 3
-    assert values["image"] == "docker://python:report-test"
-    assert not run.exists()
 
 
-def test_shared_storage_dry_run_never_writes_job_files(tmp_path):
-    from coinjoin_pipeline.execution.pbs import submission_local as submission
-
-    with (
-        mock.patch.object(submission, "require_storage_path"),
-        mock.patch.object(submission, "require_existing_path"),
-        mock.patch.object(submission, "require_bitcoin_datadir"),
-        mock.patch.object(submission, "require_qsub") as qsub,
-    ):
-        submission.submit_blocksci_pbs(
-            tmp_path / "run-a", tmp_path, tmp_path / "btc", tmp_path / "exporters", "image:test", "true", dry_run=True
-        )
-    qsub.assert_not_called()
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_report_preserves_producer_image_instead_of_current_host_image(tmp_path):
@@ -289,38 +183,6 @@ def test_report_never_fills_producer_digest_from_current_host(tmp_path, monkeypa
     assert manifest["image_digests"][component] == producer_digest
 
 
-@pytest.mark.parametrize("dry_run", [False, True])
-def test_external_detector_overrides_reach_worker(tmp_path, monkeypatch, dry_run):
-    argv = {
-        "action": "external-analyze",
-        "run_id": "probe",
-        "runs_root": str(tmp_path),
-        "external.bitcoin_datadir": str(tmp_path / "bitcoin"),
-        "external.baseline": str(tmp_path / "baseline.json"),
-        "coinjoin_type": "joinmarket",
-        "min_input_count": 7,
-        "joinmarket.detector": "possible",
-        "joinmarket.min_base_fee": 123,
-        "joinmarket.percentage_fee": 0.001,
-        "joinmarket.max_depth": 42,
-    }
-    if dry_run:
-        argv["dry_run"] = True
-    config = RunContext.prepare(PipelineConfiguration.from_paths(argv), "test").config
-    with mock.patch.object(research, "external_analyze") as execute:
-        research.run_external_configuration(config)
-    command = research.external_command(execute.call_args.args[0])
-    monkeypatch.setenv("BLOCKSCI_MIN_INPUT_COUNT", "99")
-    monkeypatch.setenv("BLOCKSCI_JOINMARKET_DETECTOR", "definite")
-    args = worker.parse_args(shlex.split(command)[2:])
-    assert Detector.from_args(args).artifact_parameters() == {
-        "coinjoin_type": "joinmarket",
-        "min_input_count": 7,
-        "joinmarket_detector": "possible",
-        "joinmarket_min_base_fee": 123,
-        "joinmarket_percentage_fee": 0.001,
-        "joinmarket_max_depth": 42,
-    }
 
 
 def test_invalid_timezone_is_an_input_error_before_run_id_generation(tmp_path, capsys):
@@ -350,7 +212,15 @@ def test_pbs_resume_failure_does_not_rewrite_original_launcher_manifest(tmp_path
     assert manifest.read_text() == original
 
 
-def test_utilities_that_read_only_the_runs_root_resolve_no_images(tmp_path):
-    with mock.patch.object(cli.RunContext, "prepare", side_effect=AssertionError("images resolved")):
-        assert cli.main(["runs", "list", "--runs-root", str(tmp_path)]) == 0
-        assert cli.main(["scenarios", "list"]) == 0
+def test_doctor_resolves_no_images(tmp_path):
+    with (
+        mock.patch.object(cli.RunContext, "prepare", side_effect=AssertionError("images resolved")),
+        mock.patch.object(cli, "doctor_check", return_value=[]),
+    ):
+        assert cli.main(["doctor", "--runs-root", str(tmp_path)]) == 0
+
+
+@pytest.mark.parametrize("utility", ["runs", "scenarios", "pull"])
+def test_removed_local_utilities_are_unknown(utility, capsys):
+    assert cli.main([utility, "list"]) == 2
+    assert "unknown command" in capsys.readouterr().err

@@ -20,7 +20,7 @@ OK = subprocess.CompletedProcess([], 0, "", "")
 def full_run(tmp_path: Path, retries: int):
     return emulation_args(
         tmp_path,
-        {"action": "full-run", "driver": "kubernetes", "artifacts.backend": "s3", "emulation_retries": retries},
+        {"action": "full-run", "emulation_retries": retries},
     )
 
 
@@ -179,8 +179,6 @@ def test_a_dry_run_starts_waits_for_and_archives_nothing(tmp_path: Path, state) 
         tmp_path,
         {
             "action": "full-run",
-            "driver": "kubernetes",
-            "artifacts.backend": "s3",
             "emulation_retries": 1,
             "dry_run": True,
         },
@@ -215,10 +213,10 @@ def test_the_attempt_record_is_one_number_below_dot_pipeline(tmp_path: Path) -> 
 
 def test_retries_apply_only_to_the_s3_emulation(tmp_path: Path) -> None:
     assert not configuration_errors(full_run(tmp_path, 2))
-    local = emulation_args(tmp_path, {"action": "full-run", "emulation_retries": 2})
-    assert any("emulation_retries applies only" in error for error in configuration_errors(local))
+    reanalysis = emulation_args(tmp_path, {"action": "pbs-from-s3", "stages.analysis": True, "emulation_retries": 2})
+    assert any("emulation_retries applies only" in error for error in configuration_errors(reanalysis))
     emulate = emulation_args(
-        tmp_path, {"action": "emulate", "driver": "kubernetes", "artifacts.backend": "s3", "emulation_retries": 1}
+        tmp_path, {"action": "emulate", "emulation_retries": 1}
     )
     assert "emulation_retries is not supported for emulate" in configuration_errors(emulate)
 

@@ -18,7 +18,6 @@ def _args(overrides=None):
         "artifacts.profile": "coinjoin",
         "artifacts.secret_name": "coinjoin-s3",
         "kubernetes.namespace": "coinjoin-ns",
-        "kubernetes.reuse_namespace": True,
         "dry_run": False,
         "stages.analysis": False,
         "stages.blocksci": True,

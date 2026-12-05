@@ -15,17 +15,19 @@ from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.doctor import (
     Capability,
     required_capabilities,
-    required_image_components,
 )
 from coinjoin_pipeline.images import resolve_images
 from coinjoin_pipeline.manifest import redact
 from coinjoin_pipeline.runs import adopt_recorded_launches, run_id_for, store_host_manifest
 from coinjoin_pipeline.run_ids import validate_run_id
+from s3_settings import S3_SETTINGS
 
 
 def run_argv(tmp_path, values, *overrides):
     """`cjp run FILE.yaml OVERRIDES` for an experiment given as YAML paths."""
     data = {}
+    if values.get("action") in {"full-run", "emulate", "pbs-from-s3"}:
+        values = {**S3_SETTINGS, **values}
     for path, value in values.items():
         set_mapping_path(data, path, value)
     target = tmp_path / "experiment.yaml"
@@ -66,8 +68,7 @@ def test_executes_typed_configuration_in_process_and_restores_environment(tmp_pa
     assert len(observed) == 1
     replay = data["host_launcher"]["user_command"]
     arguments = shlex.split(replay)
-    assert arguments[:2] == ["env", "BLOCKSCI_PULL_POLICY=never"]
-    assert arguments[-len(argv) - 1 :] == [str(cli.PROJECT_ROOT / "runIt.sh"), *argv]
+    assert arguments == [str(cli.PROJECT_ROOT / "runIt.sh"), *argv]
     assert replay == observed[0].environment["REPRODUCTION_COMMAND"]
 
 
@@ -175,10 +176,7 @@ S3_FULL_RUN = {
     "action": "full-run",
     "scenario": "scenarios/overactive-local.json",
     "engine": "wasabi",
-    "driver": "kubernetes",
-    "artifacts.backend": "s3",
     "artifacts.secret_name": "coinjoin-s3",
-    "kubernetes.reuse_namespace": True,
     "artifacts.uri": "s3://bucket/runs",
     "artifacts.endpoint_url": "https://s3.example",
     "artifacts.credentials_file": "/tmp/credentials",
@@ -311,8 +309,10 @@ def test_utility_routes_without_container_preflight(action, module, tmp_path):
     assert handler.call_args.kwargs["runs_root"] == tmp_path
 
 
-@pytest.mark.parametrize("action", ["analyze", "export", "coinjoin-analysis", "mappings"])
-def test_stage_requires_selected_run(action, tmp_path):
+@pytest.mark.parametrize(
+    "action", ["analyze", "export", "coinjoin-analysis", "mappings", "initialize", "clean", "external-analyze"]
+)
+def test_removed_local_actions_are_refused(action, tmp_path):
     with mock.patch.object(cli, "execute") as execute:
         assert cli.main(run_argv(tmp_path, {"action": action}, "--dry-run")) == 2
     execute.assert_not_called()
@@ -321,7 +321,6 @@ def test_stage_requires_selected_run(action, tmp_path):
 @pytest.mark.parametrize(
     "values,overrides",
     [
-        ({"action": "clean"}, ()),
         ({"action": "full-run"}, ("--test-values", "--dry-run")),
         ({"action": "full-run"}, ("--engine", "joinmarket", "--dry-run")),
         ({"action": "full-run", "min_input_count": 0}, ("--dry-run",)),
@@ -344,6 +343,7 @@ def test_an_unknown_command_never_executes(argv):
 def test_images_resolve_once_before_pbs_rendering():
     config = PipelineConfiguration.from_paths(
         {
+            **S3_SETTINGS,
             "action": "full-run",
             "stages.analysis": True,
             "stages.blocksci": True,
@@ -360,29 +360,29 @@ def test_images_resolve_once_before_pbs_rendering():
 def test_explicit_pbs_image_override_wins():
     context = RunContext.prepare(
         PipelineConfiguration.from_paths(
-            {"action": "full-run", "stages.blocksci": True, "pbs.blocksci_image": "docker://registry/blocksci:pbs"}
+            {
+                **S3_SETTINGS,
+                "action": "full-run",
+                "stages.blocksci": True,
+                "pbs.blocksci_image": "docker://registry/blocksci:pbs",
+            }
         ),
         "cjp",
     )
     assert context.config.pbs.blocksci_image == "docker://registry/blocksci:pbs"
 
 
-def test_capabilities_follow_actual_delegation():
-    config = PipelineConfiguration.from_paths({"action": "full-run", "stages.analysis": True})
-    assert "emulator" in required_image_components(config)
-    assert "coinjoin_analysis" not in required_image_components(config)
-    assert {
-        Capability.QSUB,
-        Capability.QSTAT,
-        Capability.QDEL,
-        Capability.CONTAINER_RUNTIME,
-    } <= required_capabilities(config)
+def test_capabilities_follow_the_action():
+    full_run = required_capabilities(PipelineConfiguration.from_paths({"action": "full-run"}))
+    assert {Capability.QSUB, Capability.KUBECTL, Capability.S5CMD_FRONTEND} <= full_run
+    reanalysis = required_capabilities(PipelineConfiguration.from_paths({"action": "pbs-from-s3"}))
+    assert Capability.KUBECTL not in reanalysis
+    assert {Capability.QSUB, Capability.QSTAT, Capability.QDEL, Capability.S5CMD_FRONTEND} <= reanalysis
+    assert required_capabilities(PipelineConfiguration.from_paths({"action": "full-run", "dry_run": True})) == set()
 
 
 def test_s3_capabilities_need_no_local_container():
     config = load_configuration(["run", str(Path(__file__).parents[2] / "examples/wasabi-s3-no-mappings.yaml")])
-    assert required_image_components(config) == set()
-    assert Capability.CONTAINER_RUNTIME not in required_capabilities(config)
     assert {
         Capability.QSUB,
         Capability.QSTAT,
@@ -464,6 +464,7 @@ def test_image_registry_moves_every_default_image_but_not_explicit_ones(monkeypa
     monkeypatch.delenv("COINJOIN_IMAGE_REGISTRY", raising=False)
     config = PipelineConfiguration.from_paths(
         {
+            **S3_SETTINGS,
             "action": "full-run",
             "stages.analysis": True,
             "images.registry": "ghcr.io/someone/",

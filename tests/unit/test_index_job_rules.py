@@ -29,7 +29,6 @@ def job(pbs: dict | None = None, run_id: str = "run-2", **blocksci: object) -> d
         "action": "pbs-from-s3",
         "run_id": run_id,
         "artifacts": {
-            "backend": "s3",
             "uri": "s3://bucket/runs",
             "endpoint_url": "https://s3.example",
             "credentials_file": "/storage/home/user/.aws/credentials",

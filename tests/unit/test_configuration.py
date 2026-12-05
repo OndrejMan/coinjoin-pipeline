@@ -6,6 +6,7 @@ import pytest
 from coinjoin_pipeline.arguments import load_configuration
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration
+from s3_settings import S3_SETTINGS
 
 
 @pytest.mark.parametrize(
@@ -51,24 +52,22 @@ def test_a_launch_override_changes_values_without_rendering_arguments(tmp_path):
 
 def test_shorthand_actions_may_follow_options(tmp_path):
     path = tmp_path / "experiment.yaml"
-    path.write_text("action: full-run\nengine: wasabi\n")
+    path.write_text("action: pbs-from-s3\nengine: wasabi\n")
     config = load_configuration(["--runs-root", str(tmp_path), "--version", "v1", "run", str(path), "--dry-run"])
     assert (config.action, config.runs_root, config.images.version, config.dry_run) == (
-        "full-run",
+        "pbs-from-s3",
         str(tmp_path),
         "v1",
         True,
     )
-    external = PipelineConfiguration.from_paths(
-        {"runtime": "podman", "action": "external-analyze", "run_id": "ext-1", "external.resume": True}
-    )
-    assert (external.action, external.runtime) == ("external-analyze", "podman")
     # A value that happens to spell an action is not the action word.
     assert PipelineConfiguration.from_paths({"run_id": "run", "action": "emulate"}).action == "emulate"
 
 
 def test_resources_enable_the_selected_pbs_stage():
-    config = resolve_configuration(PipelineConfiguration.from_mapping({"pbs": {"analysis": {"ncpus": 4}}}))
+    config = resolve_configuration(PipelineConfiguration.from_paths(
+            {**S3_SETTINGS, "action": "pbs-from-s3", "run_id": "run-a", "pbs.analysis.ncpus": 4}
+        ))
     assert config.stages.analysis
     assert not config.stages.blocksci
     assert config.pbs.analysis.ncpus == 4
@@ -80,25 +79,10 @@ def test_explicit_disabled_stage_rejects_attached_resources():
         resolve_configuration(config)
 
 
-@pytest.mark.parametrize("action", ["pbs-from-s3", "mainnet-sync"])
-def test_s3_only_actions_reject_an_explicit_shared_storage_backend(action):
-    config = PipelineConfiguration.from_mapping({"action": action, "artifacts": {"backend": "shared-storage"}})
-    with pytest.raises(ConfigurationError, match=f"{action} reads its artifacts from S3"):
-        resolve_configuration(config)
 
 
-def test_default_namespace_only_requires_kubernetes_when_explicit():
-    resolve_configuration(PipelineConfiguration.from_mapping({"action": "emulate"}))
-    config = PipelineConfiguration.from_mapping({"action": "emulate", "kubernetes": {"namespace": "coinjoin"}})
-    with pytest.raises(ConfigurationError, match="kubernetes.namespace requires driver kubernetes"):
-        resolve_configuration(config)
 
 
-def test_explicit_false_kubernetes_switches_do_not_require_kubernetes():
-    config = PipelineConfiguration.from_mapping(
-        {"action": "emulate", "kubernetes": {"copy_to_host": False, "reuse_namespace": False}}
-    )
-    assert resolve_configuration(config).driver == "docker"
 
 
 def test_zero_is_a_supplied_maximum_height():
@@ -126,26 +110,6 @@ def test_zero_is_a_supplied_maximum_height():
     assert resolve_configuration(config).blocksci.max_block == 0
 
 
-def test_shared_bitcoin_storage_is_refused_in_s3_mode():
-    config = PipelineConfiguration.from_mapping(
-        {
-            "action": "emulate",
-            "driver": "kubernetes",
-            "run_id": "test",
-            "pbs": {"bitcoin_datadir": "/tmp/btc"},
-            "kubernetes": {"reuse_namespace": True},
-            "artifacts": {
-                "backend": "s3",
-                "uri": "s3://bucket/runs",
-                "endpoint_url": "https://s3.example",
-                "secret_name": "secret",
-                "credentials_file": "/tmp/credentials",
-                "profile": "test",
-            },
-        }
-    )
-    with pytest.raises(ConfigurationError, match="shared Bitcoin"):
-        resolve_configuration(config)
 
 
 @pytest.mark.parametrize(
@@ -161,7 +125,6 @@ def test_existing_examples_load_directly(name):
     root = Path(__file__).resolve().parents[2]
     config = resolve_configuration(load_configuration(["run", str(root / "examples" / name), "--dry-run"]))
     assert config.dry_run
-    assert config.artifacts.backend == "s3"
 
 
 @pytest.mark.parametrize("text", ["engine: wasabi\n", ""])
@@ -181,25 +144,14 @@ def test_an_action_word_is_no_way_around_the_yaml_file(tmp_path):
         load_configuration(["run", str(path), "extra"])
 
 
-def test_external_resume_rejects_new_inputs():
-    config = PipelineConfiguration.from_mapping(
-        {
-            "action": "external-analyze",
-            "external": {"resume": True, "baseline": "baseline.json"},
-        }
-    )
-    with pytest.raises(ConfigurationError, match="cannot be combined"):
-        resolve_configuration(config)
 
 
 def _s3_full_run(**overrides):
     mapping = {
         "action": "full-run",
-        "driver": "kubernetes",
         "run_id": "run-1",
-        "kubernetes": {"namespace": "coinjoin-ns", "reuse_namespace": True},
+        "kubernetes": {"namespace": "coinjoin-ns"},
         "artifacts": {
-            "backend": "s3",
             "uri": "s3://bucket/runs",
             "endpoint_url": "https://s3.example",
             "secret_name": "coinjoin-s3",
@@ -247,16 +199,3 @@ def test_every_example_resolves(monkeypatch):
         assert resolve_configuration(load_configuration(["run", str(example), "--dry-run"])).dry_run, example.name
 
 
-@pytest.mark.parametrize(
-    "name,override",
-    [
-        ("analyze", ["--run-dir", "run-a"]),
-        ("coinjoin-analysis", ["--run-dir", "run-a"]),
-        ("export", ["--run-dir", "run-a"]),
-        ("external-resume", ["--run-id", "run-a"]),
-    ],
-)
-def test_stage_examples_need_only_the_run(name, override):
-    path = Path(__file__).parents[2] / "examples" / "stages" / f"{name}.yaml"
-    config = resolve_configuration(load_configuration(["run", str(path), *override, "--dry-run"]))
-    assert config.action == ("external-analyze" if name == "external-resume" else name)

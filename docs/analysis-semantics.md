@@ -224,44 +224,6 @@ Every key is present in every report; one that does not apply is `null`.
 | `liquidity_evaluation` | Pool liquidity from ground truth, coinjoin-analysis and BlockSci, and fin of large wallets and groups. |
 | `summary`, `divergences`, `transactions` | Counts, the analyzer disagreements and every compared transaction; its `coinjoin_analysis` side has the round's `broadcast_time`, its `blocksci` side the block's `block_time`. |
 
-## Run catalog report statuses
-
-`runs list` (`src/coinjoin_pipeline/execution/run_catalog.py::report_status`) classifies each
-run's `coinjoinPipeline_data/unified_report.json` into one of:
-
-- `missing` — no report file exists; the export stage has not run.
-- `invalid` — the report file exists but cannot be parsed as JSON.
-- `stale` — the report exists but one of its inputs changed after it was
-  written, so it describes a previous analyzer run; re-export to refresh it.
-  Reports record the SHA-256 of every input they read in
-  `run_manifest.inputs` (scenario, producer-label manifest, JoinMarket round
-  events, the emulator's `postmix_spends.json`, baseline and its false-positive
-  sidecars, the external baseline's `dumplings-snapshot.json`, BlockSci analysis
-  artifact, mappings; `REPORT_INPUT_FILES` in `exporters/artifact_paths.py`). An input that is rewritten or appears later marks the report
-  stale; an input missing locally (an S3 run with only the report downloaded)
-  does not. A report without recorded hashes is stale.
-- `baseline_agreement_only` — external mode; the report compares BlockSci with
-  `coinjoin-analysis` only and intentionally has no ground-truth metrics.
-- `emulator_labels_unavailable` — emulator mode, but independent producer
-  labels could not be verified (missing/incomplete/hash-mismatched
-  `coinjoin_label_manifest.json`, unparseable sources, or unmatched producer
-  positives). `is_coinjoin` is `null` everywhere and no confusion matrix or
-  precision/recall is emitted; the reason is in
-  `emulator_data.label_provenance.unavailable_reason`.
-- `diagnostics_missing` — the report predates or omits
-  `integration_diagnostics`.
-- `diagnostics_not_ok` — integration diagnostics ran and found a problem, or
-  reported a status other than the explicit `ok` (the check fails closed).
-- `complete` — emulator ground truth was available and diagnostics passed.
-
-`runs list` and `runs inspect` show each stage as `present`, `missing` or,
-for the report and its Markdown, `stale`. Every run-relative path comes from
-`pipeline/exporters/artifact_paths.py`.
-
-Runs made with an emulator image that predates the producer-label manifest
-always classify as `emulator_labels_unavailable` after re-export; regenerate
-them with a rebuilt emulator image if ground-truth metrics are needed.
-
 ## Liquidity evaluation
 
 `liquidity_evaluation` in `unified_report.json` (schema 3.0) follows the

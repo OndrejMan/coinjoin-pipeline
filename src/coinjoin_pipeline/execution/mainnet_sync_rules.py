@@ -25,12 +25,10 @@ MAINNET_SYNC_OPTIONS = frozenset(
         "runs_root",
         "dry_run",
         "run_timezone",
-        "driver",
         "images.blocksci",
         "images.version",
         "blocksci.index_dir",
         "blocksci.index_backup_uri",
-        "artifacts.backend",
         "artifacts.endpoint_url",
         "artifacts.credentials_file",
         "artifacts.profile",
@@ -69,8 +67,6 @@ def configuration_errors(config: PipelineConfiguration) -> list[str]:
     errors.extend(_working_directory_errors(config))
     if any((config.stages.analysis, config.stages.blocksci, config.stages.mappings)):
         errors.append("mainnet-sync owns its jobs; omit stages.*")
-    if config.driver != "docker":
-        errors.append("mainnet-sync runs Apptainer PBS jobs; omit driver: kubernetes")
     if config.mainnet.network == "bitcoin" and config.mainnet.scan_start_height is not None:
         errors.append("scan_start_height is only for isolated regtest validation")
     for stage in SYNC_STAGES:

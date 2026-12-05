@@ -46,7 +46,6 @@ download. Nothing is submitted until the user presses **Run the analysis**.
 action: pbs-from-s3
 run_id: existing-run
 artifacts:
-  backend: s3
   uri: s3://my-bucket/runs
   endpoint_url: https://my-s3-endpoint
   credentials_file: ~/.aws/credentials
@@ -119,23 +118,6 @@ semicolon-separated `KEY=VALUE` syntax; shell expressions are not executed.
 For CLI compatibility, `load_config` passes a relative path as `--load-config`
 to the two parsing commands. The current analyzer source accepts that flag but
 does not read the file; configure actual switches with `env_vars`.
-
-## Local Docker or Podman
-
-```yaml
-action: coinjoin-analysis
-run_dir: existing-run
-runtime: docker
-coinjoin_analysis:
-  program: parse_cj_logs
-  actions: [analyze_only]
-  env_vars: 'DEBUG=False'
-```
-
-For a separate local dataset, add `input_dir: /absolute/path/to/dataset` to
-`coinjoin_analysis`. The directory layout and `target_paths` mean the same thing
-as on PBS. `input_uri` is for PBS; `input_dir` is for local execution. These
-settings exist only in the YAML file; the command line does not set them.
 
 ## Research adapters
 
