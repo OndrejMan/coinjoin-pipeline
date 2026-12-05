@@ -154,7 +154,7 @@ class DumplingsBaselineSettings(CommandSettings):
 
 
 class MappingsSettings(TypedDict):
-    """The shell shared with the shared-storage job, and its images."""
+    """The enumerator and Sake shell of the mappings job, and its images."""
 
     script: str
     enumerator_image: str

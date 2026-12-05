@@ -303,8 +303,8 @@ def explore(stage: Stage, work: Path, snapshot: dict, prefix: str, page: bool) -
 def coinjoin_mappings(stage: Stage) -> None:
     """Wasabi input-output mappings and Sake over the coinjoin-analysis baseline.
 
-    The enumerator and Sake run from ``templates/mappings_run.sh``, which the
-    shared-storage job runs too; their output is published even when they fail.
+    The enumerator and Sake run from ``templates/mappings_run.sh``; their output is
+    published even when they fail.
     """
     settings = cast(MappingsSettings, stage.settings)
     output = stage.work / MAPPINGS_DIR

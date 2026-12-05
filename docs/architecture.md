@@ -89,9 +89,8 @@ it the time to; a job killed outright leaves its launch `prepared`. `pbs-from-s3
 no launch.
 
 The exit codes are part of the script interface: 0 success, 2 invalid
-configuration or failed preflight, 3 `clean-s3` not confirmed or `runs validate`
-found a missing run or stage, 4 `runs validate` found an incomplete report,
-5 a failed run or transfer, 75 (only `--drive`) S3, Kubernetes or PBS failed the run,
+configuration or failed preflight, 3 `clean-s3` not confirmed,
+5 a failed run, transfer or stop, 75 (only `--drive`) S3, Kubernetes or PBS failed the run,
 which its conductor drives again (a setup the user must fix, such as a missing kubeconfig,
 is 5), 130 interrupted. `console.EXIT_CODES` is the source
 of the list in `--help`.

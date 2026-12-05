@@ -127,7 +127,7 @@ def directives(
 
 
 def mappings_run(settings: MappingsConfiguration) -> str:
-    """The enumerator and Sake run shared by the S3 and the shared-storage mappings jobs."""
+    """The enumerator and Sake run of the mappings job."""
     return template("mappings_run.sh").format(**asdict(settings))
 
 
