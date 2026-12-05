@@ -27,7 +27,11 @@ WASABI_BROADCAST_RE = re.compile(
     r"(?P<txid>[0-9a-f]{64})",
     re.IGNORECASE,
 )
-WASABI_ROUND_ID_RE = re.compile(r"\bRound\s+\((?P<round_id>[^)]+)\):", re.IGNORECASE)
+# "Round (<id>):" up to Wasabi 2.6; "Round <first 8 hex digits>:" (or "Blame Round …") since 2.7.
+WASABI_ROUND_ID_RE = re.compile(
+    r"\bRound\s+(?:\((?P<round_id>[^)]+)\)|(?P<short_round_id>[0-9a-f]{1,64})):",
+    re.IGNORECASE,
+)
 PRODUCER_LABEL_MANIFEST = "coinjoin_label_manifest.json"
 PRODUCER_LABEL_MANIFEST_SCHEMA_VERSION = "1.0"
 WASABI_PARSEABILITY_MIN_INPUTS = 5
@@ -517,7 +521,9 @@ def load_wasabi_round_labels(run_dir: Path, log_paths: list[Path]) -> list[JsonO
                 txid = match.group("txid").lower()
                 labels_by_txid[txid] = {
                     "timestamp": text[: round_match.start()].strip() if round_match else None,
-                    "round_id": round_match.group("round_id") if round_match else None,
+                    "round_id": (round_match.group("round_id") or round_match.group("short_round_id"))
+                    if round_match
+                    else None,
                     "txid": txid,
                     "source_file": str(path.relative_to(run_dir)),
                 }

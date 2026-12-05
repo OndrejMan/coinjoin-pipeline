@@ -915,6 +915,25 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertEqual(labels[0]["round_id"], "legacy-id")
         self.assertEqual(labels[0]["txid"], txid.lower())
 
+    def test_wasabi_broadcast_parser_reads_the_short_round_id_of_wasabi_27(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir = Path(tmpdir)
+            log_path = run_dir / "wasabi-coordinator" / "Logs.txt"
+            log_path.parent.mkdir()
+            txid = "c" * 64
+            # As WalletWasabi.Coordinator v2.8.5 writes it.
+            log_path.write_text(
+                "2026-12-03 16:12:29.205 [23] INF | Arena.cs:311                   | Round 67287d1e: "
+                f"Successfully broadcast the coinjoin: {txid}.\n"
+                "2026-12-03 16:15:00.000 [ 7] INF | Arena.cs:311                   | Blame Round c05a3b73: "
+                f"Successfully broadcast the coinjoin: {'d' * 64}.\n",
+                encoding="utf-8",
+            )
+
+            labels = load_wasabi_round_labels(run_dir, [log_path])
+
+        self.assertEqual([label["round_id"] for label in labels], ["67287d1e", "c05a3b73"])
+
     def test_wasabi_broadcast_parser_accepts_no_round_prefix_and_trailing_text(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             run_dir = Path(tmpdir)
