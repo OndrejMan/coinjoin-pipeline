@@ -11,7 +11,7 @@ images that drive the pipeline, such as cj-frontend, start `FROM` it.
 
 `Publish Runtime Image` (`.github/workflows/publish-runtime-image.yaml`) is the last job of
 `Tests`: after every test passes for a push to `main` it publishes the tested commit as
-`:<commit>` and `:latest`.
+`:<commit>` and `:latest`, for `linux/amd64` and `linux/arm64` (cj-frontend builds on both).
 Commits with `[skip ci]` get no image. cj-frontend pins the image by digest and Dependabot
 there opens a pull request for each new digest.
 
