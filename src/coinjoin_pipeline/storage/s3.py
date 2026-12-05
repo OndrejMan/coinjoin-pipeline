@@ -19,7 +19,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import urlparse
 
-from exporters.artifact_paths import KUBERNETES_MARKER_DIR, PBS_MARKER_DIR, RUN_MANIFEST, pbs_marker
+from exporters.artifact_paths import (
+    CONDUCTOR_DIR,
+    CONDUCTOR_STAGE,
+    KUBERNETES_MARKER_DIR,
+    PBS_MARKER_DIR,
+    RUN_MANIFEST,
+    pbs_marker,
+)
 
 from coinjoin_pipeline.configuration import required
 from coinjoin_pipeline.storage.s5client import FRONTEND_S5CMD_VERSION, S5Client, S5Error, no_object_found, older_s5cmd
@@ -225,8 +232,19 @@ def run_prefix_uri(artifact_uri: str, run_id: str) -> str:
     return f"{artifact_uri}/{run_id}"
 
 
+def conductor_uri(run_prefix: str, name: str) -> str:
+    """``<run-prefix>/.pipeline/conductor/<name>``: an object of the job that drives the run."""
+    return f"{run_prefix}/{CONDUCTOR_DIR}/{name}"
+
+
 def stage_marker_uri(run_prefix: str, stage: str, outcome: str) -> str:
-    """``<run-prefix>/.pbs/<stage>.<outcome>``: the terminal marker a PBS stage's trap uploads."""
+    """``<run-prefix>/.pbs/<stage>.<outcome>``: the terminal marker a PBS stage's trap uploads.
+
+    The driving job keeps its own below ``.pipeline/conductor/``: it exists before the
+    emulation uploads, when the prefix must hold nothing outside ``.pipeline``.
+    """
+    if stage == CONDUCTOR_STAGE:
+        return conductor_uri(run_prefix, outcome)
     return f"{run_prefix}/{pbs_marker(stage, outcome)}"
 
 
@@ -305,18 +323,28 @@ def upload_s3_job_id(access: S3Access, run_prefix: str, stage: str, record: Path
 
 
 def s3_job_ids(access: S3Access, run_prefix: str) -> dict[str, str]:
-    """The job IDs the run recorded in its S3 prefix, by stage; empty when it recorded none."""
+    """The job IDs the run recorded in its S3 prefix, by stage; empty when it recorded none.
+
+    The driving job comes first when the run has one: whoever cancels the run's jobs in this
+    order stops the job that submits the others before them.
+    """
     jobs: dict[str, str] = {}
     marker_root = f"{run_prefix}/{PBS_MARKER_DIR}/"
+    keys = {CONDUCTOR_STAGE: stage_marker_uri(run_prefix, CONDUCTOR_STAGE, "jobid")}
+    if not s3_object_exists(access, keys[CONDUCTOR_STAGE]):
+        keys = {}
     for entry in s3_listing(access, stage_marker_uri(run_prefix, "*", "jobid")):
         key = str(entry.get("key", ""))
         if not key.startswith(marker_root) or not key.endswith(".jobid"):
             continue
         stage = key[len(marker_root) : -len(".jobid")]
+        if stage and "/" not in stage and stage != CONDUCTOR_STAGE:
+            keys[stage] = key
+    for stage, key in keys.items():
         result = run_s5cmd(access, "cat", key)
         if result.returncode != 0:
             raise ArtifactTransportError(f"s5cmd cat {key} failed (exit {result.returncode})")
-        if stage and "/" not in stage and result.stdout.strip():
+        if result.stdout.strip():
             jobs[stage] = result.stdout.strip()
     return jobs
 

@@ -29,6 +29,12 @@ BITCOIN_DATA_DIR = "bitcoin_data"
 STAGED_EXPORTERS_DIR = ".pipeline/exporters"
 #: S3 runs only: what each failed attempt of a retried emulation left, below <attempt>/.
 EMULATION_ATTEMPTS_DIR = ".pipeline/attempts"
+#: S3 runs only: everything of the PBS job that drives a full-run (its bundle, job ID, log and
+#: terminal marker). It lies below .pipeline because the emulation's prefix check and the
+#: archive of a failed attempt tolerate nothing else in a run prefix before the upload.
+CONDUCTOR_DIR = ".pipeline/conductor"
+#: The name the driving job has among a run's recorded jobs: .pbs/conductor.jobid locally.
+CONDUCTOR_STAGE = "conductor"
 #: PBS job logs of a run, uploaded next to its artifacts.
 LOGS_DIR = "logs"
 

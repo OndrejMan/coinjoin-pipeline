@@ -25,6 +25,7 @@ from coinjoin_pipeline.storage.s3 import (
     s3_json,
     s3_object_exists,
     s5_client,
+    stage_marker_uri,
     upload_s3_file,
     upload_s3_job_id,
     validate_artifact_uri,
@@ -206,6 +207,7 @@ def test_s3_job_ids_reads_each_listed_record_by_stage() -> None:
     }
     with (
         mock.patch("coinjoin_pipeline.storage.s3.s3_listing", return_value=listed) as listing,
+        mock.patch("coinjoin_pipeline.storage.s3.s3_object_exists", return_value=False),
         mock.patch(
             "coinjoin_pipeline.storage.s3.run_s5cmd",
             side_effect=lambda access, command, key: _completed(0, stdout=contents[key]),
@@ -213,6 +215,31 @@ def test_s3_job_ids_reads_each_listed_record_by_stage() -> None:
     ):
         assert s3_job_ids(ACCESS, prefix) == {"blocksci": "7.pbs", "unified-report": "8.pbs"}
     listing.assert_called_once_with(ACCESS, f"{prefix}/.pbs/*.jobid")
+
+
+def test_s3_job_ids_puts_the_driving_job_first() -> None:
+    """Its record lies below .pipeline, where the prefix may hold objects before the upload."""
+    prefix = "s3://bucket/runs/run-1"
+    contents = {
+        f"{prefix}/.pipeline/conductor/jobid": "5.pbs\n",
+        f"{prefix}/.pbs/blocksci.jobid": "7.pbs\n",
+    }
+    with (
+        mock.patch("coinjoin_pipeline.storage.s3.s3_listing", return_value=[{"key": f"{prefix}/.pbs/blocksci.jobid"}]),
+        mock.patch("coinjoin_pipeline.storage.s3.s3_object_exists", return_value=True) as exists,
+        mock.patch(
+            "coinjoin_pipeline.storage.s3.run_s5cmd",
+            side_effect=lambda access, command, key: _completed(0, stdout=contents[key]),
+        ),
+    ):
+        assert list(s3_job_ids(ACCESS, prefix).items()) == [("conductor", "5.pbs"), ("blocksci", "7.pbs")]
+    exists.assert_called_once_with(ACCESS, f"{prefix}/.pipeline/conductor/jobid")
+
+
+def test_the_driving_job_keeps_its_markers_below_dot_pipeline() -> None:
+    prefix = "s3://bucket/runs/run-1"
+    assert stage_marker_uri(prefix, "conductor", "done") == f"{prefix}/.pipeline/conductor/done"
+    assert stage_marker_uri(prefix, "blocksci", "done") == f"{prefix}/.pbs/blocksci.done"
 
 
 def test_clear_stage_markers_propagates_delete_errors() -> None:
