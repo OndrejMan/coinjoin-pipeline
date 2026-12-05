@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -296,6 +297,29 @@ def s3_json(access: S3Access, object_uri: str) -> dict[str, object] | None:
     return _s5(access, lambda client: client.cat_json(object_uri))
 
 
+def read_s3_text(access: S3Access, object_uri: str) -> str:
+    """The text stored at this key; ArtifactTransportError when s5cmd cannot read it, a missing key included."""
+    result = run_s5cmd(access, "cat", object_uri)
+    if result.returncode != 0:
+        raise ArtifactTransportError(
+            f"s5cmd cat {object_uri} failed (exit {result.returncode}): {(result.stderr or '').strip()}"
+        )
+    return result.stdout or ""
+
+
+def s3_text(access: S3Access, object_uri: str) -> str | None:
+    """The text stored at exactly this key, None when the key does not exist."""
+    return read_s3_text(access, object_uri) if s3_object_exists(access, object_uri) else None
+
+
+def write_s3_text(access: S3Access, text: str, object_uri: str, *, timeout: float | None = None) -> None:
+    """Store ``text`` at ``object_uri``, replacing what is there."""
+    with tempfile.TemporaryDirectory(prefix="coinjoin-s3-text-") as directory:
+        source = Path(directory) / "object"
+        source.write_text(text, encoding="utf-8")
+        upload_s3_file(access, source, object_uri, timeout=timeout)
+
+
 def upload_s3_file(access: S3Access, source: Path, object_uri: str, *, timeout: float | None = None) -> None:
     """Copy one local file to ``object_uri``, replacing what is there."""
     try:
@@ -357,11 +381,9 @@ def s3_job_ids(access: S3Access, run_prefix: str) -> dict[str, str]:
         if stage and "/" not in stage and stage != CONDUCTOR_STAGE:
             keys[stage] = key
     for stage, key in keys.items():
-        result = run_s5cmd(access, "cat", key)
-        if result.returncode != 0:
-            raise ArtifactTransportError(f"s5cmd cat {key} failed (exit {result.returncode})")
-        if result.stdout.strip():
-            jobs[stage] = result.stdout.strip()
+        job_id = read_s3_text(access, key).strip()
+        if job_id:
+            jobs[stage] = job_id
     return jobs
 
 

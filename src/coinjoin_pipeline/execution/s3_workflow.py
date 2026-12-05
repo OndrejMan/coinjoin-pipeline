@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 from exporters.artifact_paths import (
@@ -57,11 +56,10 @@ from coinjoin_pipeline.storage.s3 import (
     S3Target,
     conductor_uri,
     run_prefix_uri,
-    run_s5cmd,
-    s3_object_exists,
+    s3_text,
     stage_marker_uri,
     upload_marker_uri,
-    upload_s3_file,
+    write_s3_text,
 )
 
 
@@ -132,23 +130,18 @@ def emulation_attempt_uri(run_prefix: str) -> str:
 def submitted_emulation_attempt(access: S3Access, run_prefix: str) -> int:
     """The attempt recorded as applied, 0 when the run never applied an emulation Job."""
     uri = emulation_attempt_uri(run_prefix)
-    if not s3_object_exists(access, uri):
+    recorded = s3_text(access, uri)
+    if recorded is None:
         return 0
-    result = run_s5cmd(access, "cat", uri)
-    text = (result.stdout or "").strip()
-    if result.returncode != 0 or not text.isdigit() or int(text) < 1:
-        raise ArtifactTransportError(
-            f"cannot read the emulation attempt of the run from {uri}: {text or result.stderr!r}"
-        )
+    text = recorded.strip()
+    if not text.isdigit() or int(text) < 1:
+        raise ArtifactTransportError(f"cannot read the emulation attempt of the run from {uri}: {text!r}")
     return int(text)
 
 
 def record_emulation_attempt(access: S3Access, run_prefix: str, attempt: int) -> None:
     """Record that this attempt's Job was applied, for whoever drives the run after this process."""
-    with tempfile.TemporaryDirectory(prefix="coinjoin-attempt-") as directory:
-        record = Path(directory) / "emulation-attempt"
-        record.write_text(f"{attempt}\n", encoding="utf-8")
-        upload_s3_file(access, record, emulation_attempt_uri(run_prefix))
+    write_s3_text(access, f"{attempt}\n", emulation_attempt_uri(run_prefix))
 
 
 def emulation_job(args: PipelineConfiguration) -> dict | None:

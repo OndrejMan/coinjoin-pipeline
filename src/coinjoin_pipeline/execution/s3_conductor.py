@@ -69,9 +69,10 @@ from coinjoin_pipeline.storage.s3 import (
     S3Target,
     clear_s3_stage_markers,
     conductor_uri,
-    run_s5cmd,
+    read_s3_text,
     s3_access_preflight,
     s3_object_exists,
+    s3_text,
     shell_assignment,
     stage_marker_uri,
     upload_s3_file,
@@ -239,10 +240,7 @@ def live_conductor(access: S3Access, run_prefix: str) -> str | None:
 
     Raises when the scheduler cannot tell: a second conductor over a live one would run the stages twice.
     """
-    uri = stage_marker_uri(run_prefix, CONDUCTOR_STAGE, "jobid")
-    if not s3_object_exists(access, uri):
-        return None
-    job_id = (run_s5cmd(access, "cat", uri).stdout or "").strip()
+    job_id = (s3_text(access, stage_marker_uri(run_prefix, CONDUCTOR_STAGE, "jobid")) or "").strip()
     if not job_id:
         return None
     require_safe_pbs_token(job_id, "PBS job ID")
@@ -254,10 +252,13 @@ def live_conductor(access: S3Access, run_prefix: str) -> str | None:
 
 def _print_conductor_log(access: S3Access, run_prefix: str) -> None:
     uri = conductor_uri(run_prefix, LOG_NAME)
-    result = run_s5cmd(access, "cat", uri)
-    if result.returncode == 0 and result.stdout:
+    try:
+        log = read_s3_text(access, uri)
+    except ArtifactTransportError:
+        log = ""
+    if log:
         print(f"[full-run] Conductor log ({uri}):")
-        print(result.stdout.rstrip("\n"))
+        print(log.rstrip("\n"))
     else:
         print(f"[full-run] The conductor uploaded no log to {uri}", file=sys.stderr)
 

@@ -191,23 +191,20 @@ def test_a_dry_run_starts_waits_for_and_archives_nothing(tmp_path: Path, state) 
 def test_the_attempt_record_is_one_number_below_dot_pipeline(tmp_path: Path) -> None:
     uploaded = {}
 
-    def upload(_access, source, uri):
-        uploaded[uri] = Path(source).read_text()
+    def upload(_access, text, uri):
+        uploaded[uri] = text
 
-    with mock.patch.object(s3_workflow, "upload_s3_file", upload):
+    with mock.patch.object(s3_workflow, "write_s3_text", upload):
         s3_workflow.record_emulation_attempt(ACCESS, PREFIX, 2)
     assert uploaded == {f"{PREFIX}/.pipeline/conductor/emulation-attempt": "2\n"}
-    for stdout, expected in (("2\n", 2), ("", None), ("two", None)):
-        with (
-            mock.patch.object(s3_workflow, "s3_object_exists", return_value=True),
-            mock.patch.object(s3_workflow, "run_s5cmd", return_value=subprocess.CompletedProcess([], 0, stdout, "")),
-        ):
+    for stored, expected in (("2\n", 2), ("", None), ("two", None)):
+        with mock.patch.object(s3_workflow, "s3_text", return_value=stored):
             if expected is None:
                 with pytest.raises(ArtifactTransportError, match="cannot read the emulation attempt"):
                     s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX)
             else:
                 assert s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX) == expected
-    with mock.patch.object(s3_workflow, "s3_object_exists", return_value=False):
+    with mock.patch.object(s3_workflow, "s3_text", return_value=None):
         assert s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX) == 0
 
 

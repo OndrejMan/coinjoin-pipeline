@@ -323,10 +323,7 @@ def test_a_dry_run_prints_the_plan_and_the_script_and_touches_nothing(tmp_path: 
 )
 def test_a_conductor_is_live_while_pbs_lists_it_unfinished(recorded, state, expected) -> None:
     with (
-        mock.patch.object(s3_conductor, "s3_object_exists", return_value=recorded is not None),
-        mock.patch.object(
-            s3_conductor, "run_s5cmd", return_value=subprocess.CompletedProcess([], 0, f"{recorded}\n", "")
-        ),
+        mock.patch.object(s3_conductor, "s3_text", return_value=None if recorded is None else f"{recorded}\n"),
         mock.patch.object(s3_conductor, "qstat_job_state", return_value=state),
     ):
         assert s3_conductor.live_conductor(mock.sentinel.access, PREFIX) == expected
@@ -334,8 +331,7 @@ def test_a_conductor_is_live_while_pbs_lists_it_unfinished(recorded, state, expe
 
 def test_a_conductor_whose_state_pbs_cannot_tell_blocks_a_second_one() -> None:
     with (
-        mock.patch.object(s3_conductor, "s3_object_exists", return_value=True),
-        mock.patch.object(s3_conductor, "run_s5cmd", return_value=subprocess.CompletedProcess([], 0, "70.pbs\n", "")),
+        mock.patch.object(s3_conductor, "s3_text", return_value="70.pbs\n"),
         mock.patch.object(s3_conductor, "qstat_job_state", return_value=None),
         pytest.raises(RuntimeError, match="cannot confirm the state of the run's conductor job 70.pbs"),
     ):
@@ -343,11 +339,10 @@ def test_a_conductor_whose_state_pbs_cannot_tell_blocks_a_second_one() -> None:
 
 
 def test_following_waits_for_the_conductors_marker_and_prints_its_log(capsys) -> None:
-    log = subprocess.CompletedProcess([], 0, "[full-run] Completed\n", "")
     with (
         mock.patch.object(s3_conductor, "wait_for_s3_marker") as wait,
         mock.patch.object(s3_conductor, "pbs_job_probe", return_value=mock.sentinel.probe),
-        mock.patch.object(s3_conductor, "run_s5cmd", return_value=log),
+        mock.patch.object(s3_conductor, "read_s3_text", return_value="[full-run] Completed\n"),
     ):
         s3_conductor.follow_conductor(mock.sentinel.access, PREFIX, "77.pbs", "10:00:00")
 
@@ -364,7 +359,7 @@ def test_a_conductor_that_ends_without_a_marker_leaves_the_run_resumable(capsys)
     with (
         mock.patch.object(s3_conductor, "wait_for_s3_marker", side_effect=ArtifactTransportError("job left PBS")),
         mock.patch.object(s3_conductor, "pbs_job_probe"),
-        mock.patch.object(s3_conductor, "run_s5cmd", return_value=subprocess.CompletedProcess([], 1, "", "")),
+        mock.patch.object(s3_conductor, "read_s3_text", side_effect=ArtifactTransportError("no log")),
         pytest.raises(ArtifactTransportError, match="job left PBS.*resumable with --resume-run"),
     ):
         s3_conductor.follow_conductor(mock.sentinel.access, PREFIX, "77.pbs", "10:00:00")
