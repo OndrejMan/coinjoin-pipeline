@@ -7,7 +7,7 @@ from unittest import mock
 import pytest
 from test_s3_temporary_secret import emulation_args
 
-from coinjoin_pipeline.execution import kubernetes, s3_emulation_retry, s3_workflow
+from coinjoin_pipeline.execution import kubernetes, s3_emulation_retry, s3_emulation_drive
 from coinjoin_pipeline.execution.s3_markers import RunFailedError
 from coinjoin_pipeline.option_rules import cross_option_errors as configuration_errors
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access
@@ -61,20 +61,20 @@ class Run:
 
     def drive(self, args):
         with (
-            mock.patch.object(s3_workflow, "marker_state", side_effect=lambda *_: self.upload),
-            mock.patch.object(s3_workflow, "emulation_job", side_effect=lambda _args: self.job),
-            mock.patch.object(s3_workflow, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),
-            mock.patch.object(s3_workflow, "record_emulation_attempt", self.record),
-            mock.patch.object(s3_workflow, "run_s3_kubernetes_emulation", self.launch),
-            mock.patch.object(s3_workflow, "wait_for_emulation_upload", self.wait),
-            mock.patch.object(s3_workflow, "prepare_emulation_retry", self.prepare),
+            mock.patch.object(s3_emulation_drive, "marker_state", side_effect=lambda *_: self.upload),
+            mock.patch.object(s3_emulation_drive, "emulation_job", side_effect=lambda _args: self.job),
+            mock.patch.object(s3_emulation_drive, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),
+            mock.patch.object(s3_emulation_drive, "record_emulation_attempt", self.record),
+            mock.patch.object(s3_emulation_drive, "run_s3_kubernetes_emulation", self.launch),
+            mock.patch.object(s3_emulation_drive, "wait_for_emulation_upload", self.wait),
+            mock.patch.object(s3_emulation_drive, "prepare_emulation_retry", self.prepare),
             mock.patch.object(
-                s3_workflow,
+                s3_emulation_drive,
                 "staged_exporters_state",
                 side_effect=lambda *_: ("complete" if self.staged else "missing", []),
             ),
         ):
-            s3_workflow.drive_emulation(args, PREFIX, ACCESS)
+            s3_emulation_drive.drive_emulation(args, PREFIX, ACCESS)
         return self
 
 
@@ -194,18 +194,18 @@ def test_the_attempt_record_is_one_number_below_dot_pipeline(tmp_path: Path) -> 
     def upload(_access, text, uri):
         uploaded[uri] = text
 
-    with mock.patch.object(s3_workflow, "write_s3_text", upload):
-        s3_workflow.record_emulation_attempt(ACCESS, PREFIX, 2)
+    with mock.patch.object(s3_emulation_drive, "write_s3_text", upload):
+        s3_emulation_drive.record_emulation_attempt(ACCESS, PREFIX, 2)
     assert uploaded == {f"{PREFIX}/.pipeline/conductor/emulation-attempt": "2\n"}
     for stored, expected in (("2\n", 2), ("", None), ("two", None)):
-        with mock.patch.object(s3_workflow, "s3_text", return_value=stored):
+        with mock.patch.object(s3_emulation_drive, "s3_text", return_value=stored):
             if expected is None:
                 with pytest.raises(ArtifactTransportError, match="cannot read the emulation attempt"):
-                    s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX)
+                    s3_emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX)
             else:
-                assert s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX) == expected
-    with mock.patch.object(s3_workflow, "s3_text", return_value=None):
-        assert s3_workflow.submitted_emulation_attempt(ACCESS, PREFIX) == 0
+                assert s3_emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX) == expected
+    with mock.patch.object(s3_emulation_drive, "s3_text", return_value=None):
+        assert s3_emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX) == 0
 
 
 def test_retries_apply_only_to_the_s3_emulation(tmp_path: Path) -> None:

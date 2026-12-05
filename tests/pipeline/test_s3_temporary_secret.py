@@ -11,7 +11,7 @@ from config_support import configuration
 
 from coinjoin_pipeline.context import resolve_configuration
 
-from coinjoin_pipeline.execution import kubernetes, s3_emulation, s3_workflow
+from coinjoin_pipeline.execution import kubernetes, s3_emulation, s3_emulation_drive
 from coinjoin_pipeline.execution.kubernetes import (
     S3_JOB_OWNED_RESOURCE_TYPES,
     apply_s3_emulation_resources,
@@ -229,17 +229,17 @@ def test_the_upload_marker_ends_the_temporary_secret(tmp_path: Path, fails: bool
     access = S3Access("https://s3.example.invalid", "/credentials", "coinjoin")
     wait = mock.Mock(side_effect=ArtifactTransportError("upload failed") if fails else None)
     with (
-        mock.patch.object(s3_workflow, "wait_for_s3_marker", wait),
-        mock.patch.object(s3_workflow, "kubernetes_job_probe"),
-        mock.patch.object(s3_workflow, "collect_s3_emulation_diagnostics", return_value=""),
-        mock.patch.object(s3_workflow, "delete_s3_emulation_job"),
-        mock.patch.object(s3_workflow, "delete_temporary_s3_secret") as delete,
+        mock.patch.object(s3_emulation_drive, "wait_for_s3_marker", wait),
+        mock.patch.object(s3_emulation_drive, "kubernetes_job_probe"),
+        mock.patch.object(s3_emulation_drive, "collect_s3_emulation_diagnostics", return_value=""),
+        mock.patch.object(s3_emulation_drive, "delete_s3_emulation_job"),
+        mock.patch.object(s3_emulation_drive, "delete_temporary_s3_secret") as delete,
     ):
         if fails:
             with pytest.raises(ArtifactTransportError):
-                s3_workflow.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+                s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
         else:
-            s3_workflow.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+            s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
     delete.assert_called_once_with(Path(args.kubernetes.kubeconfig), "shared-ns", "run-1", None)
 
 
@@ -247,11 +247,11 @@ def test_a_named_secret_outlives_the_run(tmp_path: Path) -> None:
     args = emulation_args(tmp_path, {"artifacts.secret_name": "coinjoin-s3-credentials"})
     access = S3Access("https://s3.example.invalid", "/credentials", "coinjoin")
     with (
-        mock.patch.object(s3_workflow, "wait_for_s3_marker"),
-        mock.patch.object(s3_workflow, "kubernetes_job_probe"),
-        mock.patch.object(s3_workflow, "delete_temporary_s3_secret") as delete,
+        mock.patch.object(s3_emulation_drive, "wait_for_s3_marker"),
+        mock.patch.object(s3_emulation_drive, "kubernetes_job_probe"),
+        mock.patch.object(s3_emulation_drive, "delete_temporary_s3_secret") as delete,
     ):
-        s3_workflow.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+        s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
     delete.assert_not_called()
 
 
@@ -404,10 +404,10 @@ def test_an_interrupted_wait_leaves_the_secret_to_the_job(tmp_path: Path) -> Non
     args = emulation_args(tmp_path)
     access = S3Access("https://s3.example.invalid", "/credentials", "coinjoin")
     with (
-        mock.patch.object(s3_workflow, "wait_for_s3_marker", side_effect=KeyboardInterrupt),
-        mock.patch.object(s3_workflow, "kubernetes_job_probe"),
-        mock.patch.object(s3_workflow, "delete_temporary_s3_secret") as delete,
+        mock.patch.object(s3_emulation_drive, "wait_for_s3_marker", side_effect=KeyboardInterrupt),
+        mock.patch.object(s3_emulation_drive, "kubernetes_job_probe"),
+        mock.patch.object(s3_emulation_drive, "delete_temporary_s3_secret") as delete,
         pytest.raises(KeyboardInterrupt),
     ):
-        s3_workflow.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+        s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
     delete.assert_not_called()

@@ -27,11 +27,8 @@ from coinjoin_pipeline.execution.pbs.submission import (
 from coinjoin_pipeline.execution.pbs.validation import require_qsub
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_UNKNOWN
 from coinjoin_pipeline.execution.s3_submission import ResumedGraph, s3_full_run_plan_from_args, submit_s3_pbs_graph
-from coinjoin_pipeline.execution.s3_workflow import (
-    drive_emulation,
-    print_full_run_completed,
-    wait_for_pbs_graph,
-)
+from coinjoin_pipeline.execution.s3_emulation_drive import drive_emulation
+from coinjoin_pipeline.execution.s3_workflow import print_full_run_completed, wait_for_pbs_graph
 from coinjoin_pipeline.execution.stages import StageGraph
 from coinjoin_pipeline.run_records import marker_state
 from coinjoin_pipeline.storage.s3 import (

@@ -84,7 +84,7 @@ def test_pbs_from_s3_refuses_a_recorded_active_graph(tmp_path: Path) -> None:
 
 class FullRunS3OrchestrationTest(unittest.TestCase):
     def _patches(self):
-        workflow = "coinjoin_pipeline.execution.s3_workflow"
+        workflow = "coinjoin_pipeline.execution.s3_emulation_drive"
         resume = "coinjoin_pipeline.execution.s3_resume"
         markers = "coinjoin_pipeline.execution.s3_markers"
         wait_for_marker = mock.MagicMock()

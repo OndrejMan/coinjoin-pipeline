@@ -119,7 +119,7 @@ Orchestration of the Kubernetes → S3 → PBS path:
 | Action dispatch and the S3 `emulate`/`full-run`/`pbs-from-s3` and `mainnet-sync` branches | `execution/orchestrator.py` |
 | Graph definitions and dependency queries | `execution/stages.py` |
 | The conductor: the PBS job that drives an S3 full-run, its bundle and the command that submits it | `execution/s3_conductor.py`, `execution/pbs/templates/conductor.sh` |
-| S3 full-run: staging, emulation Job and its attempts, PBS graph, marker waits, rollback | `execution/s3_workflow.py` (`drive_emulation`), `s3_staging.py`, `s3_emulation.py`, `s3_submission.py`, `s3_markers.py` |
+| S3 full-run: staging, emulation Job and its attempts, PBS graph, marker waits, rollback | `execution/s3_emulation_drive.py` (`drive_emulation`), `s3_workflow.py`, `s3_staging.py`, `s3_emulation.py`, `s3_submission.py`, `s3_markers.py` |
 | Driving a full-run from its records to its report, also one that another conductor left | `execution/s3_resume.py` (`resume_s3_full_run`, `decide_resume`) |
 | The copy of the launch record in the run prefix, and the launches a resume takes over from it | `execution/s3_run_manifest.py`, `runs.py` (`adopt_recorded_launches`) |
 | Kubernetes resource generation and diagnosis | `execution/kubernetes.py` |
@@ -276,7 +276,7 @@ request the queue never grants. A quota that is full for now stays retryable.
 
    The Job has no retries, a deadline of scheduling timeout + emulation timeout +
    60 s, and is removed an hour after it ends.
-4. **Wait for the upload** (`s3_workflow.drive_emulation`,
+4. **Wait for the upload** (`s3_emulation_drive.drive_emulation`,
    `wait_for_emulation_upload`). The conductor polls the two markers every 30 s and
    probes the Job with `kubectl` (`kubernetes_job_probe`). On a failure it prints the
    collected Kubernetes diagnostics and deletes the Job. With `emulation_retries` it then
