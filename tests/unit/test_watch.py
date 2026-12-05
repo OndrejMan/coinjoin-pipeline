@@ -383,3 +383,92 @@ def test_pbs_reader_drains_final_component_lines_after_job_finishes(tmp_path: Pa
     assert "[blocksci] parsing" in lines
     assert "[blocksci] finished" in lines
     assert lines[-1] is None
+
+
+# --- the log of the PBS job that drives an S3 full-run -------------------------------------------------
+
+
+def _conductor_lines(uploads: list[str], markers: list[str | None], *, follow: bool = True) -> list[str | None]:
+    """Run the conductor-log reader over successive states of the log in S3 and of the job's marker."""
+    import subprocess
+
+    from coinjoin_pipeline import watch
+
+    states = iter(uploads)
+    messages: queue.Queue[tuple[str, str | None]] = queue.Queue()
+    stop = threading.Event()
+    with (
+        mock.patch.object(
+            watch, "run_s5cmd", side_effect=lambda *_: subprocess.CompletedProcess([], 0, next(states), "")
+        ),
+        mock.patch.object(watch, "marker_state", side_effect=markers),
+        mock.patch.object(stop, "wait", return_value=False),
+    ):
+        watch._conductor_log_reader(
+            "conductor", messages, stop, access=mock.sentinel.access, run_prefix="s3://bucket/runs/run-1", follow=follow
+        )
+    lines = []
+    while not messages.empty():
+        lines.append(messages.get()[1])
+    return lines
+
+
+def test_conductor_log_is_replayed_then_followed_until_the_jobs_marker() -> None:
+    lines = _conductor_lines(
+        ["[conductor] PBS job 7.pbs drives run run-1\n", "[conductor] PBS job 7.pbs drives run run-1\nwaiting\n", "a\nb\nc\n"],
+        [None, None, "done"],
+    )
+    # Each line once, although every read returns the whole log; the read after the marker is the last.
+    assert lines == ["[conductor] PBS job 7.pbs drives run run-1", "waiting", "c", None]
+
+
+def test_conductor_log_without_follow_prints_what_is_there() -> None:
+    assert _conductor_lines(["one\ntwo\n"], [None], follow=False) == ["one", "two", None]
+
+
+def test_conductor_log_that_s3_cannot_serve_ends_the_source_with_the_reason() -> None:
+    from coinjoin_pipeline import watch
+    from coinjoin_pipeline.storage.s3 import ArtifactTransportError
+
+    messages: queue.Queue[tuple[str, str | None]] = queue.Queue()
+    with mock.patch.object(watch, "marker_state", side_effect=ArtifactTransportError("endpoint down")):
+        watch._conductor_log_reader(
+            "conductor", messages, threading.Event(), access=mock.sentinel.access, run_prefix="s3://b/r", follow=True
+        )
+    assert messages.get() == ("conductor", "S3 unavailable: endpoint down")
+    assert messages.get() == ("conductor", None)
+
+
+def test_main_follows_the_conductor_log_and_reads_the_stage_jobs_from_s3(tmp_path: Path) -> None:
+    job = PbsJob(stage="blocksci", job_id="102.server", output_path=Path("/dev/null"), state="R")
+    credentials = tmp_path / "credentials"
+    credentials.write_text("")
+    with (
+        mock.patch("shutil.which", return_value="/usr/bin/s5cmd"),
+        mock.patch(
+            "coinjoin_pipeline.watch.s3_job_ids", return_value={"conductor": "100.server", "blocksci": "102.server"}
+        ) as job_ids,
+        mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=job) as details,
+        mock.patch("coinjoin_pipeline.watch.stream_sources", return_value=0) as stream,
+    ):
+        code = main(
+            [
+                "--run-id", "run-1", "--pbs-only", "--conductor-log", "--no-follow", "--run-dir", str(tmp_path),
+                "--artifact-uri", "s3://bucket/runs", "--s3-endpoint-url", "https://s3.example",
+                "--s3-credentials-file", str(credentials), "--s3-profile", "coinjoin",
+            ]  # fmt: skip
+        )
+
+    assert code == 0
+    assert job_ids.call_args.args[1] == "s3://bucket/runs/run-1"
+    # The driving job is followed through its log in S3, not through PBS output.
+    assert [call.args for call in details.call_args_list] == [("blocksci", "102.server")]
+    assert list(stream.call_args.kwargs["readers"]) == ["conductor"]
+    assert list(stream.call_args.kwargs["pbs_jobs"]) == ["pbs:blocksci"]
+
+
+def test_main_refuses_the_conductor_log_without_an_s3_run_root(capsys) -> None:
+    with mock.patch.dict("os.environ", {}, clear=False):
+        code = main(["--run-id", "run-1", "--pbs-only", "--conductor-log", "--artifact-uri", ""])
+    assert code != 0
+    assert "--conductor-log: --artifact-uri is required" in capsys.readouterr().err

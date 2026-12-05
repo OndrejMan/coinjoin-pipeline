@@ -1,4 +1,4 @@
-"""Follow a run's live logs: its Kubernetes pods, its PBS jobs and the frontend transcript."""
+"""Follow a run's live logs: its Kubernetes pods, its PBS jobs, the frontend transcript and its driving job's log."""
 
 from __future__ import annotations
 
@@ -12,8 +12,11 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
-from typing import Iterator, TextIO
+from typing import Callable, Iterator, TextIO
+
+from exporters.artifact_paths import CONDUCTOR_STAGE
 
 from .run_records import add_namespace_argument
 from .console import EXIT_FAILURE, EXIT_INTERRUPTED, EXIT_OK, fail
@@ -24,8 +27,24 @@ from .execution.pbs.submission import recorded_pbs_job_ids
 from .execution.probes import PROBE_TERMINAL
 from .paths import default_runs_root
 from .run_ids import is_valid_run_id, RUN_ID_RULE
+from .run_records import marker_state
+from .storage.s3 import (
+    ArtifactTransportError,
+    S3Access,
+    add_s3_arguments,
+    conductor_uri,
+    run_prefix_uri,
+    run_s5cmd,
+    s3_arguments_access,
+    s3_job_ids,
+    stage_marker_uri,
+)
 
 DEFAULT_WAIT_SECONDS = 120
+#: The driving job uploads its log every 30 s; asking more often shows nothing sooner.
+CONDUCTOR_LOG_POLL_SECONDS = 15
+#: A source whose lines come from a thread of this process, not from a command.
+Reader = Callable[[str, "queue.Queue[tuple[str, str | None]]", threading.Event], None]
 ALL_COMPONENTS = {"controller", "uploader", "engine"}
 ENGINE_SELECTORS = {
     "wasabi": "app=wasabi-coordinator",
@@ -93,6 +112,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--frontend-log", type=Path, help="Also follow the local full-run tee log, replayed from its start."
     )
+    parser.add_argument(
+        "--conductor-log",
+        action="store_true",
+        help="Also follow the log of the PBS job that drives an S3 full-run, which it uploads to the "
+        "run's prefix (needs --artifact-uri); its stage job IDs are read there too.",
+    )
+    add_s3_arguments(parser, "S3 run root of --conductor-log (default: $ARTIFACT_URI).")
     parser.add_argument(
         "--pbs",
         action="store_true",
@@ -299,6 +325,44 @@ def _pbs_reader(
         messages.put((name, None))
 
 
+def _conductor_log_reader(
+    name: str,
+    messages: queue.Queue[tuple[str, str | None]],
+    stop: threading.Event,
+    *,
+    access: S3Access,
+    run_prefix: str,
+    follow: bool,
+) -> None:
+    """Replay the log the driving job uploads to S3, then follow it until the job's terminal marker.
+
+    The log only grows, also across the jobs that continue a run, so the lines already
+    printed are counted. A job killed without a marker leaves the run resumable and this
+    reader waiting, like ``tail -f`` on a quiet file.
+    """
+    uri = conductor_uri(run_prefix, "log")
+    markers = [stage_marker_uri(run_prefix, CONDUCTOR_STAGE, outcome) for outcome in ("done", "failed")]
+    printed = 0
+    try:
+        while not stop.is_set():
+            try:
+                # The marker first: the log read after it holds everything the job wrote.
+                ended = marker_state(access, *markers) is not None
+                result = run_s5cmd(access, "cat", uri)
+            except ArtifactTransportError as error:
+                messages.put((name, f"S3 unavailable: {error}"))
+                break
+            lines = (result.stdout or "").splitlines() if result.returncode == 0 else []
+            for line in lines[printed:]:
+                messages.put((name, line))
+            printed = max(printed, len(lines))
+            if not follow or ended:
+                break
+            stop.wait(CONDUCTOR_LOG_POLL_SECONDS)
+    finally:
+        messages.put((name, None))
+
+
 def _write_line(line: str, save_file: TextIO | None) -> None:
     print(line, flush=True)
     if save_file is not None:
@@ -311,6 +375,7 @@ def stream_sources(
     save_path: Path | None = None,
     *,
     pbs_jobs: dict[str, PbsJob] | None = None,
+    readers: dict[str, Reader] | None = None,
     tail: int = 200,
     follow: bool = True,
 ) -> int:
@@ -350,7 +415,12 @@ def stream_sources(
             thread.start()
             threads.append(thread)
 
-        active = set(processes) | set(pbs_jobs or {})
+        for name, reader in (readers or {}).items():
+            thread = threading.Thread(target=reader, args=(name, messages, stop), daemon=True)
+            thread.start()
+            threads.append(thread)
+
+        active = set(processes) | set(pbs_jobs or {}) | set(readers or {})
         while active:
             name, line = messages.get()
             if line is None:
@@ -435,10 +505,23 @@ def _frontend_log(args: argparse.Namespace, watch_pbs: bool) -> Path | None:
     return candidate if watch_pbs and candidate.is_file() else None
 
 
-def _pbs_sources(args: argparse.Namespace, runs_root: Path | None, frontend_log: Path | None) -> dict[str, PbsJob]:
+def _pbs_sources(
+    args: argparse.Namespace,
+    runs_root: Path | None,
+    frontend_log: Path | None,
+    s3: tuple[S3Access, str] | None = None,
+) -> dict[str, PbsJob]:
     root = runs_root.expanduser().resolve() if runs_root else default_runs_root()
     run_dir = args.run_dir.expanduser().resolve() if args.run_dir else root / args.run_id
     job_ids = recorded_pbs_job_ids(run_dir)
+    if s3 is not None:
+        # The driving job submitted the stages from its node; only S3 holds their job IDs.
+        try:
+            job_ids.update(s3_job_ids(*s3))
+        except ArtifactTransportError as error:
+            raise _SourceError(f"cannot read the run's job IDs from S3: {error}") from error
+        # The driving job's own output is the log --conductor-log follows.
+        job_ids.pop(CONDUCTOR_STAGE, None)
     if frontend_log is not None:
         job_ids.update(_job_ids_from_frontend_log(frontend_log))
     try:
@@ -492,7 +575,16 @@ def main(
     outer_pod = None
     sources: dict[str, list[str]] = {}
     pbs_jobs: dict[str, PbsJob] = {}
+    readers: dict[str, Reader] = {}
+    s3: tuple[S3Access, str] | None = None
     try:
+        if args.conductor_log:
+            try:
+                artifact_uri, access = s3_arguments_access(args)
+            except ValueError as error:
+                raise _SourceError(f"--conductor-log: {error}") from error
+            s3 = (access, run_prefix_uri(artifact_uri, args.run_id))
+            readers["conductor"] = partial(_conductor_log_reader, access=access, run_prefix=s3[1], follow=follow)
         if watch_kubernetes:
             outer_pod, sources = _kubernetes_sources(args, components, follow)
         frontend_log = _frontend_log(args, watch_pbs)
@@ -501,13 +593,13 @@ def main(
             # setup) is what --tail would cut off first.
             sources["frontend"] = ["tail", "-n", "+1", *(["-f"] if follow else []), str(frontend_log)]
         if watch_pbs:
-            pbs_jobs = _pbs_sources(args, runs_root, frontend_log)
+            pbs_jobs = _pbs_sources(args, runs_root, frontend_log, s3)
     except _SourceError as error:
         return fail(str(error))
 
     print(
         f"[watch] run={args.run_id} namespace={args.namespace} outer_pod={outer_pod or '-'} "
-        f"sources={','.join([*sources, *pbs_jobs])}",
+        f"sources={','.join([*sources, *readers, *pbs_jobs])}",
         flush=True,
     )
     try:
@@ -515,6 +607,7 @@ def main(
             sources,
             args.save,
             pbs_jobs=pbs_jobs,
+            readers=readers,
             tail=args.tail,
             follow=follow,
         )
