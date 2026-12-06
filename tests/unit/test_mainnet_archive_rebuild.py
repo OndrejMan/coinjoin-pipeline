@@ -56,7 +56,7 @@ def archive_oldest_file(worker, tmp_path, packed=True):
 def synchronized_and_pruned(worker, tmp_path, monkeypatch, events, packed=True):
     """One finished synchronization whose checkpoint pruned the archived blk00000.dat."""
     fake_components(worker, monkeypatch, events)
-    monkeypatch.setattr(worker, "reindex_core", lambda: events.append("reindex"))
+    monkeypatch.setattr(worker, "reindex_core", lambda dbcache_mb=None: events.append(("reindex", dbcache_mb)))
     synchronize(worker, "restore", "producer")
     archive_oldest_file(worker, tmp_path, packed)
     synchronize(worker, "blocksci", "checkpoint")
@@ -91,10 +91,20 @@ def test_an_empty_dataset_is_rebuilt_from_the_checkpoint_and_the_block_archive(w
     assert worker.reindex_marker.is_file()
     assert not [*worker.root.glob(".restore-*"), *worker.index.glob(".restore-*")]
 
-    # The producer reindexes Core once, offline, before it starts it with the network.
+    # The producer refuses Core before its reindex; the reindex job does it once, offline,
+    # with three quarters of its memory as cache, and the producer then goes online.
+    worker.stage = "producer"
+    with pytest.raises(ValueError, match="again as a reanalysis"):
+        mainnet_jobs.producer(worker)
+    worker.release_dataset()
+    events.clear()
+    synchronize(worker, "reindex")
+    assert events[0] == ("reindex", 768) and not worker.reindex_marker.exists()
+    reindexed = json.loads((worker.run / "reindex.json").read_text())
+    assert (reindexed["action"], reindexed["files"], reindexed["dbcache_mb"]) == ("reindexed", 1, 768)
     events.clear()
     synchronize(worker, "producer")
-    assert events[:2] == ["reindex", "online-core"] and not worker.reindex_marker.exists()
+    assert "online-core" in events and not any(isinstance(event, tuple) and event[0] == "reindex" for event in events)
     synchronize(worker, "blocksci", "checkpoint")
     assert "blocksci-config" in events
     assert json.loads((worker.run / "done.json").read_text())["run_id"] == "mainnet-sync-local-2"

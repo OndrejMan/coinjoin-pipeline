@@ -228,6 +228,7 @@ class PBSConfiguration(ConfigurationModel):
     unified_report: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     producer: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     restore: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
+    reindex: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     checkpoint: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     conductor: PBSConductorConfiguration = field(default_factory=PBSConductorConfiguration)
     pack: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
@@ -245,6 +246,11 @@ class MainnetSyncConfiguration(ConfigurationModel):
     backup_uri: str | None = option(None)
     blocks_uri: str | None = option(None)
     dumplings_uri: str | None = option(None)
+    # A reanalysis: build these parts again from the archived blocks (dumplings, index). The
+    # restore job deletes them from the multijob instead of refilling them from S3 and brings the
+    # pruned block files back, the reindex job reindexes Core, and the checkpoint replaces their
+    # backups, which stay until then.
+    rebuild: tuple[str, ...] = option(())
     core_image: str = option("ghcr.io/ondrejman/bitcoin-block-archive:latest")
     dumplings_image: str = option("ghcr.io/ondrejman/dumplings:latest")
     dbcache_mb: int = option(4096, minimum=1)

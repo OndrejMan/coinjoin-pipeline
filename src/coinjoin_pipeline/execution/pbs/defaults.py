@@ -41,6 +41,9 @@ DEFAULT_RESOURCES = {
 MAINNET_SYNC_RESOURCES = {
     # A real restore peaked at 0.5 GB (job 25654654); download and unpack share the CPUs.
     "restore": PBSResources(2, "2gb", "20gb", "12:00:00"),
+    # Submitted only with mainnet.rebuild (a reanalysis): Core reindexes the block files the
+    # restore job brought back from the archive, with three quarters of the memory as cache.
+    "reindex": PBSResources(8, "32gb", "20gb", "48:00:00"),
     # Core and Dumplings share it: job 25654655 exceeded 8 GB with mainnet.dbcache_mb 4096,
     # so the cache stays at 4096 MB and the rest is Dumplings' headroom.
     "producer": PBSResources(2, "16gb", "20gb", "24:00:00"),

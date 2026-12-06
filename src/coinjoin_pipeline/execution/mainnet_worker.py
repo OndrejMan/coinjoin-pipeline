@@ -70,6 +70,7 @@ class Settings(TypedDict, total=False):
     backup_uri: str
     blocks_uri: str
     dumplings_uri: str
+    rebuild: list[str]
     index_backup_uri: str
     endpoint: str
     credentials: str
@@ -659,7 +660,7 @@ class Worker:
                 time.sleep(self.c["poll_seconds"])
         raise RuntimeError(f"Core failed to start: {last_line(self.logs / f'core-{self.stage}.log')}")
 
-    def reindex_core(self) -> None:
+    def reindex_core(self, dbcache_mb: int | None = None) -> None:
         """Rebuild Core's block index and chainstate offline from the block files on disk.
 
         Block files restored from the archive are unknown to the block index of a pruned
@@ -676,7 +677,7 @@ class Worker:
                 f"blk{missing:05d}.dat is missing, and Core's -reindex in prune mode would delete every "
                 "block file after it; restore the missing files from the block archive first"
             )
-        core = self.launch_core(self.core_command(True, extra=("-reindex", "-stopafterblockimport")))
+        core = self.launch_core(self.core_command(True, dbcache_mb, extra=("-reindex", "-stopafterblockimport")))
         while core.poll() is None:
             try:
                 info = self.rpc_info("getblockchaininfo")

@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 # Each job depends on the previous one.
 SYNC_STAGES = tuple(MAINNET_SYNC_RESOURCES)
+# What mainnet.rebuild may name: the parts built from the blocks.
+REBUILD_PARTS = frozenset({"dumplings", "index"})
 
 # Top-level settings mainnet-sync reads besides its mainnet.* and per-job pbs.<stage>.* groups.
 MAINNET_SYNC_OPTIONS = frozenset(
@@ -67,6 +69,9 @@ def configuration_errors(config: PipelineConfiguration) -> list[str]:
     errors.extend(_working_directory_errors(config))
     if any((config.stages.analysis, config.stages.blocksci, config.stages.mappings)):
         errors.append("mainnet-sync owns its jobs; omit stages.*")
+    unknown = sorted(set(config.mainnet.rebuild) - REBUILD_PARTS)
+    if unknown:
+        errors.append(f"mainnet.rebuild takes {', '.join(sorted(REBUILD_PARTS))}, not {', '.join(unknown)}")
     if config.mainnet.network == "bitcoin" and config.mainnet.scan_start_height is not None:
         errors.append("scan_start_height is only for isolated regtest validation")
     for stage in SYNC_STAGES:

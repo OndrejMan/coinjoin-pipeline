@@ -16,6 +16,10 @@ mainnet:
   backup_uri: s3://your-bucket/bitcoin-mainnet/core-checkpoint
   blocks_uri: s3://your-bucket/bitcoin-mainnet/blocks
   dumplings_uri: s3://your-bucket/bitcoin-mainnet/dumplings
+  # A reanalysis: build these parts again from the archived blocks; the restore job deletes them
+  # from the multijob and brings the pruned blocks back, the reindex job reindexes Core, and
+  # their old backups stay until the checkpoint replaces them.
+  # rebuild: [dumplings, index]
   # Use rebuilt images containing the changes in this workspace; pin them before deployment.
   core_image: ghcr.io/ondrejman/bitcoin-block-archive:latest
   dumplings_image: ghcr.io/ondrejman/dumplings:latest
@@ -24,8 +28,8 @@ mainnet:
 blocksci:
   index_dir: /scratch/multijob-brno/<login>/blocksci-mainnet
   index_backup_uri: s3://your-bucket/bitcoin-mainnet/blocksci-index
-# Five chained jobs: restore (fills an empty working dataset from S3, otherwise ends at
-# once), producer, blocksci, checkpoint (index backup, pruning and Core checkpoint) and
+# Six chained jobs: restore (fills an empty working dataset from S3, otherwise ends at
+# once), reindex (only after the restore brought pruned block files back), producer, blocksci, checkpoint (index backup, pruning and Core checkpoint) and
 # pack (compresses pruned block files in S3; the synchronization is done before it starts).
 # mainnet.clear_after_sync: true adds a sixth, clear, which empties the working dataset.
 pbs:
@@ -34,6 +38,12 @@ pbs:
     mem: 2gb
     scratch: 20gb
     walltime: '12:00:00'
+    multijob: brno
+  reindex:
+    ncpus: 8
+    mem: 32gb
+    scratch: 20gb
+    walltime: '48:00:00'
     multijob: brno
   producer:
     ncpus: 2

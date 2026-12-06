@@ -163,6 +163,8 @@ def render_restore_check(config: PipelineConfiguration) -> str:
         "state_uri": f"{required(config.mainnet.state_uri, 'mainnet.state_uri').rstrip('/')}-restore-check/{run_id}",
         "index_lock": None,
         "measure_download": True,
+        # It proves the backups restore, so it restores every part.
+        "rebuild": [],
     }
     return job_script(
         config,
@@ -182,7 +184,13 @@ def submit_sync(config: PipelineConfiguration) -> None:
     holds the dataset lock, so submission checks nothing there.
     """
     run_id = required(config.run_id, "run_id")
-    stages = SYNC_STAGES if config.mainnet.clear_after_sync else SYNC_STAGES[:-1]
+    # The reindex job is needed only by a reanalysis, which is known at submission; an ordinary
+    # synchronization does not wait in the queue for its large slot.
+    stages = tuple(
+        stage
+        for stage in SYNC_STAGES
+        if (stage != "reindex" or config.mainnet.rebuild) and (stage != "clear" or config.mainnet.clear_after_sync)
+    )
     scripts = {stage: render_sync(config, stage) for stage in stages}
     # Rendered first, so a bad Explorer setting refuses the whole submission before any qsub.
     explorer = explorer_job(config) if config.mainnet.explorer_run_id is not None else None

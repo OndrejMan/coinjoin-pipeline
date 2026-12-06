@@ -2,7 +2,8 @@
 # Real Core + Dumplings + archive -> local OpenPBS/Apptainer -> BlockSci,
 # verified MinIO backups, pruning, incremental update and checkpoint recovery,
 # then the restore job refilling an emptied working dataset and refusing a partial one,
-# and Dumplings and the index built again from the block archive once their backups are gone.
+# and Dumplings and the index built again from the block archive once their backups are gone,
+# then a reanalysis that names both parts and builds them again through the reindex job.
 # regtest mines a fixture; mainnet downloads public Bitcoin P2P data near target_height.
 # Existing images only. Never contacts MetaCentrum or CESNET S3.
 set -euo pipefail
@@ -25,7 +26,7 @@ fi
 # Independently bound a broken target-height implementation before it fills the runner.
 if [[ "$mode" == mainnet ]]; then
   max_data_mb=${MAINNET_TEST_MAX_DATA_MB:-262144}
-  generation_timeout=${MAINNET_TEST_GENERATION_TIMEOUT:-61200}
+  generation_timeout=${MAINNET_TEST_GENERATION_TIMEOUT:-72000}
 else
   max_data_mb=${MAINNET_TEST_MAX_DATA_MB:-8192}
   generation_timeout=${MAINNET_TEST_GENERATION_TIMEOUT:-1800}
@@ -332,7 +333,15 @@ cp "$work/data/sync/done.json" "$work/fifth-done.json"
 s5 rm 's3://local-mainnet-sync/dumplings/*' >/dev/null
 s5 rm 's3://local-mainnet-sync/index/*' >/dev/null
 s5 ls 's3://local-mainnet-sync/blocks/*' >"$work/blocks-before-rebuild.txt"
-run_generation "local-sync-$token-6" "$restore_target"
+# A synchronization without mainnet.rebuild would leave the reindex to no job and stop at the
+# producer, so the rebuild is a reanalysis.
+MAINNET_TEST_REBUILD=dumplings,index run_generation "local-sync-$token-6" "$restore_target"
 s5 ls 's3://local-mainnet-sync/blocks/*' >"$work/blocks-after-rebuild.txt"
 s5 cp s3://local-mainnet-sync/dumplings/manifest.json "$work/dumplings-manifest-rebuilt.json" >/dev/null
 "$python" "$repo/tests/support/mainnet_sync_e2e.py" rebuilt "$work" "$token" "$mode" "$restore_target"
+cp "$work/data/sync/done.json" "$work/sixth-done.json"
+# A reanalysis: both parts deleted on request and built again from the archived blocks after the
+# reindex job; their old backups stay until this run's checkpoint replaces them.
+MAINNET_TEST_REBUILD=dumplings,index run_generation "local-sync-$token-7" "$restore_target"
+s5 cp s3://local-mainnet-sync/dumplings/manifest.json "$work/dumplings-manifest-7.json" >/dev/null
+"$python" "$repo/tests/support/mainnet_sync_e2e.py" rebuild-requested "$work" "$token" "$mode" "$restore_target"

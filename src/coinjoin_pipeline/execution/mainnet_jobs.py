@@ -1,4 +1,4 @@
-"""The jobs of one mainnet synchronization, in their order: restore, producer, blocksci,
+"""The jobs of one mainnet synchronization, in their order: restore, reindex, producer, blocksci,
 checkpoint, pack and clear. Each is a function over its PBS job's ``Worker``.
 
 Working data are downloaded only by the restore job and only into an empty working
@@ -106,7 +106,7 @@ def raw_download(worker: Worker, name: str, uri: str, size: int) -> JsonObject:
     return raw
 
 
-def restore_missing(worker: Worker, backups: dict[str, str]) -> JsonObject | None:
+def restore_missing(worker: Worker, backups: dict[str, str], skip: frozenset[str] = frozenset()) -> JsonObject | None:
     """Refill Dumplings or the index, deleted on their own, beside the Core data that stayed.
 
     Core is never restored alone: the index resumes from the bytes of Core's block files,
@@ -121,7 +121,7 @@ def restore_missing(worker: Worker, backups: dict[str, str]) -> JsonObject | Non
     manifests = {
         name: worker.storage.cat_json(backups[name], timeout=120)
         for name, missing in absent.items()
-        if missing and worker.storage.exists(backups[name])
+        if missing and name not in skip and worker.storage.exists(backups[name])
     }
     if not manifests:
         return None
@@ -315,6 +315,32 @@ def restore_archived_blocks(worker: Worker) -> JsonObject | None:
     }
 
 
+def requested_rebuild(worker: Worker) -> frozenset[str]:
+    """The parts mainnet.rebuild names (dumplings, index)."""
+    return frozenset(worker.c.get("rebuild") or ())
+
+
+def discard_parts(worker: Worker, parts: frozenset[str]) -> None:
+    """Delete the parts mainnet.rebuild names from the working dataset; their S3 backups stay.
+
+    The restore job holds the dataset and the index write lock. Everything moves aside first,
+    so a killed job leaves only a .clear-* directory, which the next restore job removes.
+    """
+    trash = worker.root / f".clear-{worker.run_id}"
+    index_trash = worker.index / f".clear-{worker.run_id}"
+    moved = []
+    if "dumplings" in parts and worker.dumps.exists():
+        moved.append((worker.dumps, trash))
+    if "index" in parts:
+        moved += [(worker.index / name, index_trash) for name in INDEX_MEMBERS if (worker.index / name).exists()]
+        (worker.index / ".writing").unlink(missing_ok=True)
+    for path, destination in moved:
+        destination.mkdir(parents=True, exist_ok=True)
+        path.rename(destination / path.name)
+    shutil.rmtree(trash, ignore_errors=True)
+    shutil.rmtree(index_trash, ignore_errors=True)
+
+
 def finish_rebuild(worker: Worker, blocks: JsonObject | None, refilled: JsonObject | None, **core: object) -> None:
     """Record a restore that left Dumplings or the index to be built again from the blocks."""
     refilled = refilled or {}
@@ -369,6 +395,11 @@ def restore(worker: Worker) -> None:
     leftovers = (".restore-*", ".clear-*")
     for leftover in (path for base in (worker.root, worker.index) for name in leftovers for path in base.glob(name)):
         shutil.rmtree(leftover)
+    # A reanalysis: the named parts are built again from the blocks, never refilled from S3.
+    rebuild = requested_rebuild(worker)
+    if rebuild:
+        worker.progress("rebuild-discard", parts=sorted(rebuild))
+        discard_parts(worker, rebuild)
     present = worker.dataset_members()
     unfinished = (worker.index / ".writing").exists()
     backups = {
@@ -380,7 +411,7 @@ def restore(worker: Worker) -> None:
         )
     }
     if present and not unfinished:
-        refilled = restore_missing(worker, backups)
+        refilled = restore_missing(worker, backups, rebuild)
         if any(missing_parts(worker).values()):
             blocks = restore_archived_blocks(worker)
             if blocks is not None:
@@ -396,7 +427,8 @@ def restore(worker: Worker) -> None:
         name: worker.storage.cat_json(uri, timeout=120) if worker.storage.exists(uri) else None
         for name, uri in backups.items()
     }
-    found = {name: value for name, value in manifests.items() if value is not None}
+    # A part to build again is not taken from its backup, which stays until the checkpoint.
+    found = {name: value for name, value in manifests.items() if value is not None and name not in rebuild}
     missing = sorted(backups.keys() - found.keys())
     if not found:
         if unfinished:
@@ -419,7 +451,7 @@ def restore(worker: Worker) -> None:
             raise ValueError(
                 "S3 lacks the backups " + ", ".join(missing) + f" and the block archive cannot replace them: {error}"
             ) from error
-        refilled = restore_missing(worker, backups)
+        refilled = restore_missing(worker, backups, rebuild)
         finish_rebuild(worker, restore_archived_blocks(worker), refilled, backup=backups["core"], part=core)
         return
     core, index, dumplings = found["core"], found["index"], found["dumplings"]
@@ -500,6 +532,82 @@ def restore(worker: Worker) -> None:
     )
 
 
+def memory_mb(value: str) -> int:
+    """A PBS memory request such as 32gb or 512mb in MiB."""
+    match = re.fullmatch(r"(\d+)([kmgt]?b)", value.strip().lower())
+    if match is None:
+        raise ValueError("Unreadable PBS memory request: " + value)
+    scale = {"b": 1 / 1024**2, "kb": 1 / 1024, "mb": 1, "gb": 1024, "tb": 1024**2}[match.group(2)]
+    return int(int(match.group(1)) * scale)
+
+
+def generation_reference(worker: Worker) -> JsonObject | None:
+    """Height and hash of the last generation Core held: its ready record, else its Core checkpoint."""
+    try:
+        ready = read_json(worker.root / "current-ready.json")
+    except (OSError, ValueError):
+        ready = {}
+    if is_count(ready.get("height")) and is_sha256(ready.get("hash")):
+        return ready
+    manifest = worker.c["backup_uri"].rstrip("/") + "/manifest.json"
+    if worker.storage.exists(manifest):
+        backup = worker.storage.cat_json(manifest, timeout=120)
+        if is_count(backup.get("height")) and is_sha256(backup.get("hash")):
+            return backup
+    return None
+
+
+def reindex(worker: Worker) -> None:
+    """Job 1: reindex Core over the block files the restore job brought back from the archive.
+
+    Core's block index still records those files as pruned, so Core rebuilds its block index,
+    chainstate and undo data from them, offline, before the producer starts it. Submitted only
+    with mainnet.rebuild; when that restore found nothing to bring back (no reindex marker), the
+    job ends at once. Its own
+    PBS budget and memory record keep the reindex apart from the Dumplings scan, and a failed
+    producer keeps the finished reindex.
+    """
+    worker.stage = "reindex"
+    worker.acquire_dataset()
+    if not worker.reindex_marker.exists():
+        worker.progress("complete", state="done", action="skipped")
+        worker.complete({"run_id": worker.run_id, "action": "skipped"})
+        return
+    restored = read_json(worker.reindex_marker)
+    # Core is the job's only process; the rest of the memory is its cache.
+    dbcache = max(450, memory_mb(worker.c["pbs_resources"]["mem"]) * 3 // 4)
+    started, cpu = time.monotonic(), sum(os.times()[:4])
+    worker.progress("core-reindex", dbcache_mb=dbcache)
+    worker.reindex_core(dbcache)
+    seconds, cpu_seconds = round(time.monotonic() - started, 1), round(sum(os.times()[:4]) - cpu, 1)
+    worker.start_core(True, dbcache_mb=min(1024, worker.c["dbcache_mb"]))
+    frozen = worker.settled_chain()
+    reference = generation_reference(worker)
+    if reference is not None and (
+        frozen["blocks"] < reference["height"] or worker.rpc("getblockhash", str(reference["height"])) != reference["hash"]
+    ):
+        raise ValueError(
+            f"The reindexed chain ends at {frozen['blocks']} without the last generation's block "
+            f"{reference['height']} {reference['hash']}"
+        )
+    worker.stop_core()
+    worker.reindex_marker.unlink()
+    result = {
+        "run_id": worker.run_id,
+        "action": "reindexed",
+        "height": frozen["blocks"],
+        "hash": frozen["bestblockhash"],
+        "files": restored.get("files"),
+        "bytes": restored.get("bytes"),
+        "seconds": seconds,
+        "cpu_seconds": cpu_seconds,
+        "dbcache_mb": dbcache,
+        "host": socket.gethostname(),
+    }
+    worker.progress("complete", state="done", **{key: value for key, value in result.items() if key != "run_id"})
+    worker.complete(result)
+
+
 def require_complete_dataset(worker: Worker) -> None:
     """Refuse a partly lost working dataset before Core starts.
 
@@ -538,12 +646,12 @@ def producer(worker: Worker) -> None:
     worker.stage = "producer"
     worker.acquire_dataset()
     require_complete_dataset(worker)
-    atomic_json(worker.root / "current-ready.json", {"run_id": worker.run_id, "state": "preparing"})
     if worker.reindex_marker.exists():
-        # Block files back from the archive; Core's block index still has them as pruned.
-        worker.progress("core-reindex")
-        worker.reindex_core()
-        worker.reindex_marker.unlink()
+        raise ValueError(
+            "Core still needs the reindex of the block files restored from the archive; start the "
+            "synchronization again as a reanalysis (mainnet.rebuild), whose reindex job does it"
+        )
+    atomic_json(worker.root / "current-ready.json", {"run_id": worker.run_id, "state": "preparing"})
     worker.progress("core-startup")
     worker.start_core(False)
     info = worker.synchronize_core()

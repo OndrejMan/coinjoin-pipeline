@@ -265,6 +265,10 @@ HELP = {
     "mainnet.backup_uri": "S3 prefix of the Core checkpoint backup",
     "mainnet.blocks_uri": "S3 prefix of the bitcoin-block-archive the producer writes",
     "mainnet.dumplings_uri": "S3 prefix of the published Dumplings Scanner/ copy and its manifest",
+    "mainnet.rebuild": (
+        "parts to build again from the archived blocks (a reanalysis): dumplings, index or both; "
+        "their S3 backups stay until the checkpoint replaces them"
+    ),
     "mainnet.core_image": "image running Bitcoin Core and the block archiver",
     "mainnet.dumplings_image": "image running the Dumplings scanner",
     "mainnet.dbcache_mb": "Core -dbcache in MB; at most a quarter of the producer job's memory, Dumplings needs the rest",

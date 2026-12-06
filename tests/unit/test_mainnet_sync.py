@@ -75,6 +75,7 @@ def test_restore_check_never_touches_the_working_dataset_or_sync_state(config):
 def test_every_script_is_self_contained_and_syntactically_valid(config):
     locks = {
         "restore": "exclusive",
+        "reindex": None,
         "blocksci": "exclusive",
         "checkpoint": "shared",
         "producer": None,
@@ -168,7 +169,8 @@ def test_jobs_are_chained_in_order(config, monkeypatch):
         mainnet_sync, "submit_pbs_job", lambda job, _dry: calls.append(job) or f"{100 + len(calls)}.local"
     )
     mainnet_sync.submit_sync(replace(config, mainnet=replace(config.mainnet, clear_after_sync=True)))
-    assert [job.stage for job in calls] == [f"mainnet-{stage}" for stage in mainnet_sync.SYNC_STAGES]
+    # An ordinary synchronization has no reindex job; a reanalysis puts it right after the restore.
+    assert [job.stage for job in calls] == [f"mainnet-{stage}" for stage in mainnet_sync.SYNC_STAGES if stage != "reindex"]
     assert [job.dependencies for job in calls] == [
         (),
         ("101.local",),

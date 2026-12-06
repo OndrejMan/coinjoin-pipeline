@@ -52,6 +52,8 @@ def configuration(work: Path, endpoint: str, run: str, mode: str, target: int) -
             "blocks_uri": "s3://local-mainnet-sync/blocks",
             "dumplings_uri": "s3://local-mainnet-sync/dumplings",
             "backup_uri": "s3://local-mainnet-sync/core",
+            # A reanalysis names the parts to build again (MAINNET_TEST_REBUILD=dumplings,index).
+            "rebuild": [part for part in os.environ.get("MAINNET_TEST_REBUILD", "").split(",") if part],
         },
         "blocksci": {
             "index_dir": str(work / "index"),
@@ -65,6 +67,14 @@ def configuration(work: Path, endpoint: str, run: str, mode: str, target: int) -
                 "scratch": "2gb",
                 "scratch_type": "local",
                 "walltime": "01:00:00" if mode == "mainnet" else "00:20:00",
+            },
+            # A reindex only when the restore job brought block files back from the archive.
+            "reindex": {
+                "ncpus": 2,
+                "mem": "8gb" if mode == "mainnet" else "2gb",
+                "scratch": "2gb",
+                "scratch_type": "local",
+                "walltime": "03:00:00" if mode == "mainnet" else "00:20:00",
             },
             "producer": {
                 "ncpus": 2,
@@ -312,6 +322,10 @@ def check_rebuilt(work: Path, token: str, mode: str, target: int) -> dict:
     check_height(done, mode, target)
     assert done["height"] == fifth["height"] and done["hash"] == fifth["hash"]
     assert producer["state"] == "done" and not (work / "data/core-reindex.json").exists()
+    reindexed = read_json(work / "data/sync/reindex.json")
+    assert reindexed["run_id"] == run, reindexed
+    # Only block files brought back from the archive leave the reindex job work.
+    assert reindexed["action"] == ("reindexed" if requires_block_archive(work, mode) else "skipped"), reindexed
     # A new scan from the first height and a new index of the whole history, at the same tip.
     dumplings = read_json(work / "dumplings-manifest-rebuilt.json")
     index = read_json(work / "index/manifest.json")
@@ -323,6 +337,40 @@ def check_rebuilt(work: Path, token: str, mode: str, target: int) -> dict:
     assert before and not changed, f"Block files archived again after the rebuild: {changed}"
     assert not (work / "data/.sync-active").exists()
     return {"rebuilt_from_archive": restore["blocks"], "rebuilt_height": done["height"]}
+
+
+def check_rebuild_requested(work: Path, token: str, mode: str, target: int) -> dict:
+    """The seventh run built Dumplings and the index again on request: the restore job deleted
+    them and brought the pruned blocks back, the reindex job reindexed Core, and the checkpoint
+    replaced both backups."""
+    sixth = read_json(work / "sixth-done.json")
+    restore = read_json(work / "data/sync/restore.json")
+    reindexed = read_json(work / "data/sync/reindex.json")
+    producer = read_json(work / "data/sync/producer.json")
+    done = read_json(work / "data/sync/done.json")
+    run = f"local-sync-{token}-7"
+    assert restore["run_id"] == reindexed["run_id"] == done["run_id"] == run
+    assert (restore["action"], restore["rebuilt"]) == ("rebuilt-from-archive", ["dumplings", "index"]), restore
+    if requires_block_archive(work, mode):
+        assert restore["blocks"]["files"] > 0 and reindexed["action"] == "reindexed", (restore, reindexed)
+    check_height(done, mode, target)
+    assert done["height"] >= sixth["height"]
+    dumplings = read_json(work / "dumplings-manifest-7.json")
+    index = read_json(work / "index/manifest.json")
+    assert dumplings["run_id"] == index["run_id"] == run
+    assert dumplings["last_processed_height"] == index["exported_max_block"] == done["height"]
+    # Every job records its real memory; Core runs through the reindex and the producer jobs.
+    for job in (reindexed, producer):
+        peaks = job.get("memory_peaks") or {}
+        assert any(values.get("bitcoind_rss_anon", 0) > 0 for values in peaks.values()), (job["stage"], peaks)
+    return {
+        "rebuild_requested": {
+            "height": done["height"],
+            "reindex_seconds": reindexed.get("seconds"),
+            "reindex_memory_peaks": reindexed["memory_peaks"],
+            "producer_memory_peaks": producer["memory_peaks"],
+        }
+    }
 
 
 def main() -> None:
@@ -338,6 +386,7 @@ def main() -> None:
         "refused": ("work", "token"),
         "cleared": ("work", "token"),
         "rebuilt": ("work", "token", "mode", "target"),
+        "rebuild-requested": ("work", "token", "mode", "target"),
         "diagnostics": ("work", "result", "mode", "status"),
     }.items():
         command = sub.add_parser(action)
@@ -365,6 +414,9 @@ def main() -> None:
     elif args.action == "rebuilt":
         record(work, check_rebuilt(work, args.token, args.mode, args.target))
         print(f"PASS: {args.mode} Dumplings and BlockSci index rebuilt from the block archive")
+    elif args.action == "rebuild-requested":
+        record(work, check_rebuild_requested(work, args.token, args.mode, args.target))
+        print(f"PASS: {args.mode} Dumplings and the index built again on request through the reindex job")
     elif args.action == "refused":
         record(work, check_refused(work, args.token))
         print("PASS: a partial working dataset is refused before Core starts")
