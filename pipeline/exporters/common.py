@@ -11,7 +11,6 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from exporters.image_provenance import inspect_image
 
 if TYPE_CHECKING:
     from exporters.report_types import IORecord, TransactionMetrics
@@ -22,7 +21,7 @@ JsonValue = object
 # are typed in exporters.report_types instead.
 JsonObject = dict
 
-SCHEMA_VERSION = "3.2"
+SCHEMA_VERSION = "3.3"
 EMULATOR_DATA_SCHEMA_VERSION = "1.0"
 SATS_IN_BTC = 100_000_000
 DEFAULT_FIRST_WASABI2_BLOCK = 0
@@ -68,13 +67,6 @@ def canonical_json(data: JsonValue) -> str:
 
 def sha256_json(data: JsonValue) -> str:
     return hashlib.sha256(canonical_json(data).encode("utf-8")).hexdigest()
-
-
-def first_present(*values: str | None) -> str | None:
-    for value in values:
-        if value is not None and value != "":
-            return value
-    return None
 
 
 # Bytecode and caches are excluded from the staged upload, so hashing them would
@@ -124,13 +116,6 @@ def digest_from_reference(image: str | None) -> str | None:
     if image and "@sha256:" in image:
         return f"sha256:{image.rsplit('@sha256:', 1)[1]}"
     return None
-
-
-def docker_image_digest(image: str | None) -> str | None:
-    if not image:
-        return None
-    provenance = inspect_image(image)
-    return provenance.repo_digest or provenance.image_id
 
 
 def nested_get(data: Mapping[str, object] | None, path: tuple[str, ...]) -> JsonValue:

@@ -674,7 +674,6 @@ def render_run_manifest(report: JsonObject) -> list[str]:
     detector = manifest.get("detector") or {}
     images = manifest.get("images") or {}
     image_digests = manifest.get("image_digests") or {}
-    commits = manifest.get("source_commits") or {}
     trees = manifest.get("source_trees") or {}
     comparison = report.get("run_manifest_comparison") or {}
 
@@ -694,7 +693,6 @@ def render_run_manifest(report: JsonObject) -> list[str]:
                 ["coinjoin type", execution.get("coinjoin_type")],
                 ["detector", json.dumps(detector, sort_keys=True)],
                 *image_rows,
-                ["coinjoin-emulator commit", commits.get("coinjoin_emulator")],
                 ["exporters tree sha256", trees.get("exporters_sha256")],
             ],
             key="field",

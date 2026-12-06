@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import platform
 import signal
 import sys
 from contextlib import contextmanager
@@ -18,7 +16,7 @@ from .configuration import (
     replace_path,
 )
 from .images import Images, resolve_images
-from .paths import EXPORTERS_ROOT, default_runs_root, scenarios_dir
+from .paths import default_runs_root
 from .runs import run_id_for
 from .storage.s3 import (
     validate_artifact_uri,
@@ -129,53 +127,26 @@ def selected_run_dir(config: PipelineConfiguration) -> Path | None:
     return config.runs_path / config.run_id if config.run_id else None
 
 
-def host_environment(config: PipelineConfiguration, images: Images, reproduction: str) -> dict[str, str]:
-    """Variables the launched stages read, set only while the run executes."""
-    root = config.runs_path
-    environment = {
-        "EXPORTERS_DIR": str(EXPORTERS_ROOT),
-        "SCENARIOS_DIR": str(scenarios_dir()),
-        "NOTEBOOKS_DIR": str(root / ".notebooks"),
-        "EMULATION_LOGS_DIR": str(root),
-        "BLOCKSCI_LAUNCH_JUPYTER": os.environ.get("BLOCKSCI_LAUNCH_JUPYTER") or "0",
-        "COINJOIN_EMULATOR_IMAGE": images.emulator,
-        "COINJOIN_ANALYSIS_IMAGE": images.coinjoin_analysis,
-        "BLOCKSCI_IMAGE": images.blocksci,
-        "MAPPINGS_ENUMERATOR_IMAGE": images.mappings,
-        "SAKE_IMAGE": images.sake,
-        "REPRODUCTION_COMMAND": reproduction,
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    if config.run_id:
-        environment["PIPELINE_RUN_ID"] = config.run_id
-    if config.engine == "joinmarket" and platform.machine() in {"arm64", "aarch64"}:
-        environment["COINJOIN_EMULATOR_DOCKER_PLATFORM"] = (
-            os.environ.get("COINJOIN_EMULATOR_DOCKER_PLATFORM") or "linux/amd64"
-        )
-    return environment
-
-
 @dataclass(frozen=True)
 class RunContext:
     config: PipelineConfiguration
     images: Images
-    environment: dict[str, str]
     run_dir: Path | None
 
     @classmethod
-    def prepare(cls, config: PipelineConfiguration, reproduction: str) -> RunContext:
+    def prepare(cls, config: PipelineConfiguration) -> RunContext:
         config, images = resolve_run_images(resolve_configuration(config))
-        return cls(config, images, host_environment(config, images, reproduction), selected_run_dir(config))
+        return cls(config, images, selected_run_dir(config))
 
     @contextmanager
     def activate(self):
+        """Run without writing bytecode into the exporters this checkout stages; restore the
+        signal handlers and release the locks afterwards."""
         from .execution.locks import close_locks
 
-        previous = dict(os.environ)
         previous_bytecode = sys.dont_write_bytecode
         sys.dont_write_bytecode = True
         handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
-        os.environ.update(self.environment)
         try:
             yield
         finally:
@@ -183,5 +154,3 @@ class RunContext:
             sys.dont_write_bytecode = previous_bytecode
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)
-            os.environ.clear()
-            os.environ.update(previous)

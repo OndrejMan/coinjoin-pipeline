@@ -196,7 +196,6 @@ def test_combined_blocksci_and_report_jobs_run_the_stage_worker() -> None:
     assert "#PBS -l select=1:ncpus=2:mem=8gb:scratch_ssd=10gb" in report
     settings = json.loads(embedded_file(blocksci, "settings.json"))
     assert (settings["stage"], settings["job"], settings["command"]) == ("blocksci", "blocksci", "analyze")
-    assert settings["include_report"] is True and settings["export_analysis"] is False
     assert (settings["ncpus"], settings["image_name"]) == (8, "docker://blocksci")
     assert settings["log_prefix"] == "s3://bucket/runs/run-1/logs"
     # Every stage uploads its whole output, so PBS need not copy the output file back.
@@ -831,20 +830,6 @@ def test_s3_emulation_job_name_is_unique_and_dns_safe() -> None:
     assert len(long_name) <= 63
     assert not long_name.endswith("-")
     assert long_name == long_name.lower()
-
-
-@pytest.mark.parametrize("include_report,export_analysis", [(False, False), (False, True), (True, False)])
-def test_combined_blocksci_job_publishes_only_the_requested_outputs(include_report, export_analysis) -> None:
-    script = render_blocksci_s3_pbs(
-        **COMMON,
-        image="docker://blocksci",
-        command="parse",
-        include_report=include_report,
-        export_analysis=export_analysis,
-    )
-
-    settings = json.loads(embedded_file(script, "settings.json"))
-    assert (settings["include_report"], settings["export_analysis"]) == (include_report, export_analysis)
 
 
 def test_rollback_reports_jobs_it_could_not_cancel(

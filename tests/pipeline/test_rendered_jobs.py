@@ -168,7 +168,7 @@ def render(arguments: list[str], tmp_path: Path) -> dict:
         "ghcr.io/example/unified-report:fixed",
     ]
     arguments = [*arguments, *fixed_images, "--runs-root", str(tmp_path), "--dry-run"]
-    config = RunContext.prepare(load_configuration(arguments), "test").config
+    config = RunContext.prepare(load_configuration(arguments)).config
     scripts: dict[str, str] = {}
 
     def record(job, _dry_run):

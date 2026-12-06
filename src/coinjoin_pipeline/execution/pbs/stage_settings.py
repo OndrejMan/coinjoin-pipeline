@@ -179,9 +179,6 @@ class IndexWriterSettings(CommandSettings):
 class BlocksciSettings(IndexWriterSettings):
     """The combined parse and analysis of an emulation."""
 
-    include_report: bool
-    export_analysis: bool
-
 
 class PersistentJobSettings(TypedDict):
     """A job over an index: None when it uses the S3 cache instead of a persistent index."""

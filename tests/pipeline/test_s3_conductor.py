@@ -37,7 +37,7 @@ FULL_RUN = {
 def full_run(tmp_path: Path, overrides=None) -> PipelineConfiguration:
     """A full-run as the orchestrator gets it: defaults resolved and every image named."""
     config = emulation_args(tmp_path, {**FULL_RUN, "runs_root": str(tmp_path / "runs"), **(overrides or {})})
-    return RunContext.prepare(config, "cjp run experiment.yaml").config
+    return RunContext.prepare(config).config
 
 
 def script(tmp_path: Path, **overrides) -> str:
@@ -69,7 +69,7 @@ def test_the_bundled_experiment_carries_what_the_file_set_and_what_the_launcher_
     assert experiment["images"]["unified_report"] == args.images.unified_report
     assert experiment["pbs"]["blocksci_image"] == args.pbs.blocksci_image
     # What the bundle holds decodes to the same run as the launcher's configuration.
-    decoded = RunContext.prepare(PipelineConfiguration.from_mapping(experiment), "cjp run experiment.yaml").config
+    decoded = RunContext.prepare(PipelineConfiguration.from_mapping(experiment)).config
     assert decoded.images == args.images
     assert decoded.stages == args.stages
     assert decoded.kubernetes.namespace == "shared-ns"

@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 import sys
 import tempfile
 import types
@@ -469,30 +468,6 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertIn("## Coverage", markdown)
         self.assertIn("[100, 200)", markdown)
 
-    def test_run_manifest_records_reproduction_command(self):
-        with mock.patch.dict(
-            os.environ,
-            {"REPRODUCTION_COMMAND": "./runIt.sh run examples/joinmarket.yaml"},
-        ):
-            manifest = build_run_manifest(
-                Path("/tmp/run"),
-                None,
-                Detector(
-                    "joinmarket",
-                    min_input_count=1,
-                    first_wasabi2_block=0,
-                    joinmarket_detector="definite",
-                    joinmarket_min_base_fee=5000,
-                    joinmarket_percentage_fee=0.00004,
-                    joinmarket_max_depth=200000,
-                ),
-                "joinmarket",
-            )
-        self.assertEqual(
-            manifest["execution"]["reproduction_command"],
-            "./runIt.sh run examples/joinmarket.yaml",
-        )
-
     def test_parse_args_rejects_removed_test_values(self):
         with self.assertRaises(SystemExit):
             parse_args(["--run-dir", "run", "--test-values"])
@@ -550,8 +525,6 @@ class UnifiedReportTest(unittest.TestCase):
                 "uploader@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "--unified-report-image",
                 "python:3.12-slim-bookworm",
-                "--emulator-git-commit",
-                "abc123",
             ]
         )
 
@@ -563,7 +536,6 @@ class UnifiedReportTest(unittest.TestCase):
             "uploader@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         )
         self.assertEqual(args.unified_report_image, "python:3.12-slim-bookworm")
-        self.assertEqual(args.emulator_git_commit, "abc123")
 
     def test_run_manifest_comparison_reports_changed_provenance(self):
         previous = build_run_manifest(
@@ -579,7 +551,6 @@ class UnifiedReportTest(unittest.TestCase):
                 joinmarket_max_depth=200000,
             ),
             "joinmarket",
-            emulator_git_commit="old-commit",
             images=ReportImages(
                 references={
                     "blocksci": "blocksci:old",
@@ -602,7 +573,6 @@ class UnifiedReportTest(unittest.TestCase):
                 joinmarket_max_depth=200000,
             ),
             "joinmarket",
-            emulator_git_commit="old-commit",
             images=ReportImages(
                 references={
                     "blocksci": "blocksci:new",

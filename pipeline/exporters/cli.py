@@ -63,7 +63,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--network", default=None, help="Network name recorded for external-chain reports.")
     parser.add_argument("--output-name", default=REPORT_JSON)
-    parser.add_argument("--emulator-git-commit", default=os.environ.get("COINJOIN_EMULATOR_GIT_COMMIT"))
     parser.add_argument(
         "--cluster-output-dir",
         type=Path,
@@ -179,7 +178,6 @@ def assemble_report(args: argparse.Namespace) -> int:
         subset_matching=analysis.get("subset_matching"),
         engine=args.engine,
         images=ReportImages.from_args(args),
-        emulator_git_commit=args.emulator_git_commit,
         previous_run_manifest=load_previous_run_manifest(output_path),
         integration_diagnostics=analysis["integration_diagnostics"],
         mode=args.mode,

@@ -674,7 +674,7 @@ def render_s3_emulation_resources(
             },
         },
     ]
-    # No Namespace: S3 mode requires kubernetes.reuse_namespace; the namespace must already exist.
+    # No Namespace: it must already exist; the pipeline never creates or deletes one.
     return json.dumps({"apiVersion": "v1", "kind": "List", "items": resources}, indent=2)
 
 

@@ -26,8 +26,7 @@ IMAGE_COMPONENTS: Tuple[ImageComponent, ...] = (
     "uploader",
     "unified_report",
 )
-# The images a local container runtime can inspect. Kubernetes and Singularity pull the
-# uploader and the PBS report image, so `docker image inspect` would always fail on them.
+# The images that produce the analysis; its integration diagnostics check their identity.
 INSPECTED_IMAGE_COMPONENTS: Tuple[ImageComponent, ...] = ("blocksci", "coinjoin_analysis", "coinjoin_emulator")
 # The producers an analysis records; the report stage resolves its own image.
 PRODUCER_IMAGE_COMPONENTS: Tuple[ImageComponent, ...] = (*INSPECTED_IMAGE_COMPONENTS, "uploader")

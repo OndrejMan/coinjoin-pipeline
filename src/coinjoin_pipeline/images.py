@@ -110,14 +110,6 @@ def resolve_images(
     return Images(**resolved)
 
 
-def default_image(component: str, registry: str | None = None) -> str:
-    """The released image of one component in that registry, resolved when it is needed.
-
-    A module constant would fix the registry at import, before a configuration names one.
-    """
-    return f"{image_names(registry)[component]}:{DEFAULT_VERSION}"
-
-
 def read_image_lock(name: str) -> str:
     """Read a committed image reference from the checkout's container/ dir."""
     path = CONTAINER_ROOT / name

@@ -146,7 +146,7 @@ def start_host_manifest(
         effective_images=context.images.as_dict(),
         user_arguments=original,
         configuration=effective,
-        environment=environment_snapshot({**os.environ, **context.environment}),
+        environment=environment_snapshot(os.environ),
         user_command=reproduction,
         working_directory=str(Path.cwd()),
     )
@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             if result is not None:
                 return result
         reproduction = reproduction_command(original)
-        context = RunContext.prepare(load_configuration(original), reproduction)
+        context = RunContext.prepare(load_configuration(original))
         config = context.config
         errors = preflight_errors(context)
         if errors:

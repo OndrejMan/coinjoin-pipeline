@@ -250,7 +250,6 @@ def build_report(
     subset_matching: SubsetMatchingAnalysis | None = None,
     engine: str | None = None,
     images: ReportImages | None = None,
-    emulator_git_commit: str | None = None,
     previous_run_manifest: JsonObject | None = None,
     integration_diagnostics: JsonObject | None = None,
     mode: str = "emulator",
@@ -308,7 +307,6 @@ def build_report(
         detector,
         engine,
         images,
-        emulator_git_commit=emulator_git_commit,
         image_provenance=image_provenance,
     )
     run_manifest["mode"] = mode

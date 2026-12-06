@@ -92,7 +92,7 @@ def backend(monkeypatch, tmp_path):
             "stages.blocksci": True,
         }
         values.update(overrides or {})
-        return RunContext.prepare(PipelineConfiguration.from_paths(values), "test").config
+        return RunContext.prepare(PipelineConfiguration.from_paths(values)).config
 
     state.config = config
     yield state
@@ -191,8 +191,7 @@ def test_blocksci_resume_still_has_a_report_stage(backend):
     s3_submission.submit_s3_pbs_graph(backend.config({"stages.analysis": False}))
     assert [job.stage for job in backend.jobs] == ["blocksci", "unified-report"]
     assert backend.jobs[-1].dependencies == ("1.server",)
-    assert backend.rendered["render_blocksci_s3_pbs"]["include_report"] is False
-    assert backend.rendered["render_blocksci_s3_pbs"]["export_analysis"] is True
+    assert "--report" not in backend.rendered["render_blocksci_s3_pbs"]["command"]
 
 
 def test_reusable_chain_uses_parser_analysis_and_report_dependencies(backend):

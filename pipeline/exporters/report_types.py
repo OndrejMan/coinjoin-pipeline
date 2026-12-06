@@ -131,7 +131,6 @@ class ScenarioIdentity(TypedDict):
 class ExecutionManifest(TypedDict):
     engine: str
     coinjoin_type: str
-    reproduction_command: str | None
 
 
 class _ImageFields(TypedDict):
@@ -149,10 +148,6 @@ class ImageFields(_ImageFields, total=False):
     sake: str | None
 
 
-class SourceCommits(TypedDict):
-    coinjoin_emulator: str | None
-
-
 class SourceTrees(TypedDict):
     exporters_sha256: str | None
 
@@ -164,7 +159,6 @@ class _RunManifestFields(TypedDict):
     detector: DetectorManifest
     images: ImageFields
     image_digests: ImageFields
-    source_commits: SourceCommits
     source_trees: SourceTrees
 
 

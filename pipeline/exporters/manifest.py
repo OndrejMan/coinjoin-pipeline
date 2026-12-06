@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -10,9 +9,7 @@ from exporters.artifact_paths import report_input_files
 from exporters.common import (
     JsonObject,
     digest_from_reference,
-    docker_image_digest,
     file_sha256,
-    first_present,
     nested_get,
     to_json_text,
     tree_sha256,
@@ -41,7 +38,6 @@ MANIFEST_COMPARE_FIELDS = (
     ("image_digests.sake", ("image_digests", "sake")),
     ("mapping_parameters", ("mapping_parameters",)),
     ("sake_seed", ("sake_seed",)),
-    ("source_commits.coinjoin_emulator", ("source_commits", "coinjoin_emulator")),
 )
 
 
@@ -67,9 +63,7 @@ def resolve_manifest_images(
             reference = to_json_text(recorded.get("reference"))
             digest = to_json_text(recorded.get("repo_digest")) or digest_from_reference(reference)
         else:
-            digest = (
-                supplied_digests.get(component) or digest_from_reference(reference) or docker_image_digest(reference)
-            )
+            digest = supplied_digests.get(component) or digest_from_reference(reference)
         references[component] = reference
         digests[component] = digest
     return references, digests
@@ -81,7 +75,6 @@ def build_run_manifest(
     detector: Detector,
     engine: str | None = None,
     images: ReportImages | None = None,
-    emulator_git_commit: str | None = None,
     image_provenance: JsonObject | None = None,
 ) -> RunManifest:
     exporters_root = Path(__file__).resolve().parent
@@ -101,20 +94,14 @@ def build_run_manifest(
         "execution": {
             "engine": inferred_engine,
             "coinjoin_type": coinjoin_type,
-            "reproduction_command": os.environ.get("REPRODUCTION_COMMAND"),
         },
         "detector": detector.manifest(),
         "images": references,
         "image_digests": image_digests,
-        "source_commits": {
-            "coinjoin_emulator": first_present(
-                emulator_git_commit,
-                os.environ.get("COINJOIN_EMULATOR_GIT_COMMIT"),
-            ),
-        },
-        # The report container sees the exporters without their checkout's .git (a
-        # mount locally, a download from S3 on PBS), so no commit can be read there.
-        # The tree hash names the exact code that produced the report in every case.
+        # The report job downloads the exporters from S3 without their checkout's .git, so
+        # no commit can be read there; the tree hash names the exact code that produced the
+        # report. The emulator is named by its image digest, and the command and the pipeline
+        # commit of the launch are in the run's research_manifest.json.
         # Informational only — nothing branches on it.
         "source_trees": {
             "exporters_sha256": tree_sha256(exporters_root),

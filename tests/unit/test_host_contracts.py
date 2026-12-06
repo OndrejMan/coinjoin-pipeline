@@ -66,10 +66,10 @@ def test_local_build_preserves_explicit_and_environment_image_overrides(
     ):
         argv = ["--runs-root", str(tmp_path), "run", experiment(tmp_path), "--run-id", "custom-images"]
         assert main([*argv, "--local-build", "--emulator-image", "emulator:custom"]) == 0
-        env = execute.call_args.args[0].environment
-    assert env["COINJOIN_EMULATOR_IMAGE"] == "emulator:custom"
-    assert env["BLOCKSCI_IMAGE"] == "blocksci:env"
-    assert env["COINJOIN_ANALYSIS_IMAGE"] == "coinjoin-analysis:local"
+        images = execute.call_args.args[0].images
+    assert images.emulator == "emulator:custom"
+    assert images.blocksci == "blocksci:env"
+    assert images.coinjoin_analysis == "coinjoin-analysis:local"
 
 
 def test_local_build_rejects_invalid_image_overrides(tmp_path: Path) -> None:

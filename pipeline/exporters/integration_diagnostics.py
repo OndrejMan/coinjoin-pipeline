@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
@@ -13,7 +12,6 @@ from exporters.common import (
     safe_attr,
     to_json_text,
 )
-from exporters.image_provenance import inspect_image
 from exporters.normalization import is_coinbase_tx, iter_exported_blocks
 from exporters.parameters import INSPECTED_IMAGE_COMPONENTS, ReportImages
 
@@ -32,19 +30,6 @@ class BlocksciModule(Protocol):
     def Blockchain(self, config_path: str) -> Blockchain: ...
 
 
-def docker_image_provenance(image: str | None, runtime: str | None = None) -> JsonObject:
-    if not image:
-        return {"reference": image, "image_id": None, "repo_digest": None, "inspect_error": "image reference missing"}
-    runtime_command = runtime or os.environ.get("CONTAINER_RUNTIME") or "docker"
-    provenance = inspect_image(image, runtime_command)
-    return {
-        "reference": image,
-        "image_id": provenance.image_id,
-        "repo_digest": provenance.repo_digest,
-        "inspect_error": provenance.error,
-    }
-
-
 def build_image_diagnostics(
     images: dict[str, str | None],
     image_ids: dict[str, str | None] | None = None,
@@ -55,15 +40,12 @@ def build_image_diagnostics(
     diagnostics: dict[str, JsonObject] = {}
     problems: list[str] = []
 
-    # Only these can be inspected; the others reach the manifest through build_run_manifest.
+    # The producers of the analysis; the others reach the manifest through build_run_manifest.
+    # Nothing on a PBS node can inspect an image, so the identity is what the job was given:
+    # the digest of the pinned reference.
     for component in INSPECTED_IMAGE_COMPONENTS:
         reference = images.get(component)
-        supplied_id, supplied_digest = image_ids.get(component), image_digests.get(component)
-        # The host inspected the image before the run and passed what it found; only an
-        # image it knew nothing about is inspected here, where the runtime may be absent.
-        inspected = {} if supplied_id or supplied_digest else docker_image_provenance(reference)
-        image_id = supplied_id or to_json_text(inspected.get("image_id"))
-        repo_digest = supplied_digest or to_json_text(inspected.get("repo_digest"))
+        image_id, repo_digest = image_ids.get(component), image_digests.get(component)
         component_problems = []
         if not reference:
             component_problems.append("missing image reference")
@@ -74,9 +56,6 @@ def build_image_diagnostics(
             component_problems.append("missing image id")
         if not repo_digest:
             component_problems.append("missing repo digest")
-        inspect_error = inspected.get("inspect_error")
-        if inspect_error and not repo_digest:
-            component_problems.append(f"image inspect failed: {inspect_error}")
 
         status = "ok" if not component_problems else "not_ok"
         if component_problems:

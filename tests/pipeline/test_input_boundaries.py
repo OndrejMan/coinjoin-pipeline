@@ -175,9 +175,7 @@ def test_report_never_fills_producer_digest_from_current_host(tmp_path, monkeypa
     environment_prefix = "COINJOIN_UPLOADER" if component == "uploader" else component.upper()
     monkeypatch.setenv(environment_prefix + "_IMAGE_DIGEST", "sha256:" + "b" * 64)
     monkeypatch.setenv(environment_prefix + "_IMAGE", "image:other")
-    with mock.patch("exporters.manifest.docker_image_digest", return_value="sha256:" + "c" * 64) as inspect:
-        assert report_cli.main(["--run-dir", str(run)]) == 0
-    assert mock.call(reference) not in inspect.call_args_list
+    assert report_cli.main(["--run-dir", str(run)]) == 0
     manifest = json.loads((run / "coinjoinPipeline_data/unified_report.json").read_text())["run_manifest"]
     assert manifest["images"][component] == reference
     assert manifest["image_digests"][component] == producer_digest

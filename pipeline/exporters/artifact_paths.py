@@ -61,7 +61,6 @@ REPORT_MARKDOWN = "unified_report.md"
 LIQUIDITY_DATASET = "liquidity_dataset.json"
 LIQUIDITY_EVENTS_CSV = "liquidity_events.csv"
 REPORT_FILE = REPORT_DIR + "/" + REPORT_JSON
-REPORT_MARKDOWN_FILE = REPORT_DIR + "/" + REPORT_MARKDOWN
 EXPORTED_BLOCKS_DIR = EMULATOR_DATA_DIR + "/btc-node"
 #: One exported block below EXPORTED_BLOCKS_DIR: block_<height>.json.
 EXPORTED_BLOCK_GLOB = "block_*.json"
@@ -76,11 +75,6 @@ KUBERNETES_MARKER_DIR = ".k8s"
 INDEX_MANIFEST_COPY = "blocksci-index-manifest.json"
 INDEX_BACKUP_MANIFEST_COPY = "blocksci-index-backup.json"
 
-# A run the emulator has finished. The host writes RUN_MANIFEST before the
-# emulator starts, so the manifest alone must not count here.
-EMULATION_MARKERS = (SCENARIO_FILE,)
-# Anything `runs list` shows, including external runs that hold only a manifest.
-CATALOG_MARKERS = (RUN_MANIFEST, EMULATOR_DIR, BLOCKSCI_DIR)
 # Files the unified report is derived from, besides the false-positive
 # sidecars. The report records their SHA-256, so a later change to any of them
 # marks the report stale.

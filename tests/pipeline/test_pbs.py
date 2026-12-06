@@ -287,7 +287,7 @@ class PBSTemplateTest(unittest.TestCase):
 
 
 
-    def test_blocksci_pbs_command_contains_parser_and_report(self):
+    def test_blocksci_pbs_command_parses_and_detects_without_the_report(self):
         run_dir = Path("/storage/run-a")
         command = blocksci_pbs_command(
             run_dir.name,
@@ -305,7 +305,8 @@ class PBSTemplateTest(unittest.TestCase):
             )[0],
         )
         self.assertIn("worker.py run", command)
-        self.assertIn("--report" if "worker.py run" in command else "worker.py report", command)
+        self.assertNotIn("--report", command)
+        self.assertNotIn("--script", command)
         self.assertIn(
             "PYTHONPATH=/blocksci/.venv/lib/python3.8/site-packages:/mnt/blocksci/blockscipy /usr/bin/python3",
             command,
@@ -313,49 +314,7 @@ class PBSTemplateTest(unittest.TestCase):
         self.assertIn("--run-dir /runs/emulation/logs/run-a", command)
         self.assertIn("--coinjoin-type joinmarket", command)
 
-    def test_blocksci_pbs_command_runs_custom_script_before_report(self):
-        command = blocksci_pbs_command(
-            "run-a",
-            resolve_run_images(
-                PipelineConfiguration.from_paths(
-                    {
-                        "coinjoin_type": "joinmarket",
-                        "min_input_count": 1,
-                        "joinmarket.detector": "definite",
-                        "joinmarket.min_base_fee": 5000,
-                        "joinmarket.percentage_fee": 4e-05,
-                        "joinmarket.max_depth": 200000,
-                    }
-                )
-            )[0],
-            blocksci_script="/runs/emulation/logs/run-a/.pipeline/blocksci-script.py",
-        )
-
-        self.assertIn("--script /runs/emulation/logs/run-a/.pipeline/blocksci-script.py", command)
-        self.assertIn("--report", command)
-
-    def test_blocksci_pbs_command_can_defer_report(self):
-        command = blocksci_pbs_command(
-            "run-a",
-            resolve_run_images(
-                PipelineConfiguration.from_paths(
-                    {
-                        "coinjoin_type": "joinmarket",
-                        "min_input_count": 1,
-                        "joinmarket.detector": "definite",
-                        "joinmarket.min_base_fee": 5000,
-                        "joinmarket.percentage_fee": 4e-05,
-                        "joinmarket.max_depth": 200000,
-                    }
-                )
-            )[0],
-            include_report=False,
-        )
-
-        self.assertIn("worker.py run", command)
-        self.assertNotIn("--report", command)
-
-    def test_blocksci_pbs_command_can_persist_analysis_for_lightweight_report(self):
+    def test_blocksci_pbs_command_keeps_the_default_input_threshold(self):
         command = blocksci_pbs_command(
             "run-a",
             resolve_run_images(
@@ -370,7 +329,6 @@ class PBSTemplateTest(unittest.TestCase):
                     }
                 )
             )[0],
-            include_report=False,
         )
 
         self.assertIn("worker.py run", command)
@@ -394,7 +352,6 @@ class PBSTemplateTest(unittest.TestCase):
                     }
                 )
             )[0],
-            include_report=False,
         )
 
         self.assertIn("--blocksci-image docker://ghcr.io/x/blocksci@sha256:" + "b" * 64, command)

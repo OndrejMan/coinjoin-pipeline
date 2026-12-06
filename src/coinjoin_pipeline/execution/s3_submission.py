@@ -208,10 +208,7 @@ class S3StageRunner:
         if stage.name == "blocksci":
             # The combined workflow admits only the detect task, whose report has its own stage.
             script = render_blocksci_s3_pbs(
-                **self._blocksci(),
-                command=blocksci_pbs_command(self.target.run_id, self.args, include_report=False),
-                include_report=False,
-                export_analysis=True,
+                **self._blocksci(), command=blocksci_pbs_command(self.target.run_id, self.args)
             )
             self._submit(stage, script)
             return

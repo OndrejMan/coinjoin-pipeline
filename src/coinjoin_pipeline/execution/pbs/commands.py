@@ -17,18 +17,9 @@ from .stage import CONTAINER_RUNS_ROOT, CONTAINER_SELECTED_ROOT
 from .validation import require_notebook_port, require_safe_image
 
 
-def blocksci_pbs_command(
-    run_id: str,
-    config: PipelineConfiguration,
-    include_report: bool = True,
-    blocksci_script: str | None = None,
-) -> str:
-    command = worker_command("run", run_id, config)
-    if blocksci_script:
-        command += " --script " + shlex.quote(blocksci_script)
-    if include_report:
-        command += " --report"
-    return command
+def blocksci_pbs_command(run_id: str, config: PipelineConfiguration) -> str:
+    """Parse and detect in one job; the report is a stage of its own."""
+    return worker_command("run", run_id, config)
 
 
 def blocksci_parse_pbs_command(
@@ -157,8 +148,8 @@ def detector_arguments(config: PipelineConfiguration) -> list[str]:
 def analysis_image_arguments(config: PipelineConfiguration) -> list[str]:
     """Name the images of this run for the analysis artifact's provenance.
 
-    ``singularity exec --cleanenv`` drops the image variables the local
-    container path relies on, so the PBS worker receives them as options.
+    ``singularity exec --cleanenv`` drops the job's environment, so the PBS worker
+    receives them as options.
     """
     arguments: list[str] = []
     for flag, image in (

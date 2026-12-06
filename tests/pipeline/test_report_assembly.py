@@ -126,7 +126,9 @@ def test_the_manifest_identifies_the_exporters_by_their_tree_alone(tmp_path):
     from exporters.manifest import build_run_manifest
     from exporters.parameters import Detector as ReportDetector
 
-    manifest = build_run_manifest(tmp_path / "run-a", None, ReportDetector("wasabi2"), emulator_git_commit="abc123")
-    # The report container has no .git to read an exporters commit or dirty flag from.
-    assert manifest["source_commits"] == {"coinjoin_emulator": "abc123"}
+    manifest = build_run_manifest(tmp_path / "run-a", None, ReportDetector("wasabi2"))
+    # The report job has no .git to read a commit from, and no command of the launch: the
+    # emulator is named by its image digest, the launch by the run's research_manifest.json.
+    assert "source_commits" not in manifest
+    assert manifest["execution"] == {"engine": "wasabi", "coinjoin_type": "wasabi2"}
     assert list(manifest["source_trees"]) == ["exporters_sha256"]

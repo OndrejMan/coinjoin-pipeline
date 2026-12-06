@@ -35,12 +35,12 @@ def run_argv(tmp_path, values, *overrides):
     return ["run", str(target), *overrides]
 
 
-def test_executes_typed_configuration_in_process_and_restores_environment(tmp_path):
+def test_executes_typed_configuration_in_process(tmp_path):
     observed = []
 
     def execute(context):
         observed.append(context)
-        assert os.environ["PIPELINE_RUN_ID"] == "run-a"
+        assert context.config.run_id == "run-a"
         assert context.config.engine == "joinmarket"
         assert context.config.coinjoin_type == "joinmarket"
 
@@ -53,13 +53,11 @@ def test_executes_typed_configuration_in_process_and_restores_environment(tmp_pa
         "run-a",
     )
     with (
-        mock.patch.dict(os.environ, {"PIPELINE_RUN_ID": "outside", "BLOCKSCI_PULL_POLICY": "never"}),
         mock.patch.object(cli.shutil, "which", return_value=None),
         mock.patch.object(cli, "doctor_check", return_value=[]),
         mock.patch.object(cli, "execute", side_effect=execute),
     ):
         assert cli.main(argv) == 0
-        assert os.environ["PIPELINE_RUN_ID"] == "outside"
     data = json.loads((tmp_path / "run-a/research_manifest.json").read_text())
     assert data["mode"] == "emulator"
     assert data["run_id"] == "run-a"
@@ -69,7 +67,6 @@ def test_executes_typed_configuration_in_process_and_restores_environment(tmp_pa
     replay = data["host_launcher"]["user_command"]
     arguments = shlex.split(replay)
     assert arguments == [str(cli.PROJECT_ROOT / "runIt.sh"), *argv]
-    assert replay == observed[0].environment["REPRODUCTION_COMMAND"]
 
 
 def test_failed_execution_finishes_manifest(tmp_path):
@@ -106,10 +103,11 @@ def test_manifest_records_effective_environment_without_secrets(tmp_path, fails)
         prepared = json.loads(target.read_text())["host_launcher"]
         assert prepared["status"] == "prepared"
         environment = prepared["environment"]
+        assert prepared["effective_images"]["blocksci"] == "blocksci:explicit"
         assert environment["COINJOIN_BTC_NODE_IMAGE"] == os.environ["COINJOIN_BTC_NODE_IMAGE"]
         assert environment["COINJOIN_BTC_NODE_INITIAL_BLOCK_COUNT"] == "173"
         assert environment["KUBERNETES_IMAGE_PULL_POLICY"] == "IfNotPresent"
-        assert environment["BLOCKSCI_IMAGE"] == os.environ["BLOCKSCI_IMAGE"] == "blocksci:explicit"
+        assert environment["BLOCKSCI_IMAGE"] == os.environ["BLOCKSCI_IMAGE"] == "blocksci:inherited"
         observed.append(environment)
         if fails:
             raise RuntimeError("failed stage")
@@ -351,10 +349,9 @@ def test_images_resolve_once_before_pbs_rendering():
             "images.blocksci": "registry/blocksci:chosen",
         }
     )
-    context = RunContext.prepare(config, "cjp")
+    context = RunContext.prepare(config)
     assert context.config.pbs.blocksci_image == "registry/blocksci:chosen"
     assert context.config.pbs.coinjoin_analysis_image.endswith(":stable")
-    assert context.environment["BLOCKSCI_IMAGE"] == context.config.images.blocksci
 
 
 def test_explicit_pbs_image_override_wins():
@@ -366,8 +363,7 @@ def test_explicit_pbs_image_override_wins():
                 "stages.blocksci": True,
                 "pbs.blocksci_image": "docker://registry/blocksci:pbs",
             }
-        ),
-        "cjp",
+        )
     )
     assert context.config.pbs.blocksci_image == "docker://registry/blocksci:pbs"
 
@@ -471,7 +467,7 @@ def test_image_registry_moves_every_default_image_but_not_explicit_ones(monkeypa
             "images.blocksci": "registry/blocksci:chosen",
         }
     )
-    context = RunContext.prepare(config, "cjp")
+    context = RunContext.prepare(config)
     assert context.config.images.emulator == "ghcr.io/someone/emulator-manager:latest"
     assert context.config.pbs.coinjoin_analysis_image == "ghcr.io/someone/coinjoin-analysis:latest"
     assert context.config.images.blocksci == "registry/blocksci:chosen"

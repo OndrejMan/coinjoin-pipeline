@@ -560,7 +560,7 @@ def test_blocksci_job_without_a_bitcoin_datadir_fails_before_parsing(job: dict[s
         run_id="run-1",
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
-    process = start(job, render_blocksci_s3_pbs(target, "docker://blocksci:1", "parse", include_report=False))
+    process = start(job, render_blocksci_s3_pbs(target, "docker://blocksci:1", "parse"))
     output, _ = process.communicate(timeout=60)
 
     assert process.returncode == 1
