@@ -6,7 +6,7 @@ lives in `src/coinjoin_pipeline/execution/pbs/`, with the job scripts in its
 side stay compatible.
 
 Every S3 job is `directives()` (`pbs/scripts.py`) and a few lines of shell that
-`render_python_stage` (`pbs/templates_s3.py`) writes: they put the worker's modules
+`render_python_stage` (`pbs/renderers.py`) writes: they put the worker's modules
 (`scripts.STAGE_RUNTIME_MODULES`: `pbs/stage_runtime.py`, the job modules
 `pbs/analyzer_jobs.py`, `pbs/blocksci_jobs.py` and `pbs/blocksci_analysis_jobs.py`
 with their shared `pbs/blocksci_index.py`, `pbs/stage.py`, `pbs/stage_settings.py`,

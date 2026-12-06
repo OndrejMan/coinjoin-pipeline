@@ -169,7 +169,7 @@ def qdel_error(job_id: str) -> str | None:
 def qdel_pbs_job(job_id: str) -> bool:
     """Cancel a PBS job; return whether the cancellation was confirmed.
 
-    Callers such as ``rollback_s3_pbs_submissions`` must be able to tell a
+    Callers such as ``rollback_pbs_submissions`` must be able to tell a
     cancelled job from one that is still burning allocation, so failures are
     reported rather than only printed.
     """

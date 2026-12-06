@@ -10,7 +10,10 @@ from exporters.worker import parse_args as parse_worker_args
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.context import RunContext
-from coinjoin_pipeline.execution import locks, s3_markers, s3_staging, s3_submission
+from coinjoin_pipeline.execution import locks
+from coinjoin_pipeline.execution import markers
+from coinjoin_pipeline.execution import staging
+from coinjoin_pipeline.execution import stage_submission
 from coinjoin_pipeline.execution.pbs.submission import PBSJobSpec, submit_pbs_job
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
@@ -28,22 +31,22 @@ def backend(monkeypatch, tmp_path):
         fail_upload=None,
     )
     for name in (
-        "render_coinjoin_analysis_s3_pbs",
-        "render_mappings_s3_pbs",
-        "render_blocksci_s3_pbs",
-        "render_blocksci_parse_s3_pbs",
-        "render_blocksci_update_s3_pbs",
-        "render_blocksci_analyze_s3_pbs",
-        "render_unified_report_s3_pbs",
-        "render_coinjoin_analysis_dumplings_s3_pbs",
-        "render_blocksci_index_backup_s3_pbs",
+        "render_coinjoin_analysis_pbs",
+        "render_mappings_pbs",
+        "render_blocksci_pbs",
+        "render_blocksci_parse_pbs",
+        "render_blocksci_update_pbs",
+        "render_blocksci_analyze_pbs",
+        "render_unified_report_pbs",
+        "render_coinjoin_analysis_dumplings_pbs",
+        "render_blocksci_index_backup_pbs",
     ):
 
         def render(*, _name=name, **values):
             state.rendered[_name] = values
             return _name
 
-        monkeypatch.setattr(s3_submission, name, render)
+        monkeypatch.setattr(stage_submission, name, render)
 
     def submit(job, dry_run):
         if dry_run:
@@ -55,9 +58,9 @@ def backend(monkeypatch, tmp_path):
         state.jobs.append(job)
         return f"{len(state.jobs)}.server"
 
-    monkeypatch.setattr(s3_submission, "submit_pbs_job", submit)
+    monkeypatch.setattr(stage_submission, "submit_pbs_job", submit)
     monkeypatch.setattr(
-        s3_submission,
+        stage_submission,
         "clear_s3_stage_markers",
         lambda access, prefix, stage: state.events.append(("clear", stage)),
     )
@@ -67,16 +70,16 @@ def backend(monkeypatch, tmp_path):
             raise ArtifactTransportError("S3 refused the job ID")
         state.events.append(("upload", stage, prefix, record.read_text()))
 
-    monkeypatch.setattr(s3_submission, "upload_s3_job_id", upload)
+    monkeypatch.setattr(stage_submission, "upload_s3_job_id", upload)
     monkeypatch.setattr(
-        s3_submission,
+        stage_submission,
         "ensure_staged_exporters",
         lambda config: state.staged.append(config.run_id),
     )
-    monkeypatch.setattr(s3_submission, "s3_access_preflight", lambda *args: None)
-    monkeypatch.setattr(s3_submission, "s3_object_exists", lambda *args: state.exists)
-    monkeypatch.setattr(s3_submission, "ensure_empty_run_prefix", lambda *args: None)
-    monkeypatch.setattr(s3_markers, "qdel_pbs_job", lambda job: state.cancelled.append(job) or True)
+    monkeypatch.setattr(stage_submission, "s3_access_preflight", lambda *args: None)
+    monkeypatch.setattr(stage_submission, "s3_object_exists", lambda *args: state.exists)
+    monkeypatch.setattr(stage_submission, "ensure_empty_run_prefix", lambda *args: None)
+    monkeypatch.setattr(markers, "qdel_pbs_job", lambda job: state.cancelled.append(job) or True)
     monkeypatch.setattr(locks, "pbs_job_probe", lambda job: lambda: "terminal")
 
     def config(overrides=None):
@@ -101,7 +104,7 @@ def backend(monkeypatch, tmp_path):
 
 def test_independent_analyzers_then_report_with_persisted_jobs(backend):
     config = backend.config()
-    s3_submission.submit_s3_pbs_graph(config)
+    stage_submission.submit_pbs_graph(config)
     assert [job.stage for job in backend.jobs] == [
         "coinjoin-analysis",
         "blocksci",
@@ -126,14 +129,14 @@ def test_independent_analyzers_then_report_with_persisted_jobs(backend):
 def test_failed_submission_rolls_back_every_recorded_job(backend):
     backend.fail_stage = "unified-report"
     with pytest.raises(RuntimeError, match="refused"):
-        s3_submission.submit_s3_pbs_graph(backend.config())
+        stage_submission.submit_pbs_graph(backend.config())
     assert set(backend.cancelled) == {"1.server", "2.server"}
 
 
 def test_a_job_id_that_cannot_reach_s3_rolls_back_the_submission(backend):
     backend.fail_upload = "blocksci"
     with pytest.raises(ArtifactTransportError, match="refused the job ID"):
-        s3_submission.submit_s3_pbs_graph(backend.config())
+        stage_submission.submit_pbs_graph(backend.config())
     # The job whose ID S3 refused is cancelled too: no other frontend could find it.
     assert set(backend.cancelled) == {"1.server", "2.server"}
     assert [job.stage for job in backend.jobs] == ["coinjoin-analysis", "blocksci"]
@@ -146,13 +149,13 @@ def test_overlap_is_rejected_before_new_submission(backend, monkeypatch):
     path.write_text("old.server")
     monkeypatch.setattr(locks, "pbs_job_probe", lambda job: lambda: "running")
     with pytest.raises(RuntimeError, match="active|running"):
-        s3_submission.submit_s3_pbs_graph(config)
+        stage_submission.submit_pbs_graph(config)
     assert backend.jobs == []
 
 
 def test_dry_run_has_no_remote_writes_or_local_locks(backend):
     config = backend.config({"dry_run": True})
-    s3_submission.submit_s3_pbs_graph(config)
+    stage_submission.submit_pbs_graph(config)
     assert backend.jobs == []
     assert backend.staged == []
     assert all(event == "render" for event, stage in backend.events)
@@ -160,18 +163,18 @@ def test_dry_run_has_no_remote_writes_or_local_locks(backend):
 
 
 def test_mapping_fee_options_reach_the_s3_mappings_job(backend):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {"stages.mappings": True, "mappings.coordination_fee_rate": 0.01, "mappings.max_decomposition_fee": 1234}
         )
     )
-    rendered = backend.rendered["render_mappings_s3_pbs"]
+    rendered = backend.rendered["render_mappings_pbs"]
     assert rendered["settings"].coordination_fee_rate == 0.01
     assert rendered["settings"].max_decomposition_fee == 1234
 
 
 def test_mappings_wait_for_baseline_and_gate_the_report(backend):
-    s3_submission.submit_s3_pbs_graph(backend.config({"stages.mappings": True}))
+    stage_submission.submit_pbs_graph(backend.config({"stages.mappings": True}))
     by_name = {job.stage: job for job in backend.jobs}
     ids = {job.stage: f"{index}.server" for index, job in enumerate(backend.jobs, 1)}
     assert by_name["coinjoin-mappings"].dependencies == (ids["coinjoin-analysis"],)
@@ -183,19 +186,19 @@ def test_mappings_wait_for_baseline_and_gate_the_report(backend):
 def test_resume_requires_existing_baseline(backend):
     backend.exists = False
     with pytest.raises(ArtifactTransportError, match="existing"):
-        s3_submission.submit_s3_pbs_graph(backend.config({"stages.analysis": False}))
+        stage_submission.submit_pbs_graph(backend.config({"stages.analysis": False}))
     assert backend.jobs == []
 
 
 def test_blocksci_resume_still_has_a_report_stage(backend):
-    s3_submission.submit_s3_pbs_graph(backend.config({"stages.analysis": False}))
+    stage_submission.submit_pbs_graph(backend.config({"stages.analysis": False}))
     assert [job.stage for job in backend.jobs] == ["blocksci", "unified-report"]
     assert backend.jobs[-1].dependencies == ("1.server",)
-    assert "--report" not in backend.rendered["render_blocksci_s3_pbs"]["command"]
+    assert "--report" not in backend.rendered["render_blocksci_pbs"]["command"]
 
 
 def test_reusable_chain_uses_parser_analysis_and_report_dependencies(backend):
-    s3_submission.submit_s3_pbs_graph(backend.config({"blocksci.workflow": "reusable"}))
+    stage_submission.submit_pbs_graph(backend.config({"blocksci.workflow": "reusable"}))
     assert [job.stage for job in backend.jobs] == [
         "coinjoin-analysis",
         "blocksci-parse",
@@ -207,7 +210,7 @@ def test_reusable_chain_uses_parser_analysis_and_report_dependencies(backend):
 
 
 def test_parse_only_stages_the_worker_and_publishes_only_cache(backend):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config({"stages.analysis": False, "blocksci.workflow": "reusable", "blocksci.task": "parse"})
     )
     assert [job.stage for job in backend.jobs] == ["blocksci-parse"]
@@ -216,7 +219,7 @@ def test_parse_only_stages_the_worker_and_publishes_only_cache(backend):
 
 @pytest.mark.parametrize("task,workflow", [("parse", "reusable"), ("update", "cached")])
 def test_archive_checkpoint_reaches_parse_and_update_renderer(backend, task, workflow):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {
                 "stages.analysis": False,
@@ -230,13 +233,13 @@ def test_archive_checkpoint_reaches_parse_and_update_renderer(backend, task, wor
             }
         )
     )
-    values = backend.rendered[f"render_blocksci_{task}_s3_pbs"]
+    values = backend.rendered[f"render_blocksci_{task}_pbs"]
     assert values["blocksci"].expected_block_hash == "a" * 64
     assert values["blocksci"].max_block == 12
 
 
 def test_cached_notebook_has_no_report_or_worker_staging(backend):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config({"stages.analysis": False, "blocksci.workflow": "cached", "blocksci.task": "notebook"})
     )
     assert [job.stage for job in backend.jobs] == ["blocksci-notebook"]
@@ -245,12 +248,12 @@ def test_cached_notebook_has_no_report_or_worker_staging(backend):
 
 def test_notebook_refuses_a_source_runs_loose_index_without_an_archive(backend, monkeypatch):
     monkeypatch.setattr(
-        s3_submission,
+        stage_submission,
         "s3_object_exists",
         lambda access, uri: uri.endswith(("/blocksci_data/config.json", "/blocksci_data/parsed/chain/block.dat")),
     )
     with pytest.raises(ArtifactTransportError, match="source BlockSci cache manifest"):
-        s3_submission.submit_s3_pbs_graph(
+        stage_submission.submit_pbs_graph(
             backend.config(
                 {
                     "stages.analysis": False,
@@ -264,7 +267,7 @@ def test_notebook_refuses_a_source_runs_loose_index_without_an_archive(backend, 
 
 
 def test_resource_and_image_overrides_reach_the_actual_job_renderers(backend):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {
                 "pbs.ncpus": 6,
@@ -274,15 +277,15 @@ def test_resource_and_image_overrides_reach_the_actual_job_renderers(backend):
             }
         )
     )
-    assert backend.rendered["render_coinjoin_analysis_s3_pbs"]["resources"].ncpus == 6
-    assert backend.rendered["render_blocksci_s3_pbs"]["resources"].ncpus == 12
-    assert backend.rendered["render_blocksci_s3_pbs"]["image"] == "docker://blocksci:chosen"
-    assert backend.rendered["render_unified_report_s3_pbs"]["resources"].ncpus == 2
+    assert backend.rendered["render_coinjoin_analysis_pbs"]["resources"].ncpus == 6
+    assert backend.rendered["render_blocksci_pbs"]["resources"].ncpus == 12
+    assert backend.rendered["render_blocksci_pbs"]["image"] == "docker://blocksci:chosen"
+    assert backend.rendered["render_unified_report_pbs"]["resources"].ncpus == 2
 
 
 @pytest.mark.parametrize("workflow", ["combined", "reusable", "cached"])
 def test_detector_overrides_reach_both_analysis_and_report_workers(backend, workflow):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {
                 "engine": "joinmarket",
@@ -295,10 +298,10 @@ def test_detector_overrides_reach_both_analysis_and_report_workers(backend, work
             }
         )
     )
-    analyzer = "render_blocksci_s3_pbs" if workflow == "combined" else "render_blocksci_analyze_s3_pbs"
+    analyzer = "render_blocksci_pbs" if workflow == "combined" else "render_blocksci_analyze_pbs"
     for renderer, phase in (
         (analyzer, "run" if workflow == "combined" else "analyze"),
-        ("render_unified_report_s3_pbs", "report"),
+        ("render_unified_report_pbs", "report"),
     ):
         command = shlex.split(backend.rendered[renderer]["command"])
         args = parse_worker_args(command[command.index("/mnt/exporters/worker.py") + 1 :])
@@ -329,7 +332,7 @@ def test_scheduler_receives_script_on_stdin_and_both_dependencies():
 
 
 def test_explicit_staging_prepares_workers_for_a_later_invocation(backend):
-    s3_submission.submit_s3_pbs_graph(backend.config({"stages.blocksci": False, "stage_exporters": True}))
+    stage_submission.submit_pbs_graph(backend.config({"stages.blocksci": False, "stage_exporters": True}))
     assert backend.staged == ["run-1"]
     assert [job.stage for job in backend.jobs] == ["coinjoin-analysis"]
 
@@ -337,7 +340,7 @@ def test_explicit_staging_prepares_workers_for_a_later_invocation(backend):
 def test_read_only_analysis_passes_its_source_cache_to_the_renderer(backend, tmp_path):
     script = tmp_path / "scan.py"
     script.write_text("print('scan')\n")
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {
                 "stages.analysis": False,
@@ -349,7 +352,7 @@ def test_read_only_analysis_passes_its_source_cache_to_the_renderer(backend, tmp
         )
     )
     assert [job.stage for job in backend.jobs] == ["blocksci-script"]
-    assert backend.rendered["render_blocksci_analyze_s3_pbs"]["blocksci"].cache_source_run_id == "mainnet-index"
+    assert backend.rendered["render_blocksci_analyze_pbs"]["blocksci"].cache_source_run_id == "mainnet-index"
 
 
 def test_read_only_analysis_needs_a_published_source_cache(backend, tmp_path):
@@ -357,7 +360,7 @@ def test_read_only_analysis_needs_a_published_source_cache(backend, tmp_path):
     script.write_text("print('scan')\n")
     backend.exists = False
     with pytest.raises(ArtifactTransportError, match="mainnet-index"):
-        s3_submission.submit_s3_pbs_graph(
+        stage_submission.submit_pbs_graph(
             backend.config(
                 {
                     "stages.analysis": False,
@@ -373,7 +376,7 @@ def test_read_only_analysis_needs_a_published_source_cache(backend, tmp_path):
 
 def test_persistent_update_needs_no_source_run_and_reaches_the_renderer(backend):
     backend.exists = False  # no S3 cache anywhere: the index lives on the multijob scratch
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {
                 "stages.analysis": False,
@@ -389,7 +392,7 @@ def test_persistent_update_needs_no_source_run_and_reaches_the_renderer(backend)
             }
         )
     )
-    values = backend.rendered["render_blocksci_update_s3_pbs"]
+    values = backend.rendered["render_blocksci_update_pbs"]
     assert values["blocksci"].cache_source_run_id is None
     assert values["multijob"] == "brno"
     index = values["blocksci"]
@@ -400,7 +403,7 @@ def test_persistent_update_needs_no_source_run_and_reaches_the_renderer(backend)
 
 
 def test_the_backup_task_submits_only_the_backup_job(backend):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {
                 "stages.analysis": False,
@@ -413,7 +416,7 @@ def test_the_backup_task_submits_only_the_backup_job(backend):
         )
     )
     assert [job.stage for job in backend.jobs] == ["blocksci-backup"]
-    values = backend.rendered["render_blocksci_index_backup_s3_pbs"]
+    values = backend.rendered["render_blocksci_index_backup_pbs"]
     assert values["blocksci"].index_backup_uri == "s3://bucket/blocksci-index"
     assert values["multijob"] == "brno"
     assert backend.staged == []
@@ -422,9 +425,9 @@ def test_the_backup_task_submits_only_the_backup_job(backend):
 def test_index_jobs_at_a_fixed_state_prefix_clear_their_markers_there(backend, monkeypatch):
     prefixes = []
     monkeypatch.setattr(
-        s3_submission, "clear_s3_stage_markers", lambda access, prefix, stage: prefixes.append((prefix, stage))
+        stage_submission, "clear_s3_stage_markers", lambda access, prefix, stage: prefixes.append((prefix, stage))
     )
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {
                 "stages.analysis": False,
@@ -438,15 +441,15 @@ def test_index_jobs_at_a_fixed_state_prefix_clear_their_markers_there(backend, m
         )
     )
     assert prefixes == [("s3://bucket/bitcoin-mainnet/index", "blocksci-backup")]
-    target = backend.rendered["render_blocksci_index_backup_s3_pbs"]["target"]
+    target = backend.rendered["render_blocksci_index_backup_pbs"]["target"]
     assert target.run_prefix == "s3://bucket/bitcoin-mainnet/index"
 
 
 def test_a_fixed_state_prefix_always_refreshes_its_exporters(backend, monkeypatch):
     uploads = []
-    monkeypatch.setattr(s3_staging, "upload_exporters", lambda access, prefix, root: uploads.append(prefix))
+    monkeypatch.setattr(staging, "upload_exporters", lambda access, prefix, root: uploads.append(prefix))
     monkeypatch.setattr(
-        s3_staging, "staged_exporters_state", lambda *_: pytest.fail("a fixed prefix never reuses staged exporters")
+        staging, "staged_exporters_state", lambda *_: pytest.fail("a fixed prefix never reuses staged exporters")
     )
     config = backend.config(
         {
@@ -462,30 +465,30 @@ def test_a_fixed_state_prefix_always_refreshes_its_exporters(backend, monkeypatc
             "blocksci.expected_block_hash": "a" * 64,
         }
     )
-    s3_staging.ensure_staged_exporters(config)
-    s3_staging.ensure_staged_exporters(config)
+    staging.ensure_staged_exporters(config)
+    staging.ensure_staged_exporters(config)
     assert uploads == ["s3://bucket/bitcoin-mainnet/index", "s3://bucket/bitcoin-mainnet/index"]
 
 
 def test_staging_drops_exporters_the_checkout_no_longer_has(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr(s3_staging, "ensure_local_exporters", lambda _root: None)
-    monkeypatch.setattr(s3_staging, "s3_object_exists", lambda *_: True)
+    monkeypatch.setattr(staging, "ensure_local_exporters", lambda _root: None)
+    monkeypatch.setattr(staging, "s3_object_exists", lambda *_: True)
     monkeypatch.setattr(
-        s3_staging, "run_s5cmd", lambda _access, *args: calls.append(args) or SimpleNamespace(returncode=0, stderr="")
+        staging, "run_s5cmd", lambda _access, *args: calls.append(args) or SimpleNamespace(returncode=0, stderr="")
     )
-    s3_staging.upload_exporters(SimpleNamespace(), "s3://bucket/runs/run-1", tmp_path)
+    staging.upload_exporters(SimpleNamespace(), "s3://bucket/runs/run-1", tmp_path)
     assert calls[0][:2] == ("sync", "--delete")
 
 
 def test_a_dumplings_uri_turns_the_baseline_into_the_mainnet_one(backend):
-    s3_submission.submit_s3_pbs_graph(
+    stage_submission.submit_pbs_graph(
         backend.config(
             {"stages.blocksci": False, "coinjoin_type": "joinmarket", "dumplings_uri": "s3://bucket/dumplings"}
         )
     )
     assert [job.stage for job in backend.jobs] == ["coinjoin-analysis"]
-    values = backend.rendered["render_coinjoin_analysis_dumplings_s3_pbs"]
+    values = backend.rendered["render_coinjoin_analysis_dumplings_pbs"]
     assert values["dumplings_uri"] == "s3://bucket/dumplings"
     assert values["coinjoin_type"] == "joinmarket"
-    assert "render_coinjoin_analysis_s3_pbs" not in backend.rendered
+    assert "render_coinjoin_analysis_pbs" not in backend.rendered

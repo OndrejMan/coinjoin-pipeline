@@ -196,7 +196,7 @@ def explore(stage: Stage, work: Path, snapshot: dict, prefix: str, page: bool) -
     Only files whose content changed travel; manifest.json goes first and comes back last, so a
     reader never takes a half-updated tree for a complete one.
     """
-    # Shipped only with this job (templates_s3.EXPLORER_OUTPUT).
+    # Shipped only with this job (renderers.EXPLORER_OUTPUT).
     from coinjoin_pipeline.node import explorer_output
 
     scanner = work / "dumplings/Scanner"

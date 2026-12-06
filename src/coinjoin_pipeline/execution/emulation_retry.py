@@ -15,7 +15,7 @@ from exporters.artifact_paths import EMULATION_ATTEMPTS_DIR, RUN_MANIFEST
 
 from coinjoin_pipeline.configuration import PipelineConfiguration, required
 from coinjoin_pipeline.execution.kubernetes import (
-    delete_s3_emulation_run_resources,
+    delete_emulation_run_resources,
     resolve_kubeconfig,
     run_selector,
     wait_until_run_id_unused,
@@ -73,7 +73,7 @@ def prepare_emulation_retry(args: PipelineConfiguration, run_prefix: str, access
     run_id = required(args.run_id, "run_id")
     namespace = args.kubernetes.namespace
     temporary_secret = args.artifacts.secret_name is None
-    delete_s3_emulation_run_resources(
+    delete_emulation_run_resources(
         kubeconfig_path, namespace, run_selector(run_id, args.kubernetes.owner), temporary_secret=temporary_secret
     )
     print(f"[full-run] Waiting until no object in namespace {namespace} carries run ID {run_id}")

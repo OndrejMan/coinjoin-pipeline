@@ -13,8 +13,8 @@ from coinjoin_pipeline.context import resolve_run_images
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.execution import coinjoin_tools
 from job_scripts import embedded_file
-from coinjoin_pipeline.execution.pbs.templates_s3 import render_coinjoin_tools_s3_pbs
-from coinjoin_pipeline.execution.s3_submission import S3StageRunner, s3_full_run_plan_from_args
+from coinjoin_pipeline.execution.pbs.renderers import render_coinjoin_tools_pbs
+from coinjoin_pipeline.execution.stage_submission import StageRunner, full_run_plan_from_args
 from coinjoin_pipeline.storage.s3 import S3Target
 from s3_settings import S3_SETTINGS
 
@@ -117,7 +117,7 @@ def test_every_public_operation_can_be_selected_without_report_dependencies(prog
             options["research"] = {"allow_network": True}
         model = config(options)
         model.validate()
-        assert [stage.name for stage in s3_full_run_plan_from_args(model).scheduled()] == ["coinjoin-analysis"]
+        assert [stage.name for stage in full_run_plan_from_args(model).scheduled()] == ["coinjoin-analysis"]
 
 
 def test_cli_accepts_multiple_actions_targets_and_switches_as_values():
@@ -195,7 +195,7 @@ def test_s3_runner_dispatches_the_selected_program_and_retains_all_outputs(monke
         }
     )
     target = S3Target.from_args(model)
-    runner = S3StageRunner(model, target, s3_full_run_plan_from_args(model), [])
+    runner = StageRunner(model, target, full_run_plan_from_args(model), [])
     submitted = Mock()
     monkeypatch.setattr(runner, "_submit", submitted)
     runner.submit_all()
@@ -217,7 +217,7 @@ def test_rendered_shell_handles_quoted_values(tmp_path):
     model = config(
         {"program": "parse_cj_logs", "actions": ["analyze_only"], "env_vars": 'NAME="a\'b $(never)";DEBUG=False'}
     )
-    script = render_coinjoin_tools_s3_pbs(
+    script = render_coinjoin_tools_pbs(
         S3Target.from_args(model), "docker://test/image:latest", model.coinjoin_analysis
     )
     path = tmp_path / "job.sh"
@@ -283,7 +283,7 @@ sys.exit(int(os.environ['TEST_ANALYZER_EXIT']))
     )
     job = tmp_path / "job.sh"
     job.write_text(
-        render_coinjoin_tools_s3_pbs(S3Target.from_args(model), "docker://test/image:latest", model.coinjoin_analysis)
+        render_coinjoin_tools_pbs(S3Target.from_args(model), "docker://test/image:latest", model.coinjoin_analysis)
     )
     result = subprocess.run(
         ["bash", str(job)],

@@ -232,7 +232,7 @@ def test_command_on_a_locked_run_leaves_its_record_alone(tmp_path):
 
 
 def test_s3_run_uploads_its_record_when_staged_and_when_finished(tmp_path):
-    from coinjoin_pipeline.execution import s3_run_manifest
+    from coinjoin_pipeline.execution import run_manifest
 
     statuses = []
 
@@ -242,9 +242,9 @@ def test_s3_run_uploads_its_record_when_staged_and_when_finished(tmp_path):
     with (
         mock.patch.object(cli, "doctor_check", return_value=[]),
         mock.patch.object(
-            cli, "execute", side_effect=lambda context: s3_run_manifest.publish_run_manifest(context.config)
+            cli, "execute", side_effect=lambda context: run_manifest.publish_run_manifest(context.config)
         ),
-        mock.patch.object(s3_run_manifest, "upload_s3_file", side_effect=upload),
+        mock.patch.object(run_manifest, "upload_s3_file", side_effect=upload),
     ):
         assert cli.main(run_argv(tmp_path, S3_FULL_RUN, "--runs-root", str(tmp_path))) == 0
     uri = "s3://bucket/runs/run-a/research_manifest.json"
@@ -252,13 +252,13 @@ def test_s3_run_uploads_its_record_when_staged_and_when_finished(tmp_path):
 
 
 def test_the_job_driving_a_run_records_the_runs_outcome_instead_of_its_own_record(tmp_path):
-    from coinjoin_pipeline.execution import s3_run_manifest
+    from coinjoin_pipeline.execution import run_manifest
 
     with (
         mock.patch.object(cli, "doctor_check", return_value=[]),
         mock.patch.object(cli, "execute", side_effect=RuntimeError("the emulation failed")),
-        mock.patch.object(s3_run_manifest, "record_run_outcome") as outcome,
-        mock.patch.object(s3_run_manifest, "republish_run_manifests") as republish,
+        mock.patch.object(run_manifest, "record_run_outcome") as outcome,
+        mock.patch.object(run_manifest, "republish_run_manifests") as republish,
     ):
         code = cli.main(run_argv(tmp_path, S3_FULL_RUN, "--runs-root", str(tmp_path), "--drive"))
     assert code == cli.EXIT_FAILURE

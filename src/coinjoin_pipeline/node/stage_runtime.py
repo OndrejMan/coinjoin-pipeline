@@ -31,7 +31,7 @@ from coinjoin_pipeline.node.stage import Stage, StageFailure, with_job_log
 from coinjoin_pipeline.node.stage_settings import StageSettings
 
 def dumplings(stage: Stage) -> None:
-    """Shipped only with this job (templates_s3.DUMPLINGS_JOBS), so every other job stays smaller."""
+    """Shipped only with this job (renderers.DUMPLINGS_JOBS), so every other job stays smaller."""
     from coinjoin_pipeline.node import dumplings_jobs
 
     dumplings_jobs.dumplings(stage)

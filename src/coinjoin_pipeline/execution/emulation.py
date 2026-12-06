@@ -7,13 +7,13 @@ from dataclasses import replace
 from coinjoin_pipeline.configuration import PipelineConfiguration, required
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
 from coinjoin_pipeline.execution.kubernetes import (
-    apply_s3_emulation_resources,
+    apply_emulation_resources,
     create_temporary_s3_secret,
-    render_s3_emulation_resources,
+    render_emulation_resources,
     resolve_kubeconfig,
-    s3_emulation_job_name,
+    emulation_job_name,
 )
-from coinjoin_pipeline.execution.s3_markers import RunSetupError
+from coinjoin_pipeline.execution.markers import RunSetupError
 from coinjoin_pipeline.images import resolve_uploader_image
 from coinjoin_pipeline.paths import scenarios_dir
 from coinjoin_pipeline.registry import pinned_reference
@@ -34,7 +34,7 @@ def pin_emulation_images(args: PipelineConfiguration) -> PipelineConfiguration:
     return replace(args, images=images)
 
 
-def run_s3_kubernetes_emulation(args: PipelineConfiguration) -> None:
+def run_kubernetes_emulation(args: PipelineConfiguration) -> None:
     """Render and submit a Kubernetes job that uploads its artifacts to S3."""
     if not args.scenario:
         raise RunSetupError("Kubernetes S3 emulation requires scenario")
@@ -48,13 +48,13 @@ def run_s3_kubernetes_emulation(args: PipelineConfiguration) -> None:
     run_id = required(args.run_id, "run_id")
     # Without a named Secret the run gets its own, made from the frontend's credentials file.
     temporary_secret = args.artifacts.secret_name is None
-    manifest = render_s3_emulation_resources(args, scenario_path.read_text(encoding="utf-8"))
+    manifest = render_emulation_resources(args, scenario_path.read_text(encoding="utf-8"))
     credentials_file = required(args.artifacts.credentials_file, "artifacts.credentials_file")
     profile = required(args.artifacts.profile, "artifacts.profile")
     if args.dry_run:
         if temporary_secret:
             print(
-                f"[dry-run] Would create the temporary Secret {s3_emulation_job_name(run_id)} from "
+                f"[dry-run] Would create the temporary Secret {emulation_job_name(run_id)} from "
                 f"{credentials_file} (profile {profile}) and delete it after the upload"
             )
         print(f"[dry-run] Kubernetes S3-compatible resources:\n{manifest}")
@@ -65,5 +65,5 @@ def run_s3_kubernetes_emulation(args: PipelineConfiguration) -> None:
             kubeconfig_path, namespace, run_id, *s3_key_pair(credentials_file, profile), owner=kubernetes.owner
         )
     # A failed apply rolls the temporary Secret back with the Job's other resources.
-    apply_s3_emulation_resources(manifest, kubeconfig_path, temporary_secret=temporary_secret)
+    apply_emulation_resources(manifest, kubeconfig_path, temporary_secret=temporary_secret)
     print(f"[kubernetes] Submitted S3-compatible emulation job for run {args.run_id}")

@@ -12,11 +12,11 @@ from exporters.common import tree_sha256
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.execution.kubernetes import (
-    kubernetes_s3_auth_preflight,
+    kubernetes_auth_preflight,
     require_unused_run_id,
     resolve_kubeconfig,
 )
-from coinjoin_pipeline.execution.s3_run_manifest import publish_run_manifest
+from coinjoin_pipeline.execution.run_manifest import publish_run_manifest
 from coinjoin_pipeline.paths import EXPORTERS_ROOT, REQUIRED_EXPORTERS
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
@@ -142,7 +142,7 @@ def ensure_staged_exporters(args: PipelineConfiguration) -> None:
     upload_exporters(target.access, target.run_prefix, EXPORTERS_ROOT)
 
 
-def stage_kubernetes_s3_run(args: PipelineConfiguration) -> None:
+def stage_kubernetes_run(args: PipelineConfiguration) -> None:
     """Prepare the S3 run prefix before any Kubernetes Job is created.
 
     Shared by ``full-run`` and ``emulate``. The preflights (S3 access, Kubernetes permissions, and a run ID that
@@ -155,7 +155,7 @@ def stage_kubernetes_s3_run(args: PipelineConfiguration) -> None:
     access = target.access
     s3_access_preflight(access, target.artifact_uri)
     kubeconfig_path = resolve_kubeconfig(args.kubernetes.kubeconfig)
-    kubernetes_s3_auth_preflight(
+    kubernetes_auth_preflight(
         kubeconfig_path,
         args.kubernetes.namespace,
         args.artifacts.secret_name,

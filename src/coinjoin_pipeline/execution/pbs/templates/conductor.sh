@@ -1,4 +1,4 @@
-# Drives one S3 full-run. The lines above come from execution/s3_conductor.py: the PBS
+# Drives one S3 full-run. The lines above come from execution/conductor.py: the PBS
 # header, the run's S3 coordinates and the launcher's source record.
 #
 # The job downloads the bundle its launcher uploaded and runs the pipeline from it with
@@ -10,7 +10,7 @@
 #
 # The pipeline exits with RETRYABLE_EXIT when S3, Kubernetes or PBS failed the run rather
 # than the run itself or its setup (a missing kubeconfig, credentials Kubernetes rejects:
-# s3_markers.is_setup_error). The job then drives the run again after DRIVE_RETRY_SECONDS, at most
+# markers.is_setup_error). The job then drives the run again after DRIVE_RETRY_SECONDS, at most
 # DRIVE_RETRIES times (the run's emulation_retries); each attempt starts from the run's
 # records in S3 in a directory of its own, as a job after --resume-run does.
 set -uo pipefail

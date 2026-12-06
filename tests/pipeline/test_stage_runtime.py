@@ -17,13 +17,13 @@ import pytest
 from job_scripts import embedded_file
 from coinjoin_pipeline.node import explorer_output
 from coinjoin_pipeline.execution.pbs.scripts import PBSError
-from coinjoin_pipeline.execution.pbs.templates_s3 import (
+from coinjoin_pipeline.execution.pbs.renderers import (
     EXPLORER_ASSETS,
-    render_blocksci_s3_pbs,
-    render_coinjoin_analysis_dumplings_s3_pbs,
-    render_coinjoin_analysis_s3_pbs,
-    render_mappings_s3_pbs,
-    render_unified_report_s3_pbs,
+    render_blocksci_pbs,
+    render_coinjoin_analysis_dumplings_pbs,
+    render_coinjoin_analysis_pbs,
+    render_mappings_pbs,
+    render_unified_report_pbs,
 )
 from coinjoin_pipeline.storage.s3 import S3Access, S3Target
 
@@ -147,7 +147,7 @@ def report_script(job: dict[str, Path], **options: bool) -> str:
         run_id="run-1",
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
-    return render_unified_report_s3_pbs(target, image="docker://report:1", command="report-command", **options)
+    return render_unified_report_pbs(target, image="docker://report:1", command="report-command", **options)
 
 
 def start(job: dict[str, Path], script: str, **environment: str) -> subprocess.Popen:
@@ -238,7 +238,7 @@ def analysis_script(job: dict[str, Path]) -> str:
         run_id="run-1",
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
-    return render_coinjoin_analysis_s3_pbs(target, image="docker://coinjoin:1", command="collect")
+    return render_coinjoin_analysis_pbs(target, image="docker://coinjoin:1", command="collect")
 
 
 def test_analysis_job_downloads_only_emulator_data_and_publishes_the_baseline(job: dict[str, Path]) -> None:
@@ -295,7 +295,7 @@ def dumplings_script(job: dict[str, Path], explorer_uri: str | None = None, expl
         run_id="run-1",
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
-    return render_coinjoin_analysis_dumplings_s3_pbs(
+    return render_coinjoin_analysis_dumplings_pbs(
         target,
         "docker://coinjoin:1",
         dumplings_uri=DUMPLINGS,
@@ -470,7 +470,7 @@ def mappings_script(job: dict[str, Path]) -> str:
         run_id="run-1",
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
-    return render_mappings_s3_pbs(target, "docker://enumerator:1", "docker://sake:1")
+    return render_mappings_pbs(target, "docker://enumerator:1", "docker://sake:1")
 
 
 def test_mappings_job_publishes_the_combined_mappings(job: dict[str, Path]) -> None:
@@ -515,7 +515,7 @@ def test_mappings_provenance_hashes_a_local_sif_file(job: dict[str, Path]) -> No
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
     upload_inputs(job, {"coinjoin-analysis_data/coinjoin_tx_info.json": '{"coinjoins": {}}'})
-    process = start(job, render_mappings_s3_pbs(target, str(sif), "docker://sake:1"))
+    process = start(job, render_mappings_pbs(target, str(sif), "docker://sake:1"))
     output, _ = process.communicate(timeout=60)
 
     assert process.returncode == 0, output
@@ -560,7 +560,7 @@ def test_blocksci_job_without_a_bitcoin_datadir_fails_before_parsing(job: dict[s
         run_id="run-1",
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
-    process = start(job, render_blocksci_s3_pbs(target, "docker://blocksci:1", "parse"))
+    process = start(job, render_blocksci_pbs(target, "docker://blocksci:1", "parse"))
     output, _ = process.communicate(timeout=60)
 
     assert process.returncode == 1

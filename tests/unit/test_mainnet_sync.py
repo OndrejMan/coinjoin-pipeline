@@ -13,7 +13,8 @@ import pytest
 from coinjoin_pipeline.context import resolve_run_images
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration
-from coinjoin_pipeline.execution import mainnet_sync, mainnet_sync_rules, s3_markers
+from coinjoin_pipeline.execution import mainnet_sync, mainnet_sync_rules
+from coinjoin_pipeline.execution import markers
 from coinjoin_pipeline.node import mainnet_jobs
 from coinjoin_pipeline.node import mainnet_runtime
 from coinjoin_pipeline.node import mainnet_worker
@@ -157,7 +158,7 @@ def test_dependencies_are_persisted_and_rolled_back(config, monkeypatch):
         return "101.local"
 
     monkeypatch.setattr(mainnet_sync, "submit_pbs_job", submit)
-    monkeypatch.setattr(s3_markers, "qdel_pbs_job", lambda job: cancelled.append(job) or True)
+    monkeypatch.setattr(markers, "qdel_pbs_job", lambda job: cancelled.append(job) or True)
     with pytest.raises(RuntimeError, match="scheduler refused"):
         mainnet_sync.submit_sync(config)
     assert [job.stage for job in calls] == ["mainnet-restore", "mainnet-producer"]

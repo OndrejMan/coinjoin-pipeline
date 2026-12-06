@@ -1,7 +1,7 @@
 {
   "coinjoin-analysis": {
     "directives": [
-      "#PBS -N coinjoin_analysis_s3",
+      "#PBS -N coinjoin_analysis",
       "#PBS -l select=1:ncpus=4:mem=64gb:scratch_ssd=100gb",
       "#PBS -l walltime=12:00:00",
       "#PBS -j oe",

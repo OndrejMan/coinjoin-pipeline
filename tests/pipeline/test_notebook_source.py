@@ -13,10 +13,10 @@ import pytest
 from coinjoin_pipeline.node.blocksci_index import restore_index
 from coinjoin_pipeline.node.blocksci_jobs import WrittenIndex
 from coinjoin_pipeline.node.stage import Stage
-from coinjoin_pipeline.execution.pbs.templates_s3 import (
-    render_blocksci_analyze_s3_pbs,
-    render_blocksci_parse_s3_pbs,
-    render_blocksci_s3_pbs,
+from coinjoin_pipeline.execution.pbs.renderers import (
+    render_blocksci_analyze_pbs,
+    render_blocksci_parse_pbs,
+    render_blocksci_pbs,
 )
 from coinjoin_pipeline.configuration import BlockSciConfiguration
 from job_scripts import embedded_file
@@ -157,7 +157,7 @@ def test_failed_upload_never_publishes_a_manifest(tmp_path):
 
 def test_notebook_source_is_archived_readonly_and_does_not_reparse():
     target = S3Target("s3://bucket/runs", "target", S3Access("https://s3.test", "/storage/credentials", "test"))
-    script = render_blocksci_analyze_s3_pbs(
+    script = render_blocksci_analyze_pbs(
         target,
         "docker://blocksci",
         "python /mnt/blocksci_notebook.py 8888",
@@ -192,7 +192,7 @@ def test_combined_job_reads_a_nested_datadir(tmp_path):
     )
     singularity.chmod(0o755)
     target = S3Target("s3://bucket/runs", "source", S3Access("https://s3.test", "/dev/null", "test"))
-    script = render_blocksci_s3_pbs(target, "docker://blocksci", "true")
+    script = render_blocksci_pbs(target, "docker://blocksci", "true")
     (tmp_path / "scratch").mkdir()
     result = subprocess.run(
         ["bash", "-c", script],
@@ -233,9 +233,9 @@ def test_rendered_jobs_publish_the_same_restorable_index_format(tmp_path, workfl
     singularity.chmod(0o755)
     target = S3Target("s3://bucket/runs", "source", S3Access("https://s3.test", "/dev/null", "test"))
     if workflow == "combined":
-        script = render_blocksci_s3_pbs(target, "docker://blocksci", "true")
+        script = render_blocksci_pbs(target, "docker://blocksci", "true")
     else:
-        script = render_blocksci_parse_s3_pbs(target, "docker://blocksci", "true")
+        script = render_blocksci_parse_pbs(target, "docker://blocksci", "true")
     (tmp_path / "scratch").mkdir()
     result = subprocess.run(
         ["bash", "-c", script],

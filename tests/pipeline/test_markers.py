@@ -4,11 +4,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2] / "pipeline"
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from coinjoin_pipeline.execution import s3_markers
-from coinjoin_pipeline.execution.s3_markers import (
-    cancel_dependent_pbs_job,
-    wait_for_s3_pbs_stage,
-)
+from coinjoin_pipeline.execution import markers
+from coinjoin_pipeline.execution.markers import cancel_dependent_pbs_job, wait_for_pbs_stage
 from coinjoin_pipeline.storage.s3 import S3Access
 
 
@@ -24,11 +21,11 @@ def test_wait_for_s3_pbs_stage_preserves_marker_and_probe_contract(monkeypatch) 
         calls["job_id"] = job_id
         return lambda: "running"
 
-    monkeypatch.setattr(s3_markers, "wait_for_s3_marker", wait_for_marker)
-    monkeypatch.setattr(s3_markers, "pbs_job_probe", pbs_probe)
-    monkeypatch.setattr(s3_markers, "pbs_wait_timeout", lambda _: 7200)
+    monkeypatch.setattr(markers, "wait_for_s3_marker", wait_for_marker)
+    monkeypatch.setattr(markers, "pbs_job_probe", pbs_probe)
+    monkeypatch.setattr(markers, "pbs_wait_timeout", lambda _: 7200)
 
-    wait_for_s3_pbs_stage(
+    wait_for_pbs_stage(
         stage="blocksci",
         job_id="123.server",
         run_prefix="s3://bucket/runs/run-1",
@@ -51,7 +48,7 @@ def test_wait_for_s3_pbs_stage_preserves_marker_and_probe_contract(monkeypatch) 
 
 
 def test_cancel_dependent_pbs_job_reports_manual_recovery(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(s3_markers, "qdel_pbs_job", lambda _: False)
+    monkeypatch.setattr(markers, "qdel_pbs_job", lambda _: False)
 
     cancelled = cancel_dependent_pbs_job("unified-report", "456.server")
 
@@ -68,9 +65,9 @@ def test_rollback_continues_past_a_failing_qdel_and_returns_the_survivors(monkey
             raise OSError("qdel could not be spawned")
         return job_id != "3.server"
 
-    monkeypatch.setattr(s3_markers, "qdel_pbs_job", qdel)
+    monkeypatch.setattr(markers, "qdel_pbs_job", qdel)
 
-    failed = s3_markers.rollback_s3_pbs_submissions([("a", "1.server"), ("b", "2.server"), ("c", "3.server")])
+    failed = markers.rollback_pbs_submissions([("a", "1.server"), ("b", "2.server"), ("c", "3.server")])
 
     assert attempted == ["3.server", "2.server", "1.server"]
     assert failed == [("c", "3.server"), ("b", "2.server")]

@@ -1,6 +1,6 @@
 """Drive an S3 full-run from its records to its report (``full-run --drive``).
 
-This is what the conductor job runs (``s3_conductor``), for a run that has
+This is what the conductor job runs (``conductor``), for a run that has
 only been prepared as for one whose previous conductor died. No state lives in
 the process: the upload marker, the Kubernetes Job and the attempt record of the
 emulation, the ``.pbs/<stage>.jobid`` records and the stage markers tell where
@@ -26,9 +26,9 @@ from coinjoin_pipeline.execution.pbs.submission import (
 )
 from coinjoin_pipeline.execution.pbs.validation import require_qsub
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_UNKNOWN
-from coinjoin_pipeline.execution.s3_submission import ResumedGraph, s3_full_run_plan_from_args, submit_s3_pbs_graph
-from coinjoin_pipeline.execution.s3_emulation_drive import drive_emulation
-from coinjoin_pipeline.execution.s3_workflow import print_full_run_completed, wait_for_pbs_graph
+from coinjoin_pipeline.execution.stage_submission import ResumedGraph, full_run_plan_from_args, submit_pbs_graph
+from coinjoin_pipeline.execution.emulation_drive import drive_emulation
+from coinjoin_pipeline.execution.workflow import print_full_run_completed, wait_for_pbs_graph
 from coinjoin_pipeline.execution.stages import StageGraph
 from coinjoin_pipeline.run_records import marker_state
 from coinjoin_pipeline.storage.s3 import (
@@ -148,7 +148,7 @@ def _report(decision: ResumeDecision) -> None:
             print(f"[resume] {stage}: not submitted yet, submitting")
 
 
-def resume_s3_full_run(args: PipelineConfiguration) -> None:
+def resume_full_run(args: PipelineConfiguration) -> None:
     """Bring the S3 full-run of ``args.run_id`` from its records to its report.
 
     The images are the ones in the configuration as given: the conductor's bundle carries
@@ -156,7 +156,7 @@ def resume_s3_full_run(args: PipelineConfiguration) -> None:
     """
     target = S3Target.from_args(args)
     run_prefix = run_prefix_uri(target.artifact_uri, target.run_id)
-    plan = s3_full_run_plan_from_args(args)
+    plan = full_run_plan_from_args(args)
     s3_access_preflight(target.access, target.artifact_uri)
     if plan.scheduled() and not args.dry_run:
         require_qsub()
@@ -169,12 +169,12 @@ def resume_s3_full_run(args: PipelineConfiguration) -> None:
     decision = _read_stage_records(args, plan, target, run_prefix)
     _report(decision)
     if args.dry_run:
-        submit_s3_pbs_graph(args, ResumedGraph(decision.completed, decision.adopted))
+        submit_pbs_graph(args, ResumedGraph(decision.completed, decision.adopted))
         return
     for stage, job_id in decision.cancel.items():
         error = qdel_error(job_id)
         if error:
             raise RuntimeError(f"cannot cancel the stale {stage} job before resubmitting: {error}")
-    jobs = submit_s3_pbs_graph(args, ResumedGraph(decision.completed, decision.adopted))
+    jobs = submit_pbs_graph(args, ResumedGraph(decision.completed, decision.adopted))
     wait_for_pbs_graph(args, plan, jobs, run_prefix, target.access)
     print_full_run_completed(run_prefix)

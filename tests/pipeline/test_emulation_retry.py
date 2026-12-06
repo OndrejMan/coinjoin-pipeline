@@ -7,8 +7,10 @@ from unittest import mock
 import pytest
 from test_s3_temporary_secret import emulation_args
 
-from coinjoin_pipeline.execution import kubernetes, s3_emulation_retry, s3_emulation_drive
-from coinjoin_pipeline.execution.s3_markers import RunFailedError
+from coinjoin_pipeline.execution import kubernetes
+from coinjoin_pipeline.execution import emulation_retry
+from coinjoin_pipeline.execution import emulation_drive
+from coinjoin_pipeline.execution.markers import RunFailedError
 from coinjoin_pipeline.option_rules import cross_option_errors as configuration_errors
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access
 
@@ -61,20 +63,20 @@ class Run:
 
     def drive(self, args):
         with (
-            mock.patch.object(s3_emulation_drive, "marker_state", side_effect=lambda *_: self.upload),
-            mock.patch.object(s3_emulation_drive, "emulation_job", side_effect=lambda _args: self.job),
-            mock.patch.object(s3_emulation_drive, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),
-            mock.patch.object(s3_emulation_drive, "record_emulation_attempt", self.record),
-            mock.patch.object(s3_emulation_drive, "run_s3_kubernetes_emulation", self.launch),
-            mock.patch.object(s3_emulation_drive, "wait_for_emulation_upload", self.wait),
-            mock.patch.object(s3_emulation_drive, "prepare_emulation_retry", self.prepare),
+            mock.patch.object(emulation_drive, "marker_state", side_effect=lambda *_: self.upload),
+            mock.patch.object(emulation_drive, "emulation_job", side_effect=lambda _args: self.job),
+            mock.patch.object(emulation_drive, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),
+            mock.patch.object(emulation_drive, "record_emulation_attempt", self.record),
+            mock.patch.object(emulation_drive, "run_kubernetes_emulation", self.launch),
+            mock.patch.object(emulation_drive, "wait_for_emulation_upload", self.wait),
+            mock.patch.object(emulation_drive, "prepare_emulation_retry", self.prepare),
             mock.patch.object(
-                s3_emulation_drive,
+                emulation_drive,
                 "staged_exporters_state",
                 side_effect=lambda *_: ("complete" if self.staged else "missing", []),
             ),
         ):
-            s3_emulation_drive.drive_emulation(args, PREFIX, ACCESS)
+            emulation_drive.drive_emulation(args, PREFIX, ACCESS)
         return self
 
 
@@ -194,18 +196,18 @@ def test_the_attempt_record_is_one_number_below_dot_pipeline(tmp_path: Path) -> 
     def upload(_access, text, uri):
         uploaded[uri] = text
 
-    with mock.patch.object(s3_emulation_drive, "write_s3_text", upload):
-        s3_emulation_drive.record_emulation_attempt(ACCESS, PREFIX, 2)
+    with mock.patch.object(emulation_drive, "write_s3_text", upload):
+        emulation_drive.record_emulation_attempt(ACCESS, PREFIX, 2)
     assert uploaded == {f"{PREFIX}/.pipeline/conductor/emulation-attempt": "2\n"}
     for stored, expected in (("2\n", 2), ("", None), ("two", None)):
-        with mock.patch.object(s3_emulation_drive, "s3_text", return_value=stored):
+        with mock.patch.object(emulation_drive, "s3_text", return_value=stored):
             if expected is None:
                 with pytest.raises(ArtifactTransportError, match="cannot read the emulation attempt"):
-                    s3_emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX)
+                    emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX)
             else:
-                assert s3_emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX) == expected
-    with mock.patch.object(s3_emulation_drive, "s3_text", return_value=None):
-        assert s3_emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX) == 0
+                assert emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX) == expected
+    with mock.patch.object(emulation_drive, "s3_text", return_value=None):
+        assert emulation_drive.submitted_emulation_attempt(ACCESS, PREFIX) == 0
 
 
 def test_retries_apply_only_to_the_s3_emulation(tmp_path: Path) -> None:
@@ -232,10 +234,10 @@ def test_archiving_moves_everything_but_the_staged_exporters_and_the_launch_reco
         "stray.txt",
     )
     with (
-        mock.patch.object(s3_emulation_retry, "s3_listing", side_effect=[before, before[:3]]),
-        mock.patch.object(s3_emulation_retry, "run_s5cmd", return_value=OK) as s5cmd,
+        mock.patch.object(emulation_retry, "s3_listing", side_effect=[before, before[:3]]),
+        mock.patch.object(emulation_retry, "run_s5cmd", return_value=OK) as s5cmd,
     ):
-        s3_emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 2)
+        emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 2)
     destination = f"{PREFIX}/.pipeline/attempts/2"
     assert [call.args[1:] for call in s5cmd.call_args_list] == [
         ("mv", f"{PREFIX}/.k8s/*", f"{destination}/.k8s/"),
@@ -247,42 +249,42 @@ def test_archiving_moves_everything_but_the_staged_exporters_and_the_launch_reco
 def test_archiving_reads_directory_rows_of_a_flat_listing() -> None:
     rows = listing(".pipeline/", "research_manifest.json", ".k8s/")
     with (
-        mock.patch.object(s3_emulation_retry, "s3_listing", side_effect=[rows, rows[:2]]),
-        mock.patch.object(s3_emulation_retry, "run_s5cmd", return_value=OK) as s5cmd,
+        mock.patch.object(emulation_retry, "s3_listing", side_effect=[rows, rows[:2]]),
+        mock.patch.object(emulation_retry, "run_s5cmd", return_value=OK) as s5cmd,
     ):
-        s3_emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 1)
+        emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 1)
     assert s5cmd.call_args.args[1:] == ("mv", f"{PREFIX}/.k8s/*", f"{PREFIX}/.pipeline/attempts/1/.k8s/")
 
 
 def test_an_attempt_left_in_the_prefix_stops_the_retry() -> None:
     left = listing(".k8s/upload.failed")
     with (
-        mock.patch.object(s3_emulation_retry, "s3_listing", side_effect=[left, left]),
-        mock.patch.object(s3_emulation_retry, "run_s5cmd", return_value=OK),
+        mock.patch.object(emulation_retry, "s3_listing", side_effect=[left, left]),
+        mock.patch.object(emulation_retry, "run_s5cmd", return_value=OK),
         pytest.raises(ArtifactTransportError, match=r"still holds \.k8s after archiving attempt 1"),
     ):
-        s3_emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 1)
+        emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 1)
 
 
 def test_a_failed_move_stops_the_retry() -> None:
     refused = subprocess.CompletedProcess([], 1, "", "AccessDenied")
     with (
-        mock.patch.object(s3_emulation_retry, "s3_listing", return_value=listing(".k8s/upload.failed")),
-        mock.patch.object(s3_emulation_retry, "run_s5cmd", return_value=refused),
+        mock.patch.object(emulation_retry, "s3_listing", return_value=listing(".k8s/upload.failed")),
+        mock.patch.object(emulation_retry, "run_s5cmd", return_value=refused),
         pytest.raises(ArtifactTransportError, match="AccessDenied"),
     ):
-        s3_emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 1)
+        emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 1)
 
 
 def test_the_retry_deletes_the_run_objects_and_waits_before_archiving(tmp_path: Path) -> None:
     args = full_run(tmp_path, 1)
     order = mock.Mock()
     with (
-        mock.patch.object(s3_emulation_retry, "delete_s3_emulation_run_resources", order.delete),
-        mock.patch.object(s3_emulation_retry, "wait_until_run_id_unused", order.wait),
-        mock.patch.object(s3_emulation_retry, "archive_failed_attempt", order.archive),
+        mock.patch.object(emulation_retry, "delete_emulation_run_resources", order.delete),
+        mock.patch.object(emulation_retry, "wait_until_run_id_unused", order.wait),
+        mock.patch.object(emulation_retry, "archive_failed_attempt", order.archive),
     ):
-        s3_emulation_retry.prepare_emulation_retry(args, PREFIX, ACCESS, failed_attempt=1)
+        emulation_retry.prepare_emulation_retry(args, PREFIX, ACCESS, failed_attempt=1)
     assert [call[0] for call in order.mock_calls] == ["delete", "wait", "archive"]
     assert order.delete.call_args.kwargs == {"temporary_secret": True}
     assert order.delete.call_args.args[2] == "app.kubernetes.io/name=coinjoin-s3,coinjoin.run-id=run-1,!coinjoin.owner"

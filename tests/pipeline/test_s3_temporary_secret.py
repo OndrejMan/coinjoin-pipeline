@@ -12,16 +12,18 @@ from config_support import configuration
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration
 
-from coinjoin_pipeline.execution import kubernetes, s3_emulation, s3_emulation_drive
+from coinjoin_pipeline.execution import kubernetes
+from coinjoin_pipeline.execution import emulation
+from coinjoin_pipeline.execution import emulation_drive
 from coinjoin_pipeline.execution.kubernetes import (
-    S3_JOB_OWNED_RESOURCE_TYPES,
-    apply_s3_emulation_resources,
+    EMULATION_JOB_OWNED_RESOURCE_TYPES,
+    apply_emulation_resources,
     create_temporary_s3_secret,
     delete_temporary_s3_secret,
-    kubernetes_s3_auth_preflight,
-    render_s3_emulation_resources,
+    kubernetes_auth_preflight,
+    render_emulation_resources,
     require_unused_run_id,
-    s3_emulation_job_name,
+    emulation_job_name,
 )
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access, s3_key_pair
 
@@ -74,7 +76,7 @@ def test_secret_values_go_on_stdin_with_create_not_apply(tmp_path: Path) -> None
     with mock.patch.object(kubernetes.subprocess, "run", return_value=OK) as run:
         name = create_temporary_s3_secret(tmp_path / "kubeconfig", "shared-ns", "run-1", KEY_ID, SECRET)
 
-    assert name == s3_emulation_job_name("run-1")
+    assert name == emulation_job_name("run-1")
     command = run.call_args.args[0]
     assert "create" in command and "apply" not in command
     assert not any(SECRET in part or KEY_ID in part for part in command)
@@ -103,7 +105,7 @@ def test_the_secret_is_deleted_by_the_run_labels_not_by_name(tmp_path: Path) -> 
     assert command[5:7] == ["delete", "secret"]
     selector = command[command.index("--selector") + 1]
     assert selector == "app.kubernetes.io/name=coinjoin-s3,coinjoin.run-id=run-1,!coinjoin.owner"
-    assert s3_emulation_job_name("run-1") not in command
+    assert emulation_job_name("run-1") not in command
 
 
 @pytest.mark.parametrize("secrets", [True, False])
@@ -134,7 +136,7 @@ def test_a_refused_secret_stops_the_launch(tmp_path: Path) -> None:
 
 
 def test_the_job_owns_its_temporary_secret(tmp_path: Path) -> None:
-    manifest = render_s3_emulation_resources(
+    manifest = render_emulation_resources(
         PipelineConfiguration.from_paths(
             {
                 "kubernetes.namespace": "shared-ns",
@@ -150,16 +152,16 @@ def test_the_job_owns_its_temporary_secret(tmp_path: Path) -> None:
         "{}",
     )
     uid = subprocess.CompletedProcess([], 0, "job-uid", "")
-    patches = [OK] * (len(S3_JOB_OWNED_RESOURCE_TYPES) + 1)
+    patches = [OK] * (len(EMULATION_JOB_OWNED_RESOURCE_TYPES) + 1)
     with mock.patch.object(kubernetes.subprocess, "run", side_effect=[OK, uid, *patches]) as run:
-        apply_s3_emulation_resources(manifest, tmp_path / "kubeconfig", temporary_secret=True)
+        apply_emulation_resources(manifest, tmp_path / "kubeconfig", temporary_secret=True)
     patched = [call.args[0][6] for call in run.call_args_list[2:]]
-    assert patched == [*S3_JOB_OWNED_RESOURCE_TYPES, "secret"]
+    assert patched == [*EMULATION_JOB_OWNED_RESOURCE_TYPES, "secret"]
 
 
 def test_a_failed_apply_also_removes_the_temporary_secret(tmp_path: Path) -> None:
     metadata = {
-        "name": s3_emulation_job_name("run-1"),
+        "name": emulation_job_name("run-1"),
         "namespace": "shared-ns",
         "labels": {"coinjoin.run-id": "run-1"},
     }
@@ -169,7 +171,7 @@ def test_a_failed_apply_also_removes_the_temporary_secret(tmp_path: Path) -> Non
         mock.patch.object(kubernetes.subprocess, "run", side_effect=[failure] + [OK] * 10) as run,
         pytest.raises(RuntimeError, match="kubectl apply failed"),
     ):
-        apply_s3_emulation_resources(manifest, tmp_path / "kubeconfig", temporary_secret=True)
+        apply_emulation_resources(manifest, tmp_path / "kubeconfig", temporary_secret=True)
     command = run.call_args_list[1].args[0]
     assert command[5] == "delete" and command[6].split(",")[-1] == "secret"
     assert (
@@ -181,11 +183,11 @@ def test_a_failed_apply_also_removes_the_temporary_secret(tmp_path: Path) -> Non
 def test_emulation_without_a_secret_name_creates_one_for_the_run(tmp_path: Path) -> None:
     args = emulation_args(tmp_path)
     with (
-        mock.patch.object(s3_emulation, "resolve_uploader_image", return_value="uploader:test"),
-        mock.patch.object(s3_emulation, "create_temporary_s3_secret") as create,
-        mock.patch.object(s3_emulation, "apply_s3_emulation_resources") as apply,
+        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
+        mock.patch.object(emulation, "create_temporary_s3_secret") as create,
+        mock.patch.object(emulation, "apply_emulation_resources") as apply,
     ):
-        s3_emulation.run_s3_kubernetes_emulation(args)
+        emulation.run_kubernetes_emulation(args)
 
     create.assert_called_once_with(Path(args.kubernetes.kubeconfig), "shared-ns", "run-1", KEY_ID, SECRET, owner=None)
     manifest, _ = apply.call_args.args
@@ -197,18 +199,18 @@ def test_emulation_without_a_secret_name_creates_one_for_the_run(tmp_path: Path)
         for variable in container["env"]
         if "secretKeyRef" in variable.get("valueFrom", {})
     }
-    assert references == {s3_emulation_job_name("run-1")}
+    assert references == {emulation_job_name("run-1")}
     assert SECRET not in manifest
 
 
 def test_emulation_with_a_secret_name_uses_the_existing_secret(tmp_path: Path) -> None:
     args = emulation_args(tmp_path, {"artifacts.secret_name": "coinjoin-s3-credentials"})
     with (
-        mock.patch.object(s3_emulation, "resolve_uploader_image", return_value="uploader:test"),
-        mock.patch.object(s3_emulation, "create_temporary_s3_secret") as create,
-        mock.patch.object(s3_emulation, "apply_s3_emulation_resources") as apply,
+        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
+        mock.patch.object(emulation, "create_temporary_s3_secret") as create,
+        mock.patch.object(emulation, "apply_emulation_resources") as apply,
     ):
-        s3_emulation.run_s3_kubernetes_emulation(args)
+        emulation.run_kubernetes_emulation(args)
     create.assert_not_called()
     assert apply.call_args.kwargs == {"temporary_secret": False}
     assert "coinjoin-s3-credentials" in apply.call_args.args[0]
@@ -219,12 +221,12 @@ def test_dry_run_names_the_temporary_secret_without_reading_the_key(
 ) -> None:
     args = emulation_args(tmp_path, {"dry_run": True})
     with (
-        mock.patch.object(s3_emulation, "resolve_uploader_image", return_value="uploader:test"),
-        mock.patch.object(s3_emulation, "s3_key_pair") as key_pair,
+        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
+        mock.patch.object(emulation, "s3_key_pair") as key_pair,
     ):
-        s3_emulation.run_s3_kubernetes_emulation(args)
+        emulation.run_kubernetes_emulation(args)
     key_pair.assert_not_called()
-    assert f"Would create the temporary Secret {s3_emulation_job_name('run-1')}" in capsys.readouterr().out
+    assert f"Would create the temporary Secret {emulation_job_name('run-1')}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -233,17 +235,17 @@ def test_the_upload_marker_ends_the_temporary_secret(tmp_path: Path, fails: bool
     access = S3Access("https://s3.example.invalid", "/credentials", "coinjoin")
     wait = mock.Mock(side_effect=ArtifactTransportError("upload failed") if fails else None)
     with (
-        mock.patch.object(s3_emulation_drive, "wait_for_s3_marker", wait),
-        mock.patch.object(s3_emulation_drive, "kubernetes_job_probe"),
-        mock.patch.object(s3_emulation_drive, "collect_s3_emulation_diagnostics", return_value=""),
-        mock.patch.object(s3_emulation_drive, "delete_s3_emulation_job"),
-        mock.patch.object(s3_emulation_drive, "delete_temporary_s3_secret") as delete,
+        mock.patch.object(emulation_drive, "wait_for_s3_marker", wait),
+        mock.patch.object(emulation_drive, "kubernetes_job_probe"),
+        mock.patch.object(emulation_drive, "collect_emulation_diagnostics", return_value=""),
+        mock.patch.object(emulation_drive, "delete_emulation_job"),
+        mock.patch.object(emulation_drive, "delete_temporary_s3_secret") as delete,
     ):
         if fails:
             with pytest.raises(ArtifactTransportError):
-                s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+                emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
         else:
-            s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+            emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
     delete.assert_called_once_with(Path(args.kubernetes.kubeconfig), "shared-ns", "run-1", None)
 
 
@@ -251,11 +253,11 @@ def test_a_named_secret_outlives_the_run(tmp_path: Path) -> None:
     args = emulation_args(tmp_path, {"artifacts.secret_name": "coinjoin-s3-credentials"})
     access = S3Access("https://s3.example.invalid", "/credentials", "coinjoin")
     with (
-        mock.patch.object(s3_emulation_drive, "wait_for_s3_marker"),
-        mock.patch.object(s3_emulation_drive, "kubernetes_job_probe"),
-        mock.patch.object(s3_emulation_drive, "delete_temporary_s3_secret") as delete,
+        mock.patch.object(emulation_drive, "wait_for_s3_marker"),
+        mock.patch.object(emulation_drive, "kubernetes_job_probe"),
+        mock.patch.object(emulation_drive, "delete_temporary_s3_secret") as delete,
     ):
-        s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+        emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
     delete.assert_not_called()
 
 
@@ -271,7 +273,7 @@ def _checked_permissions(secret_name: str | None) -> tuple[list[tuple[str, str]]
         return ""
 
     with mock.patch.object(kubernetes, "_preflight", side_effect=preflight):
-        kubernetes_s3_auth_preflight(Path("/kubeconfig"), "shared-ns", secret_name)
+        kubernetes_auth_preflight(Path("/kubeconfig"), "shared-ns", secret_name)
     return permissions, reads
 
 
@@ -290,7 +292,7 @@ def test_preflight_of_a_named_secret_requires_that_it_exists() -> None:
 
 def test_the_owner_labels_every_object_of_the_run(tmp_path: Path) -> None:
     manifest = json.loads(
-        render_s3_emulation_resources(
+        render_emulation_resources(
             PipelineConfiguration.from_paths(
                 {
                     "kubernetes.namespace": "shared-ns",
@@ -325,7 +327,7 @@ def test_the_owner_labels_every_object_of_the_run(tmp_path: Path) -> None:
 
 def test_a_rollback_selects_the_owner_of_the_job(tmp_path: Path) -> None:
     metadata = {
-        "name": s3_emulation_job_name("run-1"),
+        "name": emulation_job_name("run-1"),
         "namespace": "shared-ns",
         "labels": {"coinjoin.run-id": "run-1", "coinjoin.owner": "alice"},
     }
@@ -334,7 +336,7 @@ def test_a_rollback_selects_the_owner_of_the_job(tmp_path: Path) -> None:
         mock.patch.object(kubernetes.subprocess, "run", side_effect=[failure, OK]) as run,
         pytest.raises(RuntimeError, match="kubectl apply failed"),
     ):
-        apply_s3_emulation_resources(json.dumps({"items": [{"kind": "Job", "metadata": metadata}]}), tmp_path / "k")
+        apply_emulation_resources(json.dumps({"items": [{"kind": "Job", "metadata": metadata}]}), tmp_path / "k")
     command = run.call_args_list[1].args[0]
     assert command[command.index("--selector") + 1].endswith("coinjoin.run-id=run-1,coinjoin.owner=alice")
     assert "secret" not in command[6].split(",")
@@ -356,7 +358,7 @@ PLANNED = '{"requests.memory": "17179869184", "requests.cpu": "15.65", "pods": "
 
 def test_the_job_carries_the_planned_quota_for_other_queues() -> None:
     manifest = json.loads(
-        render_s3_emulation_resources(
+        render_emulation_resources(
             PipelineConfiguration.from_paths(
                 {
                     "kubernetes.namespace": "shared-ns",
@@ -386,11 +388,11 @@ def test_the_job_carries_the_planned_quota_for_other_queues() -> None:
 def test_without_a_plan_the_job_has_no_annotation(tmp_path: Path) -> None:
     args = emulation_args(tmp_path)
     with (
-        mock.patch.object(s3_emulation, "resolve_uploader_image", return_value="uploader:test"),
-        mock.patch.object(s3_emulation, "create_temporary_s3_secret"),
-        mock.patch.object(s3_emulation, "apply_s3_emulation_resources") as apply,
+        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
+        mock.patch.object(emulation, "create_temporary_s3_secret"),
+        mock.patch.object(emulation, "apply_emulation_resources") as apply,
     ):
-        s3_emulation.run_s3_kubernetes_emulation(args)
+        emulation.run_kubernetes_emulation(args)
     job = next(item for item in json.loads(apply.call_args.args[0])["items"] if item["kind"] == "Job")
     assert "annotations" not in job["metadata"]
 
@@ -414,10 +416,10 @@ def test_an_interrupted_wait_leaves_the_secret_to_the_job(tmp_path: Path) -> Non
     args = emulation_args(tmp_path)
     access = S3Access("https://s3.example.invalid", "/credentials", "coinjoin")
     with (
-        mock.patch.object(s3_emulation_drive, "wait_for_s3_marker", side_effect=KeyboardInterrupt),
-        mock.patch.object(s3_emulation_drive, "kubernetes_job_probe"),
-        mock.patch.object(s3_emulation_drive, "delete_temporary_s3_secret") as delete,
+        mock.patch.object(emulation_drive, "wait_for_s3_marker", side_effect=KeyboardInterrupt),
+        mock.patch.object(emulation_drive, "kubernetes_job_probe"),
+        mock.patch.object(emulation_drive, "delete_temporary_s3_secret") as delete,
         pytest.raises(KeyboardInterrupt),
     ):
-        s3_emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+        emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
     delete.assert_not_called()

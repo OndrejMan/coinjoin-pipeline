@@ -5,7 +5,7 @@ wait through them in its own process. It prepares the run prefix, uploads a bund
 (this pipeline's source, the resolved experiment and the scenario) below
 ``.pipeline/conductor/`` and submits one PBS job, the conductor. That job downloads
 the bundle and runs ``cjp run experiment.yaml --drive``, which brings the run from
-whatever its records in S3 say to its report (``s3_resume``). The launching command
+whatever its records in S3 say to its report (``resume``). The launching command
 then only follows the job, or returns at once with ``--detach``; the host it ran on
 may go away.
 
@@ -30,7 +30,7 @@ from pathlib import Path
 from exporters.artifact_paths import CONDUCTOR_DIR, CONDUCTOR_STAGE, RUN_MANIFEST
 
 from coinjoin_pipeline.configuration import PipelineConfiguration, required, set_mapping_path
-from coinjoin_pipeline.execution.kubernetes import S3_JOB_START_TIMEOUT_SECONDS
+from coinjoin_pipeline.execution.kubernetes import EMULATION_JOB_START_TIMEOUT_SECONDS
 from coinjoin_pipeline.execution.pbs.scripts import template
 from coinjoin_pipeline.execution.pbs.status import job_ended
 from coinjoin_pipeline.execution.pbs.submission import (
@@ -48,16 +48,16 @@ from coinjoin_pipeline.execution.pbs.validation import (
     walltime_to_seconds,
 )
 from coinjoin_pipeline.execution.pbs_settings import pbs_wait_timeout, stage_pbs_resources
-from coinjoin_pipeline.execution.s3_emulation import pin_emulation_images
-from coinjoin_pipeline.execution.s3_markers import wait_for_s3_marker
-from coinjoin_pipeline.execution.s3_run_manifest import hand_over_run_manifests, publish_run_manifest
-from coinjoin_pipeline.execution.s3_staging import (
+from coinjoin_pipeline.execution.emulation import pin_emulation_images
+from coinjoin_pipeline.execution.markers import wait_for_s3_marker
+from coinjoin_pipeline.execution.run_manifest import hand_over_run_manifests, publish_run_manifest
+from coinjoin_pipeline.execution.staging import (
     STAGED_EXPORTERS_COMPLETE,
-    stage_kubernetes_s3_run,
+    stage_kubernetes_run,
     staged_exporters_state,
 )
-from coinjoin_pipeline.execution.s3_submission import s3_full_run_plan_from_args
-from coinjoin_pipeline.execution.s3_workflow import print_full_run_completed, print_s3_full_run_plan
+from coinjoin_pipeline.execution.stage_submission import full_run_plan_from_args
+from coinjoin_pipeline.execution.workflow import print_full_run_completed, print_full_run_plan
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
 from coinjoin_pipeline.execution.stages import RESOURCE_GROUPS, StageGraph
 from coinjoin_pipeline.manifest import LAUNCH_ID_ENVIRONMENT, PIPELINE_SOURCE_ENVIRONMENT, pipeline_source
@@ -171,7 +171,7 @@ def write_bundle(args: PipelineConfiguration, source: dict[str, object], directo
 def conductor_walltime(args: PipelineConfiguration, plan: StageGraph) -> str:
     """Long enough for every emulation attempt and every stage in turn, each with its queue margin."""
     attempts = args.emulation_retries + 1
-    seconds = attempts * (args.emulation_timeout + S3_JOB_START_TIMEOUT_SECONDS) + WALLTIME_OVERHEAD_SECONDS
+    seconds = attempts * (args.emulation_timeout + EMULATION_JOB_START_TIMEOUT_SECONDS) + WALLTIME_OVERHEAD_SECONDS
     for stage in plan.scheduled():
         seconds += pbs_wait_timeout(stage_pbs_resources(args, RESOURCE_GROUPS[stage.kind]).walltime)
     seconds = min(seconds, MAX_WALLTIME_SECONDS)
@@ -283,7 +283,7 @@ def follow_conductor(access: S3Access, run_prefix: str, job_id: str, walltime: s
     print_full_run_completed(run_prefix)
 
 
-def launch_s3_full_run(args: PipelineConfiguration) -> None:
+def launch_full_run(args: PipelineConfiguration) -> None:
     """Prepare the run, hand it to a conductor job, then follow that job unless detached.
 
     ``--resume-run`` submits a new conductor over the bundle the run already has, so a
@@ -294,7 +294,7 @@ def launch_s3_full_run(args: PipelineConfiguration) -> None:
         args = pin_emulation_images(args)
     target = S3Target.from_args(args)
     access, run_prefix = target.access, target.run_prefix
-    plan = s3_full_run_plan_from_args(args)
+    plan = full_run_plan_from_args(args)
     conductor = args.pbs.conductor
     walltime = conductor.walltime or conductor_walltime(args, plan)
     run_dir = args.runs_path / target.run_id
@@ -315,7 +315,7 @@ def launch_s3_full_run(args: PipelineConfiguration) -> None:
         if args.resume_run:
             print(f"[dry-run] Would submit a new conductor job over {bundle_uri}")
         else:
-            print_s3_full_run_plan(args)
+            print_full_run_plan(args)
             print(f"[dry-run] Would upload the conductor bundle to {bundle_uri}")
         print(f"[dry-run] PBS script for {CONDUCTOR_STAGE}:\n{script}")
         return
@@ -340,7 +340,7 @@ def launch_s3_full_run(args: PipelineConfiguration) -> None:
                 f"run {target.run_id} was already handed to a conductor job ({bundle_uri} exists); "
                 "continue it with --resume-run or launch under a new run_id"
             )
-        stage_kubernetes_s3_run(args)
+        stage_kubernetes_run(args)
         with tempfile.TemporaryDirectory(prefix="coinjoin-conductor-") as directory:
             upload_s3_file(access, write_bundle(args, pipeline_source(), Path(directory)), bundle_uri)
     clear_s3_stage_markers(access, run_prefix, CONDUCTOR_STAGE)

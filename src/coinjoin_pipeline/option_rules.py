@@ -197,7 +197,7 @@ def _action_errors(config: PipelineConfiguration) -> list[str]:
         *_height_errors(config),
         *_blocksci_source_errors(config),
         *_external_baseline_errors(config, stages),
-        *_s3_errors(config, stages),
+        *_run_errors(config, stages),
         *_remaining_errors(config, stages),
     ]
 
@@ -396,7 +396,7 @@ def _missing_s3_options(config: PipelineConfiguration) -> list[str]:
     return [key for key, value in required if not value]
 
 
-def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
+def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     errors: list[str] = []
     action = config.action
     if action == "pbs-from-s3":
@@ -422,7 +422,7 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
         errors.append("stages.dumplings requires blocksci.task detect")
     if action in ("full-run", "emulate"):
         errors.extend(f"{action} requires {key}" for key in _missing_s3_options(config))
-    s3_emulation = action in ("full-run", "emulate")
+    emulation = action in ("full-run", "emulate")
     for path, value in (
         ("kubernetes.distributor_startup_timeout", config.kubernetes.distributor_startup_timeout),
         ("kubernetes.btc_node_image", config.kubernetes.btc_node_image),
@@ -431,7 +431,7 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
         ("kubernetes.owner", config.kubernetes.owner),
         ("kubernetes.planned_quota", config.kubernetes.planned_quota),
     ):
-        if _supplied(config, path, value) and not s3_emulation:
+        if _supplied(config, path, value) and not emulation:
             errors.append(f"{path} applies only to the emulation Job (full-run, emulate)")
     if config.kubernetes.planned_quota is not None:
         try:
@@ -441,7 +441,7 @@ def _s3_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     owner = config.kubernetes.owner
     if owner is not None and not KUBERNETES_LABEL_VALUE.fullmatch(owner):
         errors.append("kubernetes.owner must be a Kubernetes label value: 1-63 letters, digits, '-', '_' or '.'")
-    if config.emulation_retries and not s3_emulation:
+    if config.emulation_retries and not emulation:
         errors.append("emulation_retries applies only to the emulation Job (full-run, emulate)")
     for name in ("detach", "drive"):
         if getattr(config, name) and action != "full-run":

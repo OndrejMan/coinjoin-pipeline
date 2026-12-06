@@ -1,8 +1,8 @@
 """Bring an S3 full-run's emulation to its upload, whichever process drives the run.
 
-``drive_emulation`` is where the conductor (``s3_resume``) starts: it applies the
+``drive_emulation`` is where the conductor (``resume``) starts: it applies the
 emulation Job, waits for the uploader's marker and runs a failed attempt again
-(``s3_emulation_retry``). The number of the last applied attempt lives in the run's
+(``emulation_retry``). The number of the last applied attempt lives in the run's
 prefix, so a second driving process continues where the first one stopped.
 """
 
@@ -14,19 +14,19 @@ from pathlib import Path
 
 from coinjoin_pipeline.configuration import PipelineConfiguration, required
 from coinjoin_pipeline.execution.kubernetes import (
-    S3_JOB_START_TIMEOUT_SECONDS,
-    collect_s3_emulation_diagnostics,
-    delete_s3_emulation_job,
+    EMULATION_JOB_START_TIMEOUT_SECONDS,
+    collect_emulation_diagnostics,
+    delete_emulation_job,
     delete_temporary_s3_secret,
     kubectl,
     kubernetes_job_probe,
     resolve_kubeconfig,
-    s3_emulation_job_name,
+    emulation_job_name,
 )
-from coinjoin_pipeline.execution.s3_emulation import run_s3_kubernetes_emulation
-from coinjoin_pipeline.execution.s3_emulation_retry import prepare_emulation_retry
-from coinjoin_pipeline.execution.s3_markers import RunFailedError, RunSetupError, wait_for_s3_marker
-from coinjoin_pipeline.execution.s3_staging import STAGED_EXPORTERS_COMPLETE, staged_exporters_state
+from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
+from coinjoin_pipeline.execution.emulation_retry import prepare_emulation_retry
+from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, wait_for_s3_marker
+from coinjoin_pipeline.execution.staging import STAGED_EXPORTERS_COMPLETE, staged_exporters_state
 from coinjoin_pipeline.run_records import emulation_job_state, marker_state
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
@@ -67,7 +67,7 @@ def emulation_job(args: PipelineConfiguration) -> dict | None:
         # The conductor reads the kubeconfig the experiment names on its own node (MetaCentrum's
         # home), a second copy beside the launcher's: no attempt more brings it there.
         raise RunSetupError(f"Kubeconfig not found: {kubeconfig}")
-    name = s3_emulation_job_name(required(args.run_id, "run_id"))
+    name = emulation_job_name(required(args.run_id, "run_id"))
     try:
         result = kubectl(kubeconfig, "get", "job", name, "-o", "json", namespace=args.kubernetes.namespace)
     except FileNotFoundError as error:
@@ -83,7 +83,7 @@ def _start_emulation_attempt(args: PipelineConfiguration, run_prefix: str, acces
     attempts = args.emulation_retries + 1
     if attempt > 1:
         print(f"[full-run] Starting emulation attempt {attempt} of {attempts}")
-    run_s3_kubernetes_emulation(args)
+    run_kubernetes_emulation(args)
     record_emulation_attempt(access, run_prefix, attempt)
 
 
@@ -99,7 +99,7 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
 
     Only a failed, timed-out or lost attempt is retried: a Job that could not be created
     is not an attempt. When the setup refused it (a missing kubeconfig, credentials or RBAC
-    Kubernetes rejects: ``s3_markers.is_setup_error``) the run fails; when Kubernetes was
+    Kubernetes rejects: ``markers.is_setup_error``) the run fails; when Kubernetes was
     down, the conductor job drives the run again (``conductor.sh``). The
     attempt record follows the ``kubectl apply``; a process that dies between the two
     leaves an active Job this function adopts under the previous number, which can cost
@@ -182,7 +182,7 @@ def wait_for_emulation_upload(args: PipelineConfiguration, run_prefix: str, acce
 def _wait_for_emulation_upload(
     args: PipelineConfiguration, run_prefix: str, access: S3Access, kubeconfig_path: Path, run_id: str
 ) -> None:
-    job_name = s3_emulation_job_name(run_id)
+    job_name = emulation_job_name(run_id)
     print(f"[full-run] Waiting for emulation upload marker {upload_marker_uri(run_prefix, 'done')}")
     try:
         wait_for_s3_marker(
@@ -191,15 +191,15 @@ def _wait_for_emulation_upload(
             upload_marker_uri(run_prefix, "failed"),
             access,
             timeout_seconds=args.emulation_timeout,
-            start_timeout_seconds=S3_JOB_START_TIMEOUT_SECONDS,
+            start_timeout_seconds=EMULATION_JOB_START_TIMEOUT_SECONDS,
             probe=kubernetes_job_probe(kubeconfig_path, args.kubernetes.namespace, job_name),
         )
     except ArtifactTransportError:
         print(
-            collect_s3_emulation_diagnostics(kubeconfig_path, args.kubernetes.namespace, job_name),
+            collect_emulation_diagnostics(kubeconfig_path, args.kubernetes.namespace, job_name),
             file=sys.stderr,
         )
-        delete_s3_emulation_job(kubeconfig_path, args.kubernetes.namespace, job_name)
+        delete_emulation_job(kubeconfig_path, args.kubernetes.namespace, job_name)
         print(
             f"[full-run] Requested deletion of failed Kubernetes Job {job_name} after collecting diagnostics.",
             file=sys.stderr,

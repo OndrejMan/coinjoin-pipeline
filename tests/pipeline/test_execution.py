@@ -18,10 +18,10 @@ from coinjoin_pipeline.execution.locks import (
     acquire_lock,
     close_locks,
     command_lock_path,
-    ensure_no_active_s3_pbs_submission,
+    ensure_no_active_pbs_submission,
 )
 # What the conductor job runs for a new run as for a continued one.
-from coinjoin_pipeline.execution.s3_resume import resume_s3_full_run as run_full_run_s3
+from coinjoin_pipeline.execution.resume import resume_full_run as run_full_run_s3
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
 
@@ -79,23 +79,23 @@ def test_pbs_from_s3_refuses_a_recorded_active_graph(tmp_path: Path) -> None:
         ),
         pytest.raises(RuntimeError, match="still active"),
     ):
-        ensure_no_active_s3_pbs_submission(tmp_path)
+        ensure_no_active_pbs_submission(tmp_path)
 
 
 class FullRunS3OrchestrationTest(unittest.TestCase):
     def _patches(self):
-        workflow = "coinjoin_pipeline.execution.s3_emulation_drive"
-        resume = "coinjoin_pipeline.execution.s3_resume"
-        markers = "coinjoin_pipeline.execution.s3_markers"
+        workflow = "coinjoin_pipeline.execution.emulation_drive"
+        resume = "coinjoin_pipeline.execution.resume"
+        markers = "coinjoin_pipeline.execution.markers"
         wait_for_marker = mock.MagicMock()
         targets = {
             "require_qsub": f"{resume}.require_qsub",
             "s3_access_preflight": f"{resume}.s3_access_preflight",
-            "run_kubernetes_s3_emulation": f"{workflow}.run_s3_kubernetes_emulation",
-            "run_pbs_from_s3": f"{resume}.submit_s3_pbs_graph",
+            "run_kubernetes_s3_emulation": f"{workflow}.run_kubernetes_emulation",
+            "run_pbs_from_s3": f"{resume}.submit_pbs_graph",
             "kubernetes_job_probe": f"{workflow}.kubernetes_job_probe",
-            "collect_s3_emulation_diagnostics": f"{workflow}.collect_s3_emulation_diagnostics",
-            "delete_s3_emulation_job": f"{workflow}.delete_s3_emulation_job",
+            "collect_emulation_diagnostics": f"{workflow}.collect_emulation_diagnostics",
+            "delete_emulation_job": f"{workflow}.delete_emulation_job",
             "pbs_job_probe": f"{markers}.pbs_job_probe",
             "qdel_pbs_job": f"{markers}.qdel_pbs_job",
         }
@@ -192,14 +192,14 @@ class FullRunS3OrchestrationTest(unittest.TestCase):
         mocks = {name: patcher.start() for name, patcher in patches.items()}
         self.addCleanup(mock.patch.stopall)
         mocks["wait_for_s3_marker"].side_effect = ArtifactTransportError("emulation failed")
-        mocks["collect_s3_emulation_diagnostics"].return_value = "diagnostics"
+        mocks["collect_emulation_diagnostics"].return_value = "diagnostics"
 
         with self.assertRaises(ArtifactTransportError):
             run_full_run_s3(_full_run_s3_args())
 
         mocks["run_pbs_from_s3"].assert_not_called()
-        mocks["collect_s3_emulation_diagnostics"].assert_called_once()
-        mocks["delete_s3_emulation_job"].assert_called_once()
+        mocks["collect_emulation_diagnostics"].assert_called_once()
+        mocks["delete_emulation_job"].assert_called_once()
 
     def test_full_run_s3_waits_for_mappings_before_report(self):
         patches = self._patches()

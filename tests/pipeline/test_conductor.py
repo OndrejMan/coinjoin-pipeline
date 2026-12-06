@@ -16,9 +16,10 @@ from test_s3_temporary_secret import emulation_args
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE
 from coinjoin_pipeline.context import RunContext
-from coinjoin_pipeline.execution import orchestrator, s3_conductor
+from coinjoin_pipeline.execution import orchestrator
+from coinjoin_pipeline.execution import conductor
 from coinjoin_pipeline.execution.pbs.validation import PBSError
-from coinjoin_pipeline.execution.s3_markers import RunFailedError, RunSetupError
+from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError
 from coinjoin_pipeline.manifest import pipeline_source
 from coinjoin_pipeline.option_rules import cross_option_errors
 from coinjoin_pipeline.runs import store_host_manifest
@@ -50,13 +51,13 @@ def script(tmp_path: Path, **overrides) -> str:
         "source": SOURCE,
         "launch_id": "0a1b2c",
     }
-    return s3_conductor.render_conductor_script(**{**values, **overrides})
+    return conductor.render_conductor_script(**{**values, **overrides})
 
 
 def test_the_bundled_experiment_carries_what_the_file_set_and_what_the_launcher_resolved(tmp_path: Path) -> None:
     args = full_run(tmp_path, {"detach": True, "pbs.conductor.queue": "oven"})
 
-    experiment = s3_conductor.conductor_configuration(args)
+    experiment = conductor.conductor_configuration(args)
 
     # The conductor reads the bundle's scenario and gets its own launch settings.
     assert experiment["scenario"] == "scenario.json"
@@ -76,7 +77,7 @@ def test_the_bundled_experiment_carries_what_the_file_set_and_what_the_launcher_
 
 
 def test_the_bundle_is_a_checkout_the_conductor_can_run_from(tmp_path: Path) -> None:
-    bundle = s3_conductor.write_bundle(full_run(tmp_path), SOURCE, tmp_path)
+    bundle = conductor.write_bundle(full_run(tmp_path), SOURCE, tmp_path)
 
     with tarfile.open(bundle) as archive:
         names = set(archive.getnames())
@@ -86,7 +87,7 @@ def test_the_bundle_is_a_checkout_the_conductor_can_run_from(tmp_path: Path) -> 
     # paths.py derives the exporters and the package data from this layout.
     assert {
         "src/coinjoin_pipeline/cli.py",
-        "src/coinjoin_pipeline/execution/s3_resume.py",
+        "src/coinjoin_pipeline/execution/resume.py",
         "src/coinjoin_pipeline/execution/pbs/templates/conductor.sh",
         "pipeline/exporters/worker.py",
     } <= names
@@ -97,22 +98,22 @@ def test_the_bundle_is_a_checkout_the_conductor_can_run_from(tmp_path: Path) -> 
 def test_a_run_whose_scenario_file_is_missing_is_refused(tmp_path: Path) -> None:
     args = full_run(tmp_path, {"scenario": str(tmp_path / "missing.json")})
     with pytest.raises(RuntimeError, match="Scenario file not found"):
-        s3_conductor.bundled_scenario(args)
+        conductor.bundled_scenario(args)
 
 
 def test_the_walltime_covers_every_emulation_attempt_and_every_stage(tmp_path: Path) -> None:
     args = full_run(tmp_path, {"emulation_timeout": 3600, "pbs.walltime": "02:00:00"})
-    plan = s3_conductor.s3_full_run_plan_from_args(args)
+    plan = conductor.full_run_plan_from_args(args)
     stages = len(plan.scheduled())
     assert stages >= 3
 
     # Three attempts of one hour plus the 30 min a Job may take to start; each stage two hours
     # plus its one-hour queue margin; half an hour for the conductor itself.
     expected = 3 * (3600 + 1800) + stages * (2 * 3600 + 3600) + 1800
-    assert s3_conductor.conductor_walltime(args, plan) == f"{expected // 3600:02d}:{expected % 3600 // 60:02d}:00"
+    assert conductor.conductor_walltime(args, plan) == f"{expected // 3600:02d}:{expected % 3600 // 60:02d}:00"
 
     week = full_run(tmp_path, {"emulation_timeout": 30 * 24 * 3600})
-    assert s3_conductor.conductor_walltime(week, plan) == "720:00:00"
+    assert conductor.conductor_walltime(week, plan) == "720:00:00"
 
 
 def test_the_conductor_asks_for_little_memory_on_the_shared_node(tmp_path: Path) -> None:
@@ -154,7 +155,7 @@ def test_the_launchers_source_record_survives_into_a_tree_without_git(tmp_path: 
 
 
 class Launch:
-    """launch_s3_full_run with S3, PBS and the registry replaced; records what it did in order."""
+    """launch_full_run with S3, PBS and the registry replaced; records what it did in order."""
 
     def __init__(self, *, bundle=True, staged=True, live=None):
         self.events: list[str] = []
@@ -180,37 +181,37 @@ class Launch:
             store_host_manifest(args.runs_path / "run-1" / "research_manifest.json", {"launch_id": "launch-1"})
 
         with (
-            mock.patch.object(s3_conductor, "pin_emulation_images", side_effect=lambda value: value) as pin,
-            mock.patch.object(s3_conductor, "pipeline_source", return_value=SOURCE),
-            mock.patch.object(s3_conductor, "require_qsub"),
-            mock.patch.object(s3_conductor, "s3_access_preflight"),
-            mock.patch.object(s3_conductor, "stage_kubernetes_s3_run", side_effect=lambda _: self.events.append("stage")),
+            mock.patch.object(conductor, "pin_emulation_images", side_effect=lambda value: value) as pin,
+            mock.patch.object(conductor, "pipeline_source", return_value=SOURCE),
+            mock.patch.object(conductor, "require_qsub"),
+            mock.patch.object(conductor, "s3_access_preflight"),
+            mock.patch.object(conductor, "stage_kubernetes_run", side_effect=lambda _: self.events.append("stage")),
             mock.patch.object(
-                s3_conductor,
+                conductor,
                 "staged_exporters_state",
                 side_effect=lambda *_: ("complete" if self.staged else "missing", []),
             ),
-            mock.patch.object(s3_conductor, "s3_object_exists", side_effect=lambda *_: self.bundle),
-            mock.patch.object(s3_conductor, "live_conductor", side_effect=lambda *_: self.live),
-            mock.patch.object(s3_conductor, "upload_s3_file", upload),
+            mock.patch.object(conductor, "s3_object_exists", side_effect=lambda *_: self.bundle),
+            mock.patch.object(conductor, "live_conductor", side_effect=lambda *_: self.live),
+            mock.patch.object(conductor, "upload_s3_file", upload),
             mock.patch.object(
-                s3_conductor, "clear_s3_stage_markers", side_effect=lambda *_: self.events.append("clear markers")
+                conductor, "clear_s3_stage_markers", side_effect=lambda *_: self.events.append("clear markers")
             ),
-            mock.patch.object(s3_conductor, "submit_pbs", submit),
-            mock.patch.object(s3_conductor, "upload_s3_job_id", record),
+            mock.patch.object(conductor, "submit_pbs", submit),
+            mock.patch.object(conductor, "upload_s3_job_id", record),
             mock.patch.object(
-                s3_conductor, "follow_conductor", side_effect=lambda *_: self.events.append("follow")
+                conductor, "follow_conductor", side_effect=lambda *_: self.events.append("follow")
             ) as follow,
-            mock.patch.object(s3_conductor, "print_s3_full_run_plan") as plan,
+            mock.patch.object(conductor, "print_full_run_plan") as plan,
             mock.patch.object(
-                s3_conductor, "publish_run_manifest", side_effect=lambda *_, **__: self.events.append("publish record")
+                conductor, "publish_run_manifest", side_effect=lambda *_, **__: self.events.append("publish record")
             ),
             mock.patch.object(
-                s3_conductor, "hand_over_run_manifests", side_effect=lambda: self.events.append("hand over record")
+                conductor, "hand_over_run_manifests", side_effect=lambda: self.events.append("hand over record")
             ),
         ):
             self.pin, self.follow, self.plan = pin, follow, plan
-            s3_conductor.launch_s3_full_run(args)
+            conductor.launch_full_run(args)
         return self
 
 
@@ -255,7 +256,7 @@ def test_a_run_id_already_handed_to_a_conductor_is_refused_before_the_prefix_is_
 def test_a_launch_the_bundle_cannot_carry_is_refused_before_the_prefix_is_touched(tmp_path: Path) -> None:
     launch = Launch(bundle=False)
     with (
-        mock.patch.object(s3_conductor, "bundled_scenario", side_effect=RuntimeError("Scenario file not found")),
+        mock.patch.object(conductor, "bundled_scenario", side_effect=RuntimeError("Scenario file not found")),
         pytest.raises(RuntimeError, match="Scenario file not found"),
     ):
         launch.run(full_run(tmp_path))
@@ -323,28 +324,28 @@ def test_a_dry_run_prints_the_plan_and_the_script_and_touches_nothing(tmp_path: 
 )
 def test_a_conductor_is_live_while_pbs_lists_it_unfinished(recorded, state, expected) -> None:
     with (
-        mock.patch.object(s3_conductor, "s3_text", return_value=None if recorded is None else f"{recorded}\n"),
-        mock.patch.object(s3_conductor, "qstat_job_state", return_value=state),
+        mock.patch.object(conductor, "s3_text", return_value=None if recorded is None else f"{recorded}\n"),
+        mock.patch.object(conductor, "qstat_job_state", return_value=state),
     ):
-        assert s3_conductor.live_conductor(mock.sentinel.access, PREFIX) == expected
+        assert conductor.live_conductor(mock.sentinel.access, PREFIX) == expected
 
 
 def test_a_conductor_whose_state_pbs_cannot_tell_blocks_a_second_one() -> None:
     with (
-        mock.patch.object(s3_conductor, "s3_text", return_value="70.pbs\n"),
-        mock.patch.object(s3_conductor, "qstat_job_state", return_value=None),
+        mock.patch.object(conductor, "s3_text", return_value="70.pbs\n"),
+        mock.patch.object(conductor, "qstat_job_state", return_value=None),
         pytest.raises(RuntimeError, match="cannot confirm the state of the run's conductor job 70.pbs"),
     ):
-        s3_conductor.live_conductor(mock.sentinel.access, PREFIX)
+        conductor.live_conductor(mock.sentinel.access, PREFIX)
 
 
 def test_following_waits_for_the_conductors_marker_and_prints_its_log(capsys) -> None:
     with (
-        mock.patch.object(s3_conductor, "wait_for_s3_marker") as wait,
-        mock.patch.object(s3_conductor, "pbs_job_probe", return_value=mock.sentinel.probe),
-        mock.patch.object(s3_conductor, "read_s3_text", return_value="[full-run] Completed\n"),
+        mock.patch.object(conductor, "wait_for_s3_marker") as wait,
+        mock.patch.object(conductor, "pbs_job_probe", return_value=mock.sentinel.probe),
+        mock.patch.object(conductor, "read_s3_text", return_value="[full-run] Completed\n"),
     ):
-        s3_conductor.follow_conductor(mock.sentinel.access, PREFIX, "77.pbs", "10:00:00")
+        conductor.follow_conductor(mock.sentinel.access, PREFIX, "77.pbs", "10:00:00")
 
     assert wait.call_args.args[:3] == (
         "conductor",
@@ -357,12 +358,12 @@ def test_following_waits_for_the_conductors_marker_and_prints_its_log(capsys) ->
 
 def test_a_conductor_that_ends_without_a_marker_leaves_the_run_resumable(capsys) -> None:
     with (
-        mock.patch.object(s3_conductor, "wait_for_s3_marker", side_effect=ArtifactTransportError("job left PBS")),
-        mock.patch.object(s3_conductor, "pbs_job_probe"),
-        mock.patch.object(s3_conductor, "read_s3_text", side_effect=ArtifactTransportError("no log")),
+        mock.patch.object(conductor, "wait_for_s3_marker", side_effect=ArtifactTransportError("job left PBS")),
+        mock.patch.object(conductor, "pbs_job_probe"),
+        mock.patch.object(conductor, "read_s3_text", side_effect=ArtifactTransportError("no log")),
         pytest.raises(ArtifactTransportError, match="job left PBS.*resumable with --resume-run"),
     ):
-        s3_conductor.follow_conductor(mock.sentinel.access, PREFIX, "77.pbs", "10:00:00")
+        conductor.follow_conductor(mock.sentinel.access, PREFIX, "77.pbs", "10:00:00")
     assert "uploaded no log" in capsys.readouterr().err
 
 
@@ -377,8 +378,8 @@ def test_the_orchestrator_launches_a_full_run_and_drives_only_inside_the_conduct
     args = full_run(tmp_path, overrides)
     with (
         mock.patch.object(orchestrator, "acquire_lock"),
-        mock.patch.object(orchestrator, "launch_s3_full_run") as launch,
-        mock.patch.object(orchestrator, "resume_s3_full_run") as drive,
+        mock.patch.object(orchestrator, "launch_full_run") as launch,
+        mock.patch.object(orchestrator, "resume_full_run") as drive,
         mock.patch.object(orchestrator, "kerberos_ticket_renewal") as renewal,
     ):
         orchestrator.run_configuration(args)
@@ -429,8 +430,8 @@ def test_only_the_job_driving_a_run_reports_an_infrastructure_failure_as_retryab
     args = full_run(tmp_path, overrides)
     with (
         mock.patch.object(orchestrator, "acquire_lock"),
-        mock.patch.object(orchestrator, "launch_s3_full_run", side_effect=error),
-        mock.patch.object(orchestrator, "resume_s3_full_run", side_effect=error),
+        mock.patch.object(orchestrator, "launch_full_run", side_effect=error),
+        mock.patch.object(orchestrator, "resume_full_run", side_effect=error),
         mock.patch.object(orchestrator, "kerberos_ticket_renewal"),
         pytest.raises(SystemExit) as exited,
     ):

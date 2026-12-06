@@ -27,22 +27,22 @@ from coinjoin_pipeline.paths import EXECUTION_ROOT, REQUIRED_EXPORTERS
 if TYPE_CHECKING:
     from coinjoin_pipeline.configuration import PipelineConfiguration
 
-S3_CONTROLLER_RESOURCE_REQUESTS = {"cpu": "250m", "memory": "512Mi"}
-S3_CONTROLLER_RESOURCE_LIMITS = {"cpu": "1", "memory": "1Gi"}
-S3_UPLOADER_RESOURCE_REQUESTS = {"cpu": "100m", "memory": "128Mi"}
-S3_UPLOADER_RESOURCE_LIMITS = {"cpu": "500m", "memory": "512Mi"}
-S3_JOB_TTL_SECONDS_AFTER_FINISHED = 3600
-S3_JOB_START_TIMEOUT_SECONDS = 1800
-S3_JOB_DEADLINE_GRACE_SECONDS = 60
+CONTROLLER_RESOURCE_REQUESTS = {"cpu": "250m", "memory": "512Mi"}
+CONTROLLER_RESOURCE_LIMITS = {"cpu": "1", "memory": "1Gi"}
+UPLOADER_RESOURCE_REQUESTS = {"cpu": "100m", "memory": "128Mi"}
+UPLOADER_RESOURCE_LIMITS = {"cpu": "500m", "memory": "512Mi"}
+EMULATION_JOB_TTL_SECONDS_AFTER_FINISHED = 3600
+EMULATION_JOB_START_TIMEOUT_SECONDS = 1800
+EMULATION_JOB_DEADLINE_GRACE_SECONDS = 60
 # How long a retried emulation waits for the failed attempt's objects to be collected.
 RUN_RESOURCES_GONE_TIMEOUT_SECONDS = 900
 RUN_RESOURCES_POLL_SECONDS = 5
 # Every S3 emulation Job carries both labels; the emulator labels its own pods with the run ID.
-S3_EMULATION_APP_LABEL = "coinjoin-s3"
+EMULATION_APP_LABEL = "coinjoin-s3"
 RUN_ID_LABEL = "coinjoin.run-id"
 # Who launched the run (kubernetes.owner); in a shared namespace it tells two people's runs apart.
 OWNER_LABEL = "coinjoin.owner"
-S3_JOB_OWNED_RESOURCE_TYPES = (
+EMULATION_JOB_OWNED_RESOURCE_TYPES = (
     "serviceaccount",
     "configmap",
     "role.rbac.authorization.k8s.io",
@@ -111,7 +111,7 @@ def _require_permissions(kubeconfig: Path, checks: tuple[tuple[str, str], ...], 
             raise ValueError(f"Kubernetes permission denied: can-i {verb} {resource} returned {output!r}")
 
 
-def kubernetes_s3_auth_preflight(
+def kubernetes_auth_preflight(
     kubeconfig_path: Path,
     namespace: str,
     secret_name: str | None,
@@ -216,7 +216,7 @@ def wait_until_run_id_unused(
 
 def run_labels(run_id: str, owner: str | None = None) -> dict[str, str]:
     """The labels of every object of one S3 emulation run, its owner's included when known."""
-    labels = {"app.kubernetes.io/name": S3_EMULATION_APP_LABEL, RUN_ID_LABEL: run_id}
+    labels = {"app.kubernetes.io/name": EMULATION_APP_LABEL, RUN_ID_LABEL: run_id}
     if owner:
         labels[OWNER_LABEL] = owner
     return labels
@@ -232,7 +232,7 @@ def run_selector(run_id: str, owner: str | None = None) -> str:
     return ",".join(terms if owner else [*terms, f"!{OWNER_LABEL}"])
 
 
-def s3_emulation_job_name(run_id: str) -> str:
+def emulation_job_name(run_id: str) -> str:
     """Derive a DNS-safe Job name that stays unique per run id.
 
     Lowercasing, separator folding, and truncation are all lossy, so distinct run
@@ -327,7 +327,7 @@ def kubernetes_job_probe(kubeconfig_path: Path, namespace: str, job_name: str) -
     return probe
 
 
-def collect_s3_emulation_diagnostics(kubeconfig_path: Path, namespace: str, job_name: str) -> str:
+def collect_emulation_diagnostics(kubeconfig_path: Path, namespace: str, job_name: str) -> str:
     """Best-effort kubectl evidence for a failed or vanished emulation Job."""
     sections: list[str] = []
     for description, command in (
@@ -366,12 +366,12 @@ def _delete(kubeconfig_path: Path, namespace: str, resource_type: str, name: str
     return True
 
 
-def delete_s3_emulation_job(kubeconfig_path: Path, namespace: str, job_name: str) -> None:
+def delete_emulation_job(kubeconfig_path: Path, namespace: str, job_name: str) -> None:
     """Best-effort frontend cleanup after a failed or timed-out marker wait."""
     _delete(kubeconfig_path, namespace, "job", job_name)
 
 
-def delete_s3_emulation_run_resources(
+def delete_emulation_run_resources(
     kubeconfig_path: Path, namespace: str, selector: str, *, temporary_secret: bool = False
 ) -> None:
     """Best-effort rollback of a run's Job and support objects, selected by the run's labels.
@@ -379,7 +379,7 @@ def delete_s3_emulation_run_resources(
     A selector rather than names: an object of the same name that another owner's run made
     does not carry this run's labels and is left alone.
     """
-    kinds = ",".join(("job", *S3_JOB_OWNED_RESOURCE_TYPES, *(("secret",) if temporary_secret else ())))
+    kinds = ",".join(("job", *EMULATION_JOB_OWNED_RESOURCE_TYPES, *(("secret",) if temporary_secret else ())))
     try:
         result = kubectl(
             kubeconfig_path,
@@ -399,7 +399,7 @@ def delete_s3_emulation_run_resources(
 
 
 def _owned_resource_types(temporary_secret: bool) -> tuple[str, ...]:
-    return (*S3_JOB_OWNED_RESOURCE_TYPES, "secret") if temporary_secret else S3_JOB_OWNED_RESOURCE_TYPES
+    return (*EMULATION_JOB_OWNED_RESOURCE_TYPES, "secret") if temporary_secret else EMULATION_JOB_OWNED_RESOURCE_TYPES
 
 
 def create_temporary_s3_secret(
@@ -417,7 +417,7 @@ def create_temporary_s3_secret(
     never replaced: it may belong to another run or user. The Job owns the Secret once it
     exists; ``delete_temporary_s3_secret`` removes it as soon as the upload is over.
     """
-    name = s3_emulation_job_name(run_id)
+    name = emulation_job_name(run_id)
     encoded = {
         key: base64.b64encode(value.encode("utf-8")).decode("ascii")
         for key, value in (("S3_ACCESS_KEY_ID", access_key_id), ("S3_SECRET_ACCESS_KEY", secret_access_key))
@@ -478,13 +478,13 @@ def delete_temporary_s3_secret(kubeconfig_path: Path, namespace: str, run_id: st
 
 
 # What the controller needs to create, watch and exec into the emulation pods.
-S3_EMULATION_ROLE_RULES = (
+EMULATION_ROLE_RULES = (
     {"apiGroups": [""], "resources": ["pods", "services"], "verbs": ["create", "get", "list", "watch", "delete"]},
     {"apiGroups": [""], "resources": ["pods/log", "pods/status"], "verbs": ["get"]},
     {"apiGroups": [""], "resources": ["pods/exec"], "verbs": ["create", "get"]},
     {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list", "watch"]},
 )
-S3_EMULATION_POD_SECURITY = {
+EMULATION_POD_SECURITY = {
     "runAsNonRoot": True,
     "runAsUser": 1000,
     "runAsGroup": 1000,
@@ -530,7 +530,7 @@ def _text(value: int | None) -> str | None:
     return None if value is None else str(value)
 
 
-def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: str) -> str:
+def render_emulation_resources(config: PipelineConfiguration, scenario_json: str) -> str:
     """Render a kubectl-compatible JSON resource list for the in-cluster emulation of one run.
 
     Without ``artifacts.secret_name`` the Job reads the run's own Secret, named like the Job.
@@ -542,7 +542,7 @@ def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: 
     btc_node_image = kubernetes.btc_node_image
     emulator_image = required(config.images.emulator, "images.emulator")
     uploader_image = resolve_uploader_image(config)
-    name = s3_emulation_job_name(run_id)
+    name = emulation_job_name(run_id)
     secret_name = artifacts.secret_name or name
     labels = run_labels(run_id, owner)
     btc_node_image_arg = ' --btc-node-image "$BTC_NODE_IMAGE"' if btc_node_image else ""
@@ -598,7 +598,7 @@ def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: 
         _field_env("POD_NAME", "metadata.name"),
         *artifact_env,
     ]
-    small = (S3_UPLOADER_RESOURCE_REQUESTS, S3_UPLOADER_RESOURCE_LIMITS)
+    small = (UPLOADER_RESOURCE_REQUESTS, UPLOADER_RESOURCE_LIMITS)
     metadata = {"name": name, "namespace": namespace, "labels": labels}
     job_metadata = (
         {**metadata, "annotations": {PLANNED_QUOTA_ANNOTATION: planned_quota_annotation(planned_quota)}}
@@ -612,7 +612,7 @@ def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: 
             "apiVersion": "rbac.authorization.k8s.io/v1",
             "kind": "Role",
             "metadata": metadata,
-            "rules": list(S3_EMULATION_ROLE_RULES),
+            "rules": list(EMULATION_ROLE_RULES),
         },
         {
             "apiVersion": "rbac.authorization.k8s.io/v1",
@@ -628,15 +628,15 @@ def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: 
             "spec": {
                 "backoffLimit": 0,
                 "activeDeadlineSeconds": (
-                    S3_JOB_START_TIMEOUT_SECONDS + config.emulation_timeout + S3_JOB_DEADLINE_GRACE_SECONDS
+                    EMULATION_JOB_START_TIMEOUT_SECONDS + config.emulation_timeout + EMULATION_JOB_DEADLINE_GRACE_SECONDS
                 ),
-                "ttlSecondsAfterFinished": S3_JOB_TTL_SECONDS_AFTER_FINISHED,
+                "ttlSecondsAfterFinished": EMULATION_JOB_TTL_SECONDS_AFTER_FINISHED,
                 "template": {
                     "metadata": {"labels": labels},
                     "spec": {
                         "serviceAccountName": name,
                         "restartPolicy": "Never",
-                        "securityContext": S3_EMULATION_POD_SECURITY,
+                        "securityContext": EMULATION_POD_SECURITY,
                         "volumes": [
                             {"name": "artifacts", "emptyDir": {}},
                             {"name": "credentials", "emptyDir": {"medium": "Memory"}},
@@ -658,7 +658,7 @@ def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: 
                                 emulator_image,
                                 controller,
                                 env,
-                                (S3_CONTROLLER_RESOURCE_REQUESTS, S3_CONTROLLER_RESOURCE_LIMITS),
+                                (CONTROLLER_RESOURCE_REQUESTS, CONTROLLER_RESOURCE_LIMITS),
                                 {"artifacts": "/app/logs", "scenario": "/config"},
                             ),
                             _container(
@@ -679,7 +679,7 @@ def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: 
     return json.dumps({"apiVersion": "v1", "kind": "List", "items": resources}, indent=2)
 
 
-def apply_s3_emulation_resources(manifest: str, kubeconfig_path: Path, *, temporary_secret: bool = False) -> None:
+def apply_emulation_resources(manifest: str, kubeconfig_path: Path, *, temporary_secret: bool = False) -> None:
     """Apply the resource list, then make the Job the owner of its support objects.
 
     Owner references let Kubernetes collect the ServiceAccount, ConfigMap, Role,
@@ -702,7 +702,7 @@ def apply_s3_emulation_resources(manifest: str, kubeconfig_path: Path, *, tempor
     selector = run_selector(run_id, labels.get(OWNER_LABEL))
 
     def roll_back(message: str) -> RuntimeError:
-        delete_s3_emulation_run_resources(kubeconfig_path, namespace, selector, temporary_secret=temporary_secret)
+        delete_emulation_run_resources(kubeconfig_path, namespace, selector, temporary_secret=temporary_secret)
         return RuntimeError(message)
 
     # The manifest orders the support resources before the Job, so a partial

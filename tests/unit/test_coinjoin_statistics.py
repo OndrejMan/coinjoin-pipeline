@@ -9,7 +9,7 @@ import pytest
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.execution import coinjoin_tools
 from job_scripts import embedded_file
-from coinjoin_pipeline.execution.pbs.templates_s3 import render_coinjoin_tools_s3_pbs
+from coinjoin_pipeline.execution.pbs.renderers import render_coinjoin_tools_pbs
 from coinjoin_pipeline.storage.s3 import S3Target
 
 SCRIPT = coinjoin_tools.WORKFLOW_SCRIPTS["coinjoin_statistics"]
@@ -176,7 +176,7 @@ def test_pbs_job_writes_the_script_next_to_the_input_and_runs_it(tmp_path):
         }
     )
     model.validate()
-    script = render_coinjoin_tools_s3_pbs(
+    script = render_coinjoin_tools_pbs(
         S3Target.from_args(model), "docker://test/image:latest", model.coinjoin_analysis
     )
     settings = json.loads(embedded_file(script, "settings.json"))

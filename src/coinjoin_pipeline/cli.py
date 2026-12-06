@@ -193,7 +193,11 @@ def main(argv: list[str] | None = None) -> int:
         code = error.code if isinstance(error.code, int) else EXIT_USAGE
     finally:
         if target and manifest is not None:
-            from .execution.s3_run_manifest import record_run_outcome, republish_run_manifests, run_handed_over
+            from coinjoin_pipeline.execution.run_manifest import (
+                record_run_outcome,
+                republish_run_manifests,
+                run_handed_over,
+            )
 
             mark_finished(manifest, code, handed_over=run_handed_over())
             store_host_manifest(target, manifest)

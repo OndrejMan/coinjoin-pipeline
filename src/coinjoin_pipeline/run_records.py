@@ -17,7 +17,7 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
-from .execution.kubernetes import RUN_ID_LABEL, S3_EMULATION_APP_LABEL, kubectl
+from .execution.kubernetes import RUN_ID_LABEL, EMULATION_APP_LABEL, kubectl
 from .execution.pbs.status import LEFT_SCHEDULER, PBS_COMMAND_TIMEOUT_SECONDS, job_phase
 from .execution.pbs.submission import persist_pbs_job_id, recorded_pbs_job_ids
 from .execution.probes import PROBE_RUNNING, PROBE_TERMINAL
@@ -201,7 +201,7 @@ def emulation_states(kubeconfig: Path, namespaces: Iterable[str]) -> tuple[dict[
                 "get",
                 "jobs",
                 "-l",
-                f"app.kubernetes.io/name={S3_EMULATION_APP_LABEL}",
+                f"app.kubernetes.io/name={EMULATION_APP_LABEL}",
                 "-o",
                 "json",
                 "--request-timeout=10s",

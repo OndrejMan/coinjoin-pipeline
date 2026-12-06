@@ -1,6 +1,6 @@
 """The settings.json of an S3 PBS job: the fields every job has and those of each job.
 
-templates_s3.render_python_stage writes the file; the worker on the node reads it.
+renderers.render_python_stage writes the file; the worker on the node reads it.
 Standard library only and Python 3.8 syntax, like every module a job ships.
 """
 
@@ -106,7 +106,7 @@ class _CommonSettings(TypedDict):
 
 
 class StageSettings(_CommonSettings, total=False):
-    """settings.json, written by templates_s3.render_python_stage for one job.
+    """settings.json, written by renderers.render_python_stage for one job.
 
     It holds these fields and, in the same object, those of the job's own settings type
     below; each job function reads the latter through ``cast``.

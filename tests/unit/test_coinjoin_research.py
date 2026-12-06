@@ -17,7 +17,7 @@ from exporters import coinjoin_research as research
 from coinjoin_pipeline.configuration import PipelineConfiguration, ConfigurationError
 from coinjoin_pipeline.execution.coinjoin_tools import command_argv
 from job_scripts import embedded_file
-from coinjoin_pipeline.execution.pbs.templates_s3 import render_coinjoin_tools_s3_pbs
+from coinjoin_pipeline.execution.pbs.renderers import render_coinjoin_tools_pbs
 from coinjoin_pipeline.storage.s3 import S3Target
 from s3_settings import S3_SETTINGS
 
@@ -287,7 +287,7 @@ def test_pbs_embeds_adapter_without_rebuilding_or_replacing_the_analyzer(tmp_pat
             },
         }
     )
-    script = render_coinjoin_tools_s3_pbs(S3Target.from_args(config), "docker://test/image", config.coinjoin_analysis)
+    script = render_coinjoin_tools_pbs(S3Target.from_args(config), "docker://test/image", config.coinjoin_analysis)
     settings = json.loads(embedded_file(script, "settings.json"))
     assert "def analyze_size(" in settings["files"]["coinjoin_research.py"]
     assert "python /work/coinjoin_research.py" in settings["command"]

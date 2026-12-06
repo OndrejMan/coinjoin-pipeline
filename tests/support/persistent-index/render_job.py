@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from coinjoin_pipeline.configuration import BlockSciConfiguration, PipelineConfiguration
-from coinjoin_pipeline.execution.pbs import analysis_modes, templates_s3
+from coinjoin_pipeline.execution.pbs import analysis_modes
+from coinjoin_pipeline.execution.pbs import renderers
 from coinjoin_pipeline.execution.pbs.defaults import DEFAULT_RESOURCES
 from coinjoin_pipeline.execution.pbs.commands import (
     blocksci_external_report_pbs_command,
@@ -50,12 +51,12 @@ def main() -> int:
         state_prefix=args.state_uri,
     )
     with (
-        mock.patch.object(templates_s3, "require_storage_path"),
+        mock.patch.object(renderers, "require_storage_path"),
         # The analysis modes check the script's path themselves since they moved out.
         mock.patch.object(analysis_modes, "require_storage_path"),
     ):
         if args.kind == "dumplings":
-            script = templates_s3.render_coinjoin_analysis_dumplings_s3_pbs(
+            script = renderers.render_coinjoin_analysis_dumplings_pbs(
                 target,
                 image="docker://coinjoin-analysis-local",
                 dumplings_uri=args.dumplings_uri,
@@ -74,7 +75,7 @@ def main() -> int:
                     }
                 }
             ).coinjoin_analysis
-            script = templates_s3.render_coinjoin_tools_s3_pbs(target, "docker://coinjoin-analysis-local", options)
+            script = renderers.render_coinjoin_tools_pbs(target, "docker://coinjoin-analysis-local", options)
             args.output.write_text(script, encoding="utf-8")
             return 0
         index = dict(index_dir=args.index_dir, index_backup_uri=args.backup_uri)
@@ -84,7 +85,7 @@ def main() -> int:
         short = replace(DEFAULT_RESOURCES["blocksci"], walltime="02:00:00")
         common = dict(image="docker://blocksci-local", resources=short)
         if args.kind == "parse":
-            script = templates_s3.render_blocksci_parse_s3_pbs(
+            script = renderers.render_blocksci_parse_pbs(
                 target,
                 command=blocksci_parse_pbs_command(
                     args.run_id,
@@ -96,14 +97,14 @@ def main() -> int:
                 **common,
             )
         elif args.kind == "update":
-            script = templates_s3.render_blocksci_update_s3_pbs(
+            script = renderers.render_blocksci_update_pbs(
                 target,
                 command=blocksci_update_pbs_command(args.run_id),
                 blocksci=BlockSciConfiguration(**index, **chain),
                 **common,
             )
         elif args.kind == "backup":
-            script = templates_s3.render_blocksci_index_backup_s3_pbs(
+            script = renderers.render_blocksci_index_backup_pbs(
                 target, blocksci=BlockSciConfiguration(**index), resources=short
             )
         elif args.kind == "compare":
@@ -115,7 +116,7 @@ def main() -> int:
                     "images.blocksci": common["image"],
                 }
             )
-            script = templates_s3.render_blocksci_analyze_s3_pbs(
+            script = renderers.render_blocksci_analyze_pbs(
                 target,
                 command=blocksci_external_report_pbs_command(args.run_id, config),
                 mode="blocksci-external",
@@ -131,7 +132,7 @@ def main() -> int:
                     "images.blocksci": common["image"],
                 }
             )
-            script = templates_s3.render_blocksci_analyze_s3_pbs(
+            script = renderers.render_blocksci_analyze_pbs(
                 target,
                 command=blocksci_script_pbs_command(args.run_id, config),
                 mode="blocksci-script",

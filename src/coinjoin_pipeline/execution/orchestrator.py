@@ -13,12 +13,12 @@ from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE, exit_with_error
 from coinjoin_pipeline.execution.locks import acquire_lock, command_lock_path
 from coinjoin_pipeline.execution.pbs.kerberos import kerberos_ticket_renewal
-from coinjoin_pipeline.execution.s3_emulation import run_s3_kubernetes_emulation
-from coinjoin_pipeline.execution.s3_markers import RunFailedError, is_setup_error
-from coinjoin_pipeline.execution.s3_staging import stage_kubernetes_s3_run
-from coinjoin_pipeline.execution.s3_submission import submit_s3_pbs_graph
-from coinjoin_pipeline.execution.s3_conductor import launch_s3_full_run
-from coinjoin_pipeline.execution.s3_resume import resume_s3_full_run
+from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
+from coinjoin_pipeline.execution.markers import RunFailedError, is_setup_error
+from coinjoin_pipeline.execution.staging import stage_kubernetes_run
+from coinjoin_pipeline.execution.stage_submission import submit_pbs_graph
+from coinjoin_pipeline.execution.conductor import launch_full_run
+from coinjoin_pipeline.execution.resume import resume_full_run
 
 
 def _print_dry_run(args: PipelineConfiguration) -> None:
@@ -48,19 +48,19 @@ def _dispatch(args: PipelineConfiguration) -> None:
 
         submit_sync(args)
     elif args.action == "pbs-from-s3":
-        submit_s3_pbs_graph(args)
+        submit_pbs_graph(args)
     elif args.action == "emulate":
         if not args.dry_run:
-            stage_kubernetes_s3_run(args)
-        run_s3_kubernetes_emulation(args)
+            stage_kubernetes_run(args)
+        run_kubernetes_emulation(args)
     elif args.drive:
         # What the conductor job runs: bring the run from its records to its report.
         with _pbs_credentials(args):
-            resume_s3_full_run(args)
+            resume_full_run(args)
     else:
         # Submitting is one qsub; only following the job for hours needs a ticket that lasts.
         with nullcontext() if args.detach else _pbs_credentials(args):
-            launch_s3_full_run(args)
+            launch_full_run(args)
 
 
 def run_configuration(args: PipelineConfiguration) -> None:

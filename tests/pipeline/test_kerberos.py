@@ -132,7 +132,7 @@ class SubmitOnlyActionsTest(unittest.TestCase):
         return renewal
 
     def test_pbs_from_s3_needs_no_renewable_ticket(self):
-        self._run("pbs-from-s3", "coinjoin_pipeline.execution.orchestrator.submit_s3_pbs_graph").assert_not_called()
+        self._run("pbs-from-s3", "coinjoin_pipeline.execution.orchestrator.submit_pbs_graph").assert_not_called()
 
     def test_mainnet_sync_needs_no_renewable_ticket(self):
         self._run("mainnet-sync", "coinjoin_pipeline.execution.mainnet_sync.submit_sync").assert_not_called()

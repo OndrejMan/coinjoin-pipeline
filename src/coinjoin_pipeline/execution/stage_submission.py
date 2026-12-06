@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from exporters.artifact_paths import BASELINE_FILE, BLOCKSCI_PARSE_DIR
 
 from coinjoin_pipeline.configuration import PipelineConfiguration, required
-from coinjoin_pipeline.execution.locks import acquire_lock, ensure_no_active_s3_pbs_submission, pbs_submit_lock_path
+from coinjoin_pipeline.execution.locks import acquire_lock, ensure_no_active_pbs_submission, pbs_submit_lock_path
 from coinjoin_pipeline.execution.pbs.commands import (
     blocksci_analysis_pbs_command,
     blocksci_export_pbs_command,
@@ -22,25 +22,25 @@ from coinjoin_pipeline.execution.pbs.commands import (
     coinjoin_analysis_pbs_command,
 )
 from coinjoin_pipeline.execution.pbs.submission import PBSJobSpec, pbs_job_id_path, persist_pbs_job_id, submit_pbs_job
-from coinjoin_pipeline.execution.pbs.templates_s3 import (
-    render_blocksci_analyze_s3_pbs,
-    render_blocksci_index_backup_s3_pbs,
-    render_blocksci_parse_s3_pbs,
-    render_blocksci_s3_pbs,
-    render_blocksci_update_s3_pbs,
-    render_coinjoin_analysis_dumplings_s3_pbs,
-    render_coinjoin_analysis_s3_pbs,
-    render_coinjoin_tools_s3_pbs,
-    render_dumplings_s3_pbs,
-    render_mappings_s3_pbs,
-    render_unified_report_s3_pbs,
+from coinjoin_pipeline.execution.pbs.renderers import (
+    render_blocksci_analyze_pbs,
+    render_blocksci_index_backup_pbs,
+    render_blocksci_parse_pbs,
+    render_blocksci_pbs,
+    render_blocksci_update_pbs,
+    render_coinjoin_analysis_dumplings_pbs,
+    render_coinjoin_analysis_pbs,
+    render_coinjoin_tools_pbs,
+    render_dumplings_pbs,
+    render_mappings_pbs,
+    render_unified_report_pbs,
 )
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.images import resolve_unified_report_image, resolve_uploader_image
 from coinjoin_pipeline.execution.pbs_settings import pbs_image, stage_pbs_resources, with_singularity_scheme
-from coinjoin_pipeline.execution.s3_markers import rollback_s3_pbs_submissions
-from coinjoin_pipeline.execution.s3_staging import ensure_staged_exporters, pbs_stages_need_exporters
-from coinjoin_pipeline.execution.stages import StageGraph, StageKind, StagePlan, s3_full_run_plan
+from coinjoin_pipeline.execution.markers import rollback_pbs_submissions
+from coinjoin_pipeline.execution.staging import ensure_staged_exporters, pbs_stages_need_exporters
+from coinjoin_pipeline.execution.stages import StageGraph, StageKind, StagePlan, full_run_plan
 from coinjoin_pipeline.registry import pinned_reference
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
@@ -54,9 +54,9 @@ from coinjoin_pipeline.storage.s3 import (
 )
 
 
-def s3_full_run_plan_from_args(args: PipelineConfiguration) -> StageGraph:
+def full_run_plan_from_args(args: PipelineConfiguration) -> StageGraph:
     """Build the stage graph this invocation submits, waits for, and cancels."""
-    return s3_full_run_plan(
+    return full_run_plan(
         analysis_pbs=args.stages.analysis,
         blocksci_pbs=args.stages.blocksci,
         mappings_pbs=args.stages.mappings,
@@ -68,7 +68,7 @@ def s3_full_run_plan_from_args(args: PipelineConfiguration) -> StageGraph:
 
 
 @dataclass
-class S3StageRunner:
+class StageRunner:
     """Submit the PBS implementation of each stage of a declarative stage graph.
 
     ``StagePlan`` carries only logical identity, runner, and dependencies; this
@@ -132,10 +132,10 @@ class S3StageRunner:
             "resources": stage_pbs_resources(self.args, "analysis"),
         }
         if self.args.coinjoin_analysis.program:
-            script = render_coinjoin_tools_s3_pbs(**common, options=self.args.coinjoin_analysis)
+            script = render_coinjoin_tools_pbs(**common, options=self.args.coinjoin_analysis)
         elif self.args.dumplings_uri:
             # Mainnet: the baseline comes from the latest Dumplings snapshot, not an emulation.
-            script = render_coinjoin_analysis_dumplings_s3_pbs(
+            script = render_coinjoin_analysis_dumplings_pbs(
                 **common,
                 dumplings_uri=self.args.dumplings_uri,
                 coinjoin_type=self.args.coinjoin_type,
@@ -143,11 +143,11 @@ class S3StageRunner:
                 explorer_source=Path(self.args.explorer_source).expanduser() if self.args.explorer_source else None,
             )
         else:
-            script = render_coinjoin_analysis_s3_pbs(**common, command=coinjoin_analysis_pbs_command("collect_docker"))
+            script = render_coinjoin_analysis_pbs(**common, command=coinjoin_analysis_pbs_command("collect_docker"))
         self._submit(stage, script)
 
     def _mappings(self, stage: StagePlan) -> None:
-        script = render_mappings_s3_pbs(
+        script = render_mappings_pbs(
             target=self.target,
             enumerator_image=pbs_image(self.args, "mappings"),
             sake_image=pbs_image(self.args, "sake"),
@@ -158,7 +158,7 @@ class S3StageRunner:
 
     def _dumplings(self, stage: StagePlan) -> None:
         dumplings = self.args.dumplings
-        script = render_dumplings_s3_pbs(
+        script = render_dumplings_pbs(
             target=self.target,
             core_image=with_singularity_scheme(dumplings.core_image),
             dumplings_image=with_singularity_scheme(dumplings.image),
@@ -176,7 +176,7 @@ class S3StageRunner:
         }
 
     def _update(self, stage: StagePlan) -> None:
-        script = render_blocksci_update_s3_pbs(
+        script = render_blocksci_update_pbs(
             **self._blocksci(), **self._index(), command=blocksci_update_pbs_command(self.target.run_id)
         )
         self._submit(stage, script)
@@ -193,21 +193,21 @@ class S3StageRunner:
             )
         else:
             command = blocksci_parse_pbs_command(self.target.run_id)
-        script = render_blocksci_parse_s3_pbs(**self._blocksci(), **self._index(), command=command)
+        script = render_blocksci_parse_pbs(**self._blocksci(), **self._index(), command=command)
         self._submit(stage, script)
 
     def _blocksci_work(self, stage: StagePlan) -> None:
         blocksci, task = self.args.blocksci, self.args.blocksci.task
         if task == "backup":
             # The backup only archives the index; it runs no BlockSci image.
-            script = render_blocksci_index_backup_s3_pbs(
+            script = render_blocksci_index_backup_pbs(
                 target=self.target, resources=stage_pbs_resources(self.args, "blocksci"), **self._index()
             )
             self._submit(stage, script)
             return
         if stage.name == "blocksci":
             # The combined workflow admits only the detect task, whose report has its own stage.
-            script = render_blocksci_s3_pbs(
+            script = render_blocksci_pbs(
                 **self._blocksci(), command=blocksci_pbs_command(self.target.run_id, self.args)
             )
             self._submit(stage, script)
@@ -218,7 +218,7 @@ class S3StageRunner:
             "script": lambda: blocksci_script_pbs_command(self.target.run_id, self.args),
             "notebook": lambda: blocksci_notebook_pbs_command(blocksci.notebook_port),
         }
-        script = render_blocksci_analyze_s3_pbs(
+        script = render_blocksci_analyze_pbs(
             **self._blocksci(), **self._index(), command=commands[task](), mode=stage.name
         )
         self._submit(stage, script, depends=True)
@@ -228,7 +228,7 @@ class S3StageRunner:
         if not self.args.dry_run and satisfied != len(stage.dependencies):
             raise PBSError("Could not obtain analyzer job IDs for the unified report dependency")
         report_image = resolve_unified_report_image(self.args)
-        script = render_unified_report_s3_pbs(
+        script = render_unified_report_pbs(
             target=self.target,
             image=with_singularity_scheme(report_image),
             command=blocksci_export_pbs_command(
@@ -252,7 +252,7 @@ class ResumedGraph:
     adopted: dict[str, str] = field(default_factory=dict)
 
 
-def submit_s3_pbs_graph(args: PipelineConfiguration, resumed: ResumedGraph | None = None) -> dict[str, str]:
+def submit_pbs_graph(args: PipelineConfiguration, resumed: ResumedGraph | None = None) -> dict[str, str]:
     """Serialise one S3 PBS submission and roll it back on submit failure; return job IDs by stage.
 
     With ``resumed`` only the stages it neither completed nor adopted are submitted;
@@ -263,23 +263,23 @@ def submit_s3_pbs_graph(args: PipelineConfiguration, resumed: ResumedGraph | Non
         acquire_lock(pbs_submit_lock_path(args.runs_path, run_id))
         if resumed is None:
             # A resume adopts the live jobs this check refuses, after cancelling the rest itself.
-            ensure_no_active_s3_pbs_submission(args.runs_path / run_id)
+            ensure_no_active_pbs_submission(args.runs_path / run_id)
 
     submitted_jobs: list[tuple[str, str]] = []
     try:
-        return _submit_s3_pbs_stages(args, submitted_jobs, resumed)
+        return _submit_pbs_stages(args, submitted_jobs, resumed)
     except BaseException:
-        rollback_s3_pbs_submissions(submitted_jobs)
+        rollback_pbs_submissions(submitted_jobs)
         raise
 
 
-def _submit_s3_pbs_stages(
+def _submit_pbs_stages(
     args: PipelineConfiguration, submitted_jobs: list[tuple[str, str]], resumed: ResumedGraph | None = None
 ) -> dict[str, str]:
     """Submit the concrete S3 PBS DAG while preserving marker semantics."""
     target = S3Target.from_args(args)
     access = target.access
-    plan = s3_full_run_plan_from_args(args)
+    plan = full_run_plan_from_args(args)
     source_run_id = args.blocksci.cache_source_run_id
     # Update and read-only analyses both start a fresh run from another run's published cache.
     if source_run_id and not args.dry_run and resumed is None:
@@ -303,6 +303,6 @@ def _submit_s3_pbs_stages(
     if not args.dry_run and (args.stage_exporters or pbs_stages_need_exporters(args)):
         ensure_staged_exporters(args)
     resumed = resumed or ResumedGraph()
-    runner = S3StageRunner(args, target, plan, submitted_jobs, dict(resumed.adopted), resumed.completed)
+    runner = StageRunner(args, target, plan, submitted_jobs, dict(resumed.adopted), resumed.completed)
     runner.submit_all()
     return runner.jobs

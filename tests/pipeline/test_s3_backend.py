@@ -23,10 +23,10 @@ sys.path.insert(0, str(PROJECT_ROOT / "pipeline"))
 
 from coinjoin_pipeline.execution.locks import acquire_lock
 from coinjoin_pipeline.execution.kubernetes import (  # noqa: E402
-    S3_JOB_OWNED_RESOURCE_TYPES,
-    apply_s3_emulation_resources,
-    render_s3_emulation_resources,
-    s3_emulation_job_name,
+    EMULATION_JOB_OWNED_RESOURCE_TYPES,
+    apply_emulation_resources,
+    render_emulation_resources,
+    emulation_job_name,
 )
 from coinjoin_pipeline.execution.pbs.commands import (
     blocksci_analysis_pbs_command,
@@ -38,22 +38,22 @@ from coinjoin_pipeline.execution.pbs.commands import (
 from coinjoin_pipeline.node.index_store import IndexStore
 from coinjoin_pipeline.node.blocksci_jobs import WrittenIndex
 from coinjoin_pipeline.node.stage import Stage
-from coinjoin_pipeline.execution.pbs.templates_s3 import (
-    render_blocksci_analyze_s3_pbs,
-    render_blocksci_index_backup_s3_pbs,
-    render_coinjoin_analysis_dumplings_s3_pbs,
-    render_blocksci_parse_s3_pbs,
-    render_blocksci_s3_pbs,
-    render_blocksci_update_s3_pbs,
-    render_coinjoin_analysis_s3_pbs,
-    render_unified_report_s3_pbs,
+from coinjoin_pipeline.execution.pbs.renderers import (
+    render_blocksci_analyze_pbs,
+    render_blocksci_index_backup_pbs,
+    render_coinjoin_analysis_dumplings_pbs,
+    render_blocksci_parse_pbs,
+    render_blocksci_pbs,
+    render_blocksci_update_pbs,
+    render_coinjoin_analysis_pbs,
+    render_unified_report_pbs,
 )
 from job_scripts import embedded_file
 from coinjoin_pipeline.execution.pbs.defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND, DEFAULT_RESOURCES
 from coinjoin_pipeline.execution.pbs.validation import PBSError
-from coinjoin_pipeline.execution.s3_emulation import run_s3_kubernetes_emulation
-from coinjoin_pipeline.execution.s3_markers import rollback_s3_pbs_submissions
-from coinjoin_pipeline.execution.s3_staging import pbs_stages_need_exporters
+from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
+from coinjoin_pipeline.execution.markers import rollback_pbs_submissions
+from coinjoin_pipeline.execution.staging import pbs_stages_need_exporters
 from coinjoin_pipeline.storage.s3 import (  # noqa: E402
     ArtifactTransportError,
     S3Access,
@@ -93,7 +93,7 @@ _SUBMISSION_DIR: list[Path] = []
 
 def render_kubernetes_manifest(*, engine: str = "wasabi") -> dict:
     return json.loads(
-        render_s3_emulation_resources(
+        render_emulation_resources(
             PipelineConfiguration.from_paths(
                 {
                     "kubernetes.namespace": "coinjoin",
@@ -134,7 +134,7 @@ def test_s3_controllers_omit_obsolete_descriptor_regtest_fallback() -> None:
 
 def test_s3_controller_receives_distributor_startup_timeout() -> None:
     manifest = json.loads(
-        render_s3_emulation_resources(
+        render_emulation_resources(
             PipelineConfiguration.from_paths(
                 {
                     "kubernetes.namespace": "coinjoin",
@@ -163,7 +163,7 @@ def test_s3_controller_receives_distributor_startup_timeout() -> None:
 
 def test_s3_controller_can_use_an_imported_btc_node_image() -> None:
     manifest = json.loads(
-        render_s3_emulation_resources(
+        render_emulation_resources(
             PipelineConfiguration.from_paths(
                 {
                     "kubernetes.namespace": "coinjoin",
@@ -196,8 +196,8 @@ def test_s3_controller_can_use_an_imported_btc_node_image() -> None:
 
 
 def test_combined_blocksci_and_report_jobs_run_the_stage_worker() -> None:
-    blocksci = render_blocksci_s3_pbs(**COMMON, image="docker://blocksci", command="analyze")
-    report = render_unified_report_s3_pbs(**COMMON, image="docker://pipeline", command="report")
+    blocksci = render_blocksci_pbs(**COMMON, image="docker://blocksci", command="analyze")
+    report = render_unified_report_pbs(**COMMON, image="docker://pipeline", command="report")
     for script in (blocksci, report):
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         assert script.rstrip().endswith('exec python3 -s "$JOB/run.py" "$JOB/settings.json"')
@@ -217,7 +217,7 @@ def test_combined_blocksci_and_report_jobs_run_the_stage_worker() -> None:
 
 def test_reusable_blocksci_templates_archive_verify_and_avoid_reparse() -> None:
     parse = settings_of(
-        render_blocksci_parse_s3_pbs(**COMMON, image="docker://blocksci", command=blocksci_parse_pbs_command("run-1"))
+        render_blocksci_parse_pbs(**COMMON, image="docker://blocksci", command=blocksci_parse_pbs_command("run-1"))
     )
     command = blocksci_analysis_pbs_command(
         "run-1",
@@ -234,7 +234,7 @@ def test_reusable_blocksci_templates_archive_verify_and_avoid_reparse() -> None:
             )
         )[0],
     )
-    analyze = settings_of(render_blocksci_analyze_s3_pbs(**COMMON, image="docker://blocksci", command=command))
+    analyze = settings_of(render_blocksci_analyze_pbs(**COMMON, image="docker://blocksci", command=command))
 
     assert (parse["stage"], parse["job"]) == ("blocksci-parse", "blocksci-parse")
     assert "/mnt/exporters/worker.py parse" in parse["command"]
@@ -248,7 +248,7 @@ def test_reusable_blocksci_templates_archive_verify_and_avoid_reparse() -> None:
     assert analyze["source_run_id"] is None and analyze["persistent"] is None
 
     notebook = settings_of(
-        render_blocksci_analyze_s3_pbs(
+        render_blocksci_analyze_pbs(
             **COMMON, image="docker://blocksci", command="uv run jupyter notebook", mode="blocksci-notebook"
         )
     )
@@ -260,7 +260,7 @@ def test_notebook_uses_image_python_and_keeps_control_files_outside_saved_notebo
     command = blocksci_notebook_pbs_command(8890)
     assert "/usr/bin/python3 /mnt/blocksci_notebook.py 8890" in command
     assert "uv run" not in command
-    script = render_blocksci_analyze_s3_pbs(
+    script = render_blocksci_analyze_pbs(
         **COMMON,
         image="docker://blocksci",
         command=command,
@@ -276,13 +276,13 @@ def test_notebook_uses_image_python_and_keeps_control_files_outside_saved_notebo
 
 def test_cache_compression_threads_come_from_rendered_ncpus() -> None:
     # MetaCentrum sets NCPUS and OMP_NUM_THREADS to 1 inside the job, so nproc reports 1 as well.
-    parse = render_blocksci_parse_s3_pbs(
+    parse = render_blocksci_parse_pbs(
         **COMMON,
         image="docker://blocksci",
         command=blocksci_parse_pbs_command("run-1"),
         resources=replace(DEFAULT_RESOURCES["blocksci"], ncpus=7),
     )
-    update = render_blocksci_update_s3_pbs(
+    update = render_blocksci_update_pbs(
         **COMMON,
         image="docker://blocksci",
         command=blocksci_update_pbs_command("run-1"),
@@ -320,7 +320,7 @@ def test_s3_parse_without_zstd_fails_through_the_exit_trap(tmp_path: Path) -> No
     captured_log = tmp_path / "uploaded.log"
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    script = render_blocksci_parse_s3_pbs(
+    script = render_blocksci_parse_pbs(
         S3Target(
             artifact_uri="s3://bucket/runs",
             run_id="run-1",
@@ -349,11 +349,11 @@ def test_s3_parse_without_zstd_fails_through_the_exit_trap(tmp_path: Path) -> No
 
 def test_external_bitcoin_parse_uses_shared_blocks_without_s3_emulator_inputs() -> None:
     with (
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_storage_path"),
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_existing_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_storage_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_existing_path"),
         mock.patch.object(Path, "is_dir", return_value=True),
     ):
-        script = render_blocksci_parse_s3_pbs(
+        script = render_blocksci_parse_pbs(
             **COMMON,
             image="docker://blocksci",
             command=blocksci_parse_pbs_command(
@@ -377,7 +377,7 @@ def test_external_bitcoin_parse_uses_shared_blocks_without_s3_emulator_inputs() 
 
 
 def test_s3_bitcoin_archive_parse_verifies_manifest_checksums_and_height() -> None:
-    script = render_blocksci_parse_s3_pbs(
+    script = render_blocksci_parse_pbs(
         **COMMON,
         image="docker://blocksci",
         command=blocksci_parse_pbs_command(
@@ -434,7 +434,7 @@ def test_s3_bitcoin_archive_parse_uploads_failure_log_before_marker(
             profile="coinjoin",
         ),
     )
-    script = render_blocksci_parse_s3_pbs(
+    script = render_blocksci_parse_pbs(
         target,
         image="docker://blocksci",
         command="true",
@@ -482,7 +482,7 @@ def test_cached_external_task_downloads_dumplings_baseline_and_uploads_report() 
         )[0],
     )
     settings = settings_of(
-        render_blocksci_analyze_s3_pbs(
+        render_blocksci_analyze_pbs(
             **COMMON,
             image="docker://blocksci",
             command=command,
@@ -501,11 +501,11 @@ def test_cached_external_task_downloads_dumplings_baseline_and_uploads_report() 
 
 def test_incremental_blocksci_update_restores_source_and_publishes_fresh_target() -> None:
     with (
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_storage_path"),
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_existing_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_storage_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_existing_path"),
         mock.patch.object(Path, "is_dir", return_value=True),
     ):
-        script = render_blocksci_update_s3_pbs(
+        script = render_blocksci_update_pbs(
             **COMMON,
             image="docker://blocksci",
             command=blocksci_update_pbs_command("run-1"),
@@ -531,7 +531,7 @@ def test_incremental_blocksci_update_restores_source_and_publishes_fresh_target(
 
 
 def test_incremental_blocksci_update_from_the_block_archive_downloads_only_new_files() -> None:
-    script = render_blocksci_update_s3_pbs(
+    script = render_blocksci_update_pbs(
         **COMMON,
         image="docker://blocksci",
         command=blocksci_update_pbs_command("run-1"),
@@ -544,11 +544,11 @@ def test_incremental_blocksci_update_from_the_block_archive_downloads_only_new_f
 
 def test_external_blocksci_import_repackages_index_without_parser() -> None:
     with (
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_storage_path"),
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_existing_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_storage_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_existing_path"),
         mock.patch.object(Path, "is_file", return_value=True),
     ):
-        script = render_blocksci_parse_s3_pbs(
+        script = render_blocksci_parse_pbs(
             **COMMON,
             image="docker://blocksci",
             command=blocksci_parse_pbs_command("run-1"),
@@ -684,7 +684,7 @@ def exporter_staging_args() -> SimpleNamespace:
 
 
 def test_standalone_s3_emulation_can_supply_frontend_credentials() -> None:
-    # stage_kubernetes_s3_run reads args.artifacts.credentials_file/s3_profile before
+    # stage_kubernetes_run reads args.artifacts.credentials_file/s3_profile before
     # creating the Job. The emulate parser used to define neither, so a live
     # (non-dry) standalone S3 emulation died with AttributeError.
     arguments = {
@@ -735,15 +735,15 @@ def test_s3_emulation_forwards_timeout_to_uploader_manifest(
     )
     with (
         mock.patch(
-            "coinjoin_pipeline.execution.s3_emulation.resolve_uploader_image",
+            "coinjoin_pipeline.execution.emulation.resolve_uploader_image",
             return_value="uploader:test",
         ),
         mock.patch(
-            "coinjoin_pipeline.execution.s3_emulation.render_s3_emulation_resources",
+            "coinjoin_pipeline.execution.emulation.render_emulation_resources",
             return_value="{}",
         ) as render,
     ):
-        run_s3_kubernetes_emulation(args)
+        run_kubernetes_emulation(args)
 
     config, scenario_json = render.call_args.args
     assert config.emulation_timeout == 123
@@ -837,9 +837,9 @@ def test_job_probe_reports_queued_while_containers_are_pending() -> None:
 
 
 def test_s3_emulation_job_name_is_unique_and_dns_safe() -> None:
-    names = {s3_emulation_job_name(run_id) for run_id in ("test_1", "test.1", "Test-1")}
+    names = {emulation_job_name(run_id) for run_id in ("test_1", "test.1", "Test-1")}
     assert len(names) == 3
-    long_name = s3_emulation_job_name("x" * 80)
+    long_name = emulation_job_name("x" * 80)
     assert len(long_name) <= 63
     assert not long_name.endswith("-")
     assert long_name == long_name.lower()
@@ -853,8 +853,8 @@ def test_rollback_reports_jobs_it_could_not_cancel(
     qdel can be missing entirely or refused by the scheduler, and those jobs keep
     consuming allocation, so the operator needs the exact recovery commands.
     """
-    with mock.patch("coinjoin_pipeline.execution.s3_markers.qdel_pbs_job", side_effect=[False, True]) as qdel:
-        rollback_s3_pbs_submissions([("coinjoin-analysis", "analysis.server"), ("blocksci", "blocksci.server")])
+    with mock.patch("coinjoin_pipeline.execution.markers.qdel_pbs_job", side_effect=[False, True]) as qdel:
+        rollback_pbs_submissions([("coinjoin-analysis", "analysis.server"), ("blocksci", "blocksci.server")])
 
     assert qdel.call_args_list == [
         mock.call("blocksci.server"),
@@ -870,8 +870,8 @@ def test_rollback_reports_jobs_it_could_not_cancel(
 def test_rollback_confirms_success_when_every_job_is_cancelled(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with mock.patch("coinjoin_pipeline.execution.s3_markers.qdel_pbs_job", return_value=True):
-        rollback_s3_pbs_submissions([("blocksci", "blocksci.server")])
+    with mock.patch("coinjoin_pipeline.execution.markers.qdel_pbs_job", return_value=True):
+        rollback_pbs_submissions([("blocksci", "blocksci.server")])
 
     stderr = capsys.readouterr().err
     assert "ROLLBACK INCOMPLETE" not in stderr
@@ -1009,14 +1009,14 @@ def test_apply_s3_resources_attaches_job_ownership_to_support_objects(
         side_effect=[
             completed,
             uid_result,
-            *[completed for _ in S3_JOB_OWNED_RESOURCE_TYPES],
+            *[completed for _ in EMULATION_JOB_OWNED_RESOURCE_TYPES],
         ],
     ) as run:
-        apply_s3_emulation_resources(manifest, tmp_path / "kubeconfig")
+        apply_emulation_resources(manifest, tmp_path / "kubeconfig")
 
     patch_calls = run.call_args_list[2:]
-    assert len(patch_calls) == len(S3_JOB_OWNED_RESOURCE_TYPES)
-    assert [call.args[0][6] for call in patch_calls] == list(S3_JOB_OWNED_RESOURCE_TYPES)
+    assert len(patch_calls) == len(EMULATION_JOB_OWNED_RESOURCE_TYPES)
+    assert [call.args[0][6] for call in patch_calls] == list(EMULATION_JOB_OWNED_RESOURCE_TYPES)
     for call in patch_calls:
         command = call.args[0]
         owner_patch = json.loads(command[command.index("-p") + 1])
@@ -1024,7 +1024,7 @@ def test_apply_s3_resources_attaches_job_ownership_to_support_objects(
         assert owner == {
             "apiVersion": "batch/v1",
             "kind": "Job",
-            "name": s3_emulation_job_name("run-1"),
+            "name": emulation_job_name("run-1"),
             "uid": "job-uid-1",
             "controller": True,
             "blockOwnerDeletion": False,
@@ -1044,10 +1044,10 @@ def test_apply_s3_resources_rolls_back_when_owner_patch_fails(
             "coinjoin_pipeline.execution.kubernetes.subprocess.run",
             side_effect=[completed, uid_result, patch_failure],
         ),
-        mock.patch("coinjoin_pipeline.execution.kubernetes.delete_s3_emulation_run_resources") as delete_run,
+        mock.patch("coinjoin_pipeline.execution.kubernetes.delete_emulation_run_resources") as delete_run,
         pytest.raises(RuntimeError, match="could not attach Job ownership"),
     ):
-        apply_s3_emulation_resources(manifest, tmp_path / "kubeconfig")
+        apply_emulation_resources(manifest, tmp_path / "kubeconfig")
 
     delete_run.assert_called_once_with(
         tmp_path / "kubeconfig",
@@ -1074,10 +1074,10 @@ def test_apply_s3_resources_rolls_back_when_initial_apply_fails(
             "coinjoin_pipeline.execution.kubernetes.subprocess.run",
             side_effect=[apply_failure],
         ),
-        mock.patch("coinjoin_pipeline.execution.kubernetes.delete_s3_emulation_run_resources") as delete_run,
+        mock.patch("coinjoin_pipeline.execution.kubernetes.delete_emulation_run_resources") as delete_run,
         pytest.raises(RuntimeError, match="kubectl apply failed with exit 1"),
     ):
-        apply_s3_emulation_resources(manifest, tmp_path / "kubeconfig")
+        apply_emulation_resources(manifest, tmp_path / "kubeconfig")
 
     delete_run.assert_called_once_with(
         tmp_path / "kubeconfig",
@@ -1128,12 +1128,12 @@ def test_only_stages_that_run_the_exporters_require_them() -> None:
 
 
 def test_s3_pbs_scratch_type_selects_the_scratch_resource() -> None:
-    script = render_coinjoin_analysis_s3_pbs(
+    script = render_coinjoin_analysis_pbs(
         S3_TARGET, "docker://image", "echo hi", replace(ANALYSIS, scratch_type="local")
     )
     assert "#PBS -l select=1:ncpus=4:mem=16gb:scratch_local=50gb" in script
     with pytest.raises(PBSError, match="scratch type"):
-        render_coinjoin_analysis_s3_pbs(S3_TARGET, "docker://image", "echo hi", replace(ANALYSIS, scratch_type="shm"))
+        render_coinjoin_analysis_pbs(S3_TARGET, "docker://image", "echo hi", replace(ANALYSIS, scratch_type="shm"))
 
 
 def test_read_only_source_cache_feeds_an_analysis_of_another_run() -> None:
@@ -1153,7 +1153,7 @@ def test_read_only_source_cache_feeds_an_analysis_of_another_run() -> None:
         )[0],
     )
     settings = settings_of(
-        render_blocksci_analyze_s3_pbs(
+        render_blocksci_analyze_pbs(
             **COMMON,
             image="docker://blocksci",
             command=command,
@@ -1212,8 +1212,8 @@ def test_persistent_manifest_records_requested_cpu_and_memory(tmp_path) -> None:
 
 
 def test_persistent_update_works_in_place_under_the_writer_lock() -> None:
-    with mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_storage_path"):
-        script = render_blocksci_update_s3_pbs(
+    with mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_storage_path"):
+        script = render_blocksci_update_pbs(
             **COMMON,
             image="docker://blocksci",
             command=blocksci_update_pbs_command("run-1"),
@@ -1245,11 +1245,11 @@ def test_persistent_update_works_in_place_under_the_writer_lock() -> None:
 
 def test_persistent_parse_writes_into_the_index_directory() -> None:
     with (
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_storage_path"),
-        mock.patch("coinjoin_pipeline.execution.pbs.templates_s3.require_existing_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_storage_path"),
+        mock.patch("coinjoin_pipeline.execution.pbs.renderers.require_existing_path"),
         mock.patch.object(Path, "is_dir", return_value=True),
     ):
-        script = render_blocksci_parse_s3_pbs(
+        script = render_blocksci_parse_pbs(
             **COMMON,
             image="docker://blocksci",
             command=blocksci_parse_pbs_command("run-1", coin_type="bitcoin", disk_path="/mnt/data"),
@@ -1263,7 +1263,7 @@ def test_persistent_parse_writes_into_the_index_directory() -> None:
 
 def test_persistent_analysis_reads_under_the_shared_lock() -> None:
     settings = settings_of(
-        render_blocksci_analyze_s3_pbs(
+        render_blocksci_analyze_pbs(
             **COMMON,
             image="docker://blocksci",
             command="uv run jupyter notebook",
@@ -1277,13 +1277,13 @@ def test_persistent_analysis_reads_under_the_shared_lock() -> None:
 
 def test_an_unknown_multijob_location_is_refused() -> None:
     with pytest.raises(PBSError, match="multijob location"):
-        render_blocksci_analyze_s3_pbs(
+        render_blocksci_analyze_pbs(
             **COMMON, image="docker://blocksci", command="true", mode="blocksci-notebook", multijob="ostrava"
         )
 
 
 def test_index_backup_job_reads_under_the_shared_lock() -> None:
-    script = render_blocksci_index_backup_s3_pbs(
+    script = render_blocksci_index_backup_pbs(
         **COMMON, **PERSISTENT, resources=replace(DEFAULT_RESOURCES["blocksci"], ncpus=16, walltime="12:00:00")
     )
     assert ":multijob=brno\n" in script
@@ -1298,7 +1298,7 @@ def test_a_fixed_state_prefix_replaces_the_run_prefix_and_keeps_logs_per_run() -
     assert target.run_prefix == "s3://bucket/bitcoin-mainnet/index"
     assert target.log_prefix == "s3://bucket/bitcoin-mainnet/index/logs/run-1"
     assert (S3_TARGET.run_prefix, S3_TARGET.log_prefix) == ("s3://bucket/runs/run-1", "s3://bucket/runs/run-1/logs")
-    settings = settings_of(render_blocksci_index_backup_s3_pbs(target=target, **PERSISTENT))
+    settings = settings_of(render_blocksci_index_backup_pbs(target=target, **PERSISTENT))
     assert settings["run_prefix"] == "s3://bucket/bitcoin-mainnet/index"
     assert settings["log_prefix"] == "s3://bucket/bitcoin-mainnet/index/logs/run-1"
     assert settings["run_id"] == "run-1"
@@ -1306,7 +1306,7 @@ def test_a_fixed_state_prefix_replaces_the_run_prefix_and_keeps_logs_per_run() -
 
 def test_external_report_downloads_the_curated_false_positives() -> None:
     settings = settings_of(
-        render_blocksci_analyze_s3_pbs(
+        render_blocksci_analyze_pbs(
             **COMMON,
             image="docker://blocksci",
             command="true",
@@ -1323,7 +1323,7 @@ def test_external_report_downloads_the_curated_false_positives() -> None:
 
 
 def test_dumplings_baseline_reads_the_manifested_copy() -> None:
-    script = render_coinjoin_analysis_dumplings_s3_pbs(
+    script = render_coinjoin_analysis_dumplings_pbs(
         **COMMON,
         image="docker://coinjoin-analysis",
         dumplings_uri="s3://bucket/dumplings",
@@ -1343,14 +1343,14 @@ def test_dumplings_baseline_reads_the_manifested_copy() -> None:
 
 def test_dumplings_baseline_covers_only_wasabi2_and_joinmarket() -> None:
     with pytest.raises(PBSError, match="wasabi2 and joinmarket"):
-        render_coinjoin_analysis_dumplings_s3_pbs(
+        render_coinjoin_analysis_dumplings_pbs(
             **COMMON, image="docker://coinjoin-analysis", dumplings_uri="s3://bucket/dumplings", coinjoin_type="ww1"
         )
 
 
 def test_external_report_fetches_the_snapshot_record_next_to_a_dumplings_baseline() -> None:
     settings = settings_of(
-        render_blocksci_analyze_s3_pbs(
+        render_blocksci_analyze_pbs(
             **COMMON,
             image="docker://blocksci",
             command="true",

@@ -21,7 +21,7 @@ DIRECTORY_TOKEN = re.compile(r"\b[A-Za-z][A-Za-z_-]*_data\b")
 JOB_SOURCES = (
     *sorted(EXECUTION_ROOT.glob("*.sh")),
     *sorted((EXECUTION_ROOT / "pbs" / "templates").glob("*.sh")),
-    EXECUTION_ROOT / "pbs" / "templates_s3.py",
+    EXECUTION_ROOT / "pbs" / "renderers.py",
     EXECUTION_ROOT / "pbs" / "analysis_modes.py",
     EXECUTION_ROOT / "kubernetes.py",
     # The Python jobs a compute node runs; they import the names, so anything left is a literal.
@@ -47,11 +47,11 @@ def test_in_cluster_preflight_checks_every_required_exporter():
     import json
 
     from coinjoin_pipeline.configuration import PipelineConfiguration
-    from coinjoin_pipeline.execution.kubernetes import render_s3_emulation_resources
+    from coinjoin_pipeline.execution.kubernetes import render_emulation_resources
     from coinjoin_pipeline.paths import REQUIRED_EXPORTERS
 
     resources = json.loads(
-        render_s3_emulation_resources(
+        render_emulation_resources(
             PipelineConfiguration.from_paths(
                 {
                     "kubernetes.namespace": "coinjoin",

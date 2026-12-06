@@ -4,13 +4,13 @@ import json
 
 from coinjoin_pipeline import run_layout
 from coinjoin_pipeline.execution.mainnet_sync import SYNC_STAGES
-from coinjoin_pipeline.execution.stages import s3_full_run_plan
+from coinjoin_pipeline.execution.stages import full_run_plan
 from coinjoin_pipeline.run_ids import is_valid_run_id
 from coinjoin_pipeline.storage.s3 import stage_marker_uri, upload_marker_uri
 
 
 def test_every_stage_of_the_layout_is_a_real_stage() -> None:
-    plan = s3_full_run_plan(
+    plan = full_run_plan(
         analysis_pbs=True,
         blocksci_pbs=True,
         mappings_pbs=False,

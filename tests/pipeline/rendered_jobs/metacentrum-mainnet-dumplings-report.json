@@ -1,7 +1,7 @@
 {
   "blocksci-external": {
     "directives": [
-      "#PBS -N blocksci_external_s3",
+      "#PBS -N blocksci_external",
       "#PBS -l select=1:ncpus=8:mem=64gb:scratch_ssd=2tb",
       "#PBS -l walltime=24:00:00",
       "#PBS -j oe",

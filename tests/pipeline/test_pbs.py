@@ -178,7 +178,7 @@ class PBSJobIdPersistenceTest(unittest.TestCase):
     def test_persist_leaves_no_partial_file_when_write_fails(self):
         """An interrupted write must not leave an empty .jobid file.
 
-        ensure_no_active_s3_pbs_submission() skips empty files, so a truncated
+        ensure_no_active_pbs_submission() skips empty files, so a truncated
         record would let a duplicate graph be submitted for a live run.
         """
         with tempfile.TemporaryDirectory() as raw:

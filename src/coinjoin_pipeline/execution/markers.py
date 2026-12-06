@@ -130,7 +130,7 @@ def wait_for_s3_marker(
         time.sleep(poll_interval)
 
 
-def wait_for_s3_pbs_stage(*, stage: str, job_id: str, run_prefix: str, access: S3Access, walltime: str) -> None:
+def wait_for_pbs_stage(*, stage: str, job_id: str, run_prefix: str, access: S3Access, walltime: str) -> None:
     """Wait for one PBS stage using the common S3 marker/probe contract."""
     print(f"[full-run] Waiting for {stage} marker (PBS job {job_id})")
     wait_for_s3_marker(
@@ -171,7 +171,7 @@ def cancel_dependent_pbs_job(stage_name: str, job_id: str) -> bool:
     return cancelled
 
 
-def rollback_s3_pbs_submissions(submitted_jobs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def rollback_pbs_submissions(submitted_jobs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """Cancel every job obtained before an S3 PBS graph submission failed.
 
     Rollback is best effort: report exactly which jobs are still queued or

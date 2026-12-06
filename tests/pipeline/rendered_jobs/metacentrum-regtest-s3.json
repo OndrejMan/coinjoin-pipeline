@@ -1,7 +1,7 @@
 {
   "blocksci-analyze": {
     "directives": [
-      "#PBS -N blocksci_analyze_s3",
+      "#PBS -N blocksci_analyze",
       "#PBS -l select=1:ncpus=8:mem=64gb:scratch_ssd=2tb",
       "#PBS -l walltime=48:00:00",
       "#PBS -j oe",
@@ -61,7 +61,7 @@
   },
   "blocksci-parse": {
     "directives": [
-      "#PBS -N blocksci_parse_s3",
+      "#PBS -N blocksci_parse",
       "#PBS -l select=1:ncpus=8:mem=64gb:scratch_ssd=2tb",
       "#PBS -l walltime=48:00:00",
       "#PBS -j oe",
@@ -114,7 +114,7 @@
   },
   "coinjoin-analysis": {
     "directives": [
-      "#PBS -N coinjoin_analysis_s3",
+      "#PBS -N coinjoin_analysis",
       "#PBS -l select=1:ncpus=4:mem=16gb:scratch_ssd=100gb",
       "#PBS -l walltime=08:00:00",
       "#PBS -j oe",
@@ -156,7 +156,7 @@
   },
   "coinjoin-mappings": {
     "directives": [
-      "#PBS -N coinjoin_mappings_s3",
+      "#PBS -N coinjoin_mappings",
       "#PBS -l select=1:ncpus=4:mem=16gb:scratch_ssd=100gb",
       "#PBS -l walltime=08:00:00",
       "#PBS -j oe",
@@ -198,7 +198,7 @@
   },
   "dumplings": {
     "directives": [
-      "#PBS -N dumplings_s3",
+      "#PBS -N dumplings",
       "#PBS -l select=1:ncpus=2:mem=8gb:scratch_ssd=10gb",
       "#PBS -l walltime=02:00:00",
       "#PBS -j oe",
@@ -241,7 +241,7 @@
   },
   "unified-report": {
     "directives": [
-      "#PBS -N unified_report_s3",
+      "#PBS -N unified_report",
       "#PBS -l select=1:ncpus=2:mem=8gb:scratch_ssd=10gb",
       "#PBS -l walltime=01:00:00",
       "#PBS -j oe",

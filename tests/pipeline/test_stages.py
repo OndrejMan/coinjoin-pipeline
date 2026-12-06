@@ -9,12 +9,12 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from coinjoin_pipeline.execution.stages import (
     StageKind,
     runs_unified_report,
-    s3_full_run_plan,
+    full_run_plan,
 )
 
 
 def test_s3_reusable_plan_inserts_the_parser_stage() -> None:
-    stages = s3_full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
+    stages = full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
     by_name = {stage.name: stage for stage in stages}
 
     assert by_name["coinjoin-analysis"].dependencies == ("kubernetes-emulation",)
@@ -29,7 +29,7 @@ def test_s3_reusable_plan_inserts_the_parser_stage() -> None:
 
 
 def test_s3_combined_plan_waits_for_the_emulation_upload() -> None:
-    stages = s3_full_run_plan(mappings_pbs=False, blocksci_workflow="combined")
+    stages = full_run_plan(mappings_pbs=False, blocksci_workflow="combined")
     by_name = {stage.name: stage for stage in stages}
 
     assert by_name["coinjoin-analysis"].dependencies == ("kubernetes-emulation",)
@@ -41,7 +41,7 @@ def test_s3_combined_plan_waits_for_the_emulation_upload() -> None:
 
 
 def test_s3_plan_skips_stages_this_invocation_does_not_submit() -> None:
-    stages = s3_full_run_plan(
+    stages = full_run_plan(
         mappings_pbs=True,
         blocksci_workflow="combined",
         analysis_pbs=False,
@@ -57,7 +57,7 @@ def test_s3_plan_skips_stages_this_invocation_does_not_submit() -> None:
 
 
 def test_s3_resumed_blocksci_joins_existing_baseline_in_report_stage() -> None:
-    stages = s3_full_run_plan(
+    stages = full_run_plan(
         mappings_pbs=False,
         blocksci_workflow="combined",
         analysis_pbs=False,
@@ -73,7 +73,7 @@ def test_s3_resumed_blocksci_joins_existing_baseline_in_report_stage() -> None:
 
 
 def test_s3_full_run_without_baseline_publishes_blocksci_without_report() -> None:
-    stages = s3_full_run_plan(
+    stages = full_run_plan(
         mappings_pbs=False,
         analysis_pbs=False,
         blocksci_pbs=True,
@@ -84,14 +84,14 @@ def test_s3_full_run_without_baseline_publishes_blocksci_without_report() -> Non
 
 
 def test_s3_full_run_without_analyzers_schedules_nothing() -> None:
-    stages = s3_full_run_plan(mappings_pbs=False, analysis_pbs=False, blocksci_pbs=False)
+    stages = full_run_plan(mappings_pbs=False, analysis_pbs=False, blocksci_pbs=False)
 
     assert [stage.name for stage in stages] == ["kubernetes-emulation"]
     assert stages.scheduled() == ()
 
 
 def test_s3_plan_stops_after_the_parser_for_a_parse_task() -> None:
-    stages = s3_full_run_plan(
+    stages = full_run_plan(
         mappings_pbs=False,
         blocksci_workflow="reusable",
         analysis_pbs=False,
@@ -105,7 +105,7 @@ def test_s3_plan_stops_after_the_parser_for_a_parse_task() -> None:
 
 
 def test_scheduled_stages_exclude_the_cluster_emulation() -> None:
-    stages = s3_full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
+    stages = full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
 
     assert [stage.name for stage in stages.scheduled()] == [
         "coinjoin-analysis",
@@ -117,7 +117,7 @@ def test_scheduled_stages_exclude_the_cluster_emulation() -> None:
 
 
 def test_dependents_of_a_stage_are_transitive_and_ordered() -> None:
-    stages = s3_full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
+    stages = full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
 
     # The parser blocks the analyzer, which in turn blocks the report.
     assert [stage.name for stage in stages.dependents_of("blocksci-parse")] == [
@@ -133,7 +133,7 @@ def test_dependents_of_a_stage_are_transitive_and_ordered() -> None:
 
 
 def test_dependency_ids_follow_the_declared_edges() -> None:
-    stages = s3_full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
+    stages = full_run_plan(mappings_pbs=True, blocksci_workflow="reusable")
     jobs = {
         "coinjoin-analysis": "analysis.job",
         "blocksci-parse": "parse.job",

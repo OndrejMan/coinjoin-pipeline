@@ -19,6 +19,9 @@ from coinjoin_pipeline.storage.s3 import (
     clear_s3_stage_markers,
     upload_s3_job_id,
 )
+from coinjoin_pipeline.execution.pbs.renderers import render_coinjoin_analysis_dumplings_pbs
+from coinjoin_pipeline.execution.markers import rollback_pbs_submissions
+
 from .pbs.defaults import PBSResources
 from .pbs.scripts import (
     APPTAINER,
@@ -33,11 +36,9 @@ from .pbs.scripts import (
     write_files,
 )
 from .pbs.submission import PBSJobSpec, pbs_job_id_path, persist_pbs_job_id, submit_pbs_job
-from .pbs.templates_s3 import render_coinjoin_analysis_dumplings_s3_pbs
 from .pbs.validation import walltime_to_seconds
 from .pbs_settings import pbs_image, stage_pbs_resources, with_singularity_scheme
 from .mainnet_sync_rules import SYNC_STAGES, resources
-from .s3_markers import rollback_s3_pbs_submissions
 
 if TYPE_CHECKING:
     from coinjoin_pipeline.configuration import PipelineConfiguration
@@ -207,7 +208,7 @@ def submit_sync(config: PipelineConfiguration) -> None:
         if explorer is not None and (checkpoint or config.dry_run):
             submit_explorer(config, *explorer, checkpoint, submitted)
     except BaseException as error:
-        failed = rollback_s3_pbs_submissions(submitted)
+        failed = rollback_pbs_submissions(submitted)
         if failed:
             raise RuntimeError(f"Submission failed; could not cancel PBS jobs {[job for _, job in failed]}") from error
         raise
@@ -229,7 +230,7 @@ def explorer_job(config: PipelineConfiguration) -> tuple[S3Target, str]:
             profile=required(config.artifacts.profile, "artifacts.profile"),
         ),
     )
-    script = render_coinjoin_analysis_dumplings_s3_pbs(
+    script = render_coinjoin_analysis_dumplings_pbs(
         target,
         pbs_image(config, "coinjoin_analysis"),
         dumplings_uri=required(config.mainnet.dumplings_uri, "mainnet.dumplings_uri"),

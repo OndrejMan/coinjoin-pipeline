@@ -10,8 +10,8 @@ from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.execution.pbs.commands import analysis_image_arguments
 from coinjoin_pipeline.execution.pbs.defaults import DEFAULT_RESOURCES
 from job_scripts import embedded_file
-from coinjoin_pipeline.execution.pbs.templates_s3 import render_blocksci_parse_s3_pbs
-from coinjoin_pipeline.execution.s3_emulation import pin_emulation_images
+from coinjoin_pipeline.execution.pbs.renderers import render_blocksci_parse_pbs
+from coinjoin_pipeline.execution.emulation import pin_emulation_images
 from coinjoin_pipeline.storage.s3 import S3Access, S3Target
 
 # The conftest fixture replaces the module attribute; this keeps the real lookup.
@@ -102,7 +102,7 @@ def test_unresolvable_reference_runs_unpinned_with_a_warning(capsys) -> None:
 
 
 def test_pbs_job_runs_the_digest_but_keeps_the_index_identity(registry_digests) -> None:
-    script = render_blocksci_parse_s3_pbs(
+    script = render_blocksci_parse_pbs(
         target=S3Target(
             artifact_uri="s3://bucket/runs",
             run_id="run-1",

@@ -1,7 +1,7 @@
 {
   "blocksci-update": {
     "directives": [
-      "#PBS -N blocksci_update_s3",
+      "#PBS -N blocksci_update",
       "#PBS -l select=1:ncpus=8:mem=64gb:scratch_ssd=200gb:multijob=brno",
       "#PBS -l walltime=12:00:00",
       "#PBS -j oe",

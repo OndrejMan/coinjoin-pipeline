@@ -25,7 +25,7 @@ when done.
   `dumplings-snapshot.json`; import `DUMPLINGS_SNAPSHOT_FILE`.
 - [x] `coinjoin_tools.py` literals `"coinjoin-analysis_data"` and `"coinjoin_emulator_data"/"data"`
   should use `COINJOIN_ANALYSIS_DIR` / `EMULATOR_DIR`.
-- [x] `s3_submission.py`: drop the two `blocksci.notebook_port or 8888` fallbacks (the model
+- [x] `stage_submission.py`: drop the two `blocksci.notebook_port or 8888` fallbacks (the model
   defaults to 8888 now).
 - [x] `execution/kubernetes.resolve_kubeconfig` ignores `$KUBECONFIG` while `watch` honours it;
   honour it in one place and reuse.

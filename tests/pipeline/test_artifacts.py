@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pipeline"))
 
 from coinjoin_pipeline.paths import EXECUTION_ROOT
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
-from coinjoin_pipeline.execution import s3_markers
-from coinjoin_pipeline.execution.s3_markers import RunFailedError, wait_for_s3_marker
+from coinjoin_pipeline.execution import markers
+from coinjoin_pipeline.execution.markers import RunFailedError, wait_for_s3_marker
 from coinjoin_pipeline.run_ids import validate_run_id
 from coinjoin_pipeline.storage.s3 import (
     AWS_SCRUB_VARIABLES,
@@ -263,7 +263,7 @@ def test_clear_stage_markers_refuses_a_marker_that_survived() -> None:
 
 
 def _wait(done: str, failed: str, exists, probe=None, timeout: int = 60) -> None:
-    with mock.patch("coinjoin_pipeline.execution.s3_markers.s3_object_exists", side_effect=exists):
+    with mock.patch("coinjoin_pipeline.execution.markers.s3_object_exists", side_effect=exists):
         wait_for_s3_marker(
             "stage",
             done,
@@ -302,7 +302,7 @@ def test_wait_for_s3_marker_outlasts_a_short_s3_outage() -> None:
 
 
 def test_wait_for_s3_marker_gives_up_when_s3_stays_down(monkeypatch) -> None:
-    monkeypatch.setattr(s3_markers, "S3_OUTAGE_TOLERANCE_SECONDS", 0)
+    monkeypatch.setattr(markers, "S3_OUTAGE_TOLERANCE_SECONDS", 0)
 
     def exists(access, uri: str) -> bool:
         raise ArtifactTransportError("s5cmd ls: connection reset")
@@ -347,7 +347,7 @@ def test_wait_for_s3_marker_extends_start_deadline_while_job_queued() -> None:
 
 def test_wait_for_s3_marker_enforces_explicit_queued_start_deadline() -> None:
     with (
-        mock.patch("coinjoin_pipeline.execution.s3_markers.s3_object_exists", return_value=False),
+        mock.patch("coinjoin_pipeline.execution.markers.s3_object_exists", return_value=False),
         pytest.raises(ArtifactTransportError, match="Timed out"),
     ):
         wait_for_s3_marker(

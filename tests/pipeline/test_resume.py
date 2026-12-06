@@ -5,14 +5,15 @@ from unittest import mock
 import pytest
 from config_support import configuration
 
-from coinjoin_pipeline.execution import s3_resume, s3_submission
-from coinjoin_pipeline.execution.s3_submission import ResumedGraph, S3StageRunner, s3_full_run_plan_from_args
-from coinjoin_pipeline.execution.stages import s3_full_run_plan
+from coinjoin_pipeline.execution import resume
+from coinjoin_pipeline.execution import stage_submission
+from coinjoin_pipeline.execution.stage_submission import ResumedGraph, StageRunner, full_run_plan_from_args
+from coinjoin_pipeline.execution.stages import full_run_plan
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
 from coinjoin_pipeline.storage.s3 import S3Target
 
 ANALYSIS, BLOCKSCI, REPORT = "coinjoin-analysis", "blocksci", "unified-report"
-PLAN = s3_full_run_plan(
+PLAN = full_run_plan(
     analysis_pbs=True,
     blocksci_pbs=True,
     mappings_pbs=False,
@@ -46,14 +47,14 @@ def test_the_graph_under_test_is_baseline_and_detection_joined_by_the_report() -
 
 
 def test_a_finished_run_resubmits_nothing() -> None:
-    decision = s3_resume.decide_resume(PLAN, dict.fromkeys((ANALYSIS, BLOCKSCI, REPORT), "done"), {}, {})
+    decision = resume.decide_resume(PLAN, dict.fromkeys((ANALYSIS, BLOCKSCI, REPORT), "done"), {}, {})
 
     assert decision.completed == {ANALYSIS, BLOCKSCI, REPORT}
     assert (decision.adopted, decision.cancel, decision.resubmit) == ({}, {}, ())
 
 
 def test_live_jobs_whose_inputs_are_finished_or_live_are_adopted() -> None:
-    decision = s3_resume.decide_resume(
+    decision = resume.decide_resume(
         PLAN,
         {ANALYSIS: "done"},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs", REPORT: "3.pbs"},
@@ -67,7 +68,7 @@ def test_live_jobs_whose_inputs_are_finished_or_live_are_adopted() -> None:
 
 def test_a_failed_stage_is_resubmitted_and_its_waiting_dependent_replaced() -> None:
     # The queued report still depends on the failed job ID, so PBS would never release it.
-    decision = s3_resume.decide_resume(
+    decision = resume.decide_resume(
         PLAN,
         {ANALYSIS: "done", BLOCKSCI: "failed"},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs", REPORT: "3.pbs"},
@@ -81,7 +82,7 @@ def test_a_failed_stage_is_resubmitted_and_its_waiting_dependent_replaced() -> N
 
 
 def test_a_job_that_ended_without_a_marker_is_resubmitted_and_unrelated_stages_kept() -> None:
-    decision = s3_resume.decide_resume(
+    decision = resume.decide_resume(
         PLAN,
         {},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs"},
@@ -93,7 +94,7 @@ def test_a_job_that_ended_without_a_marker_is_resubmitted_and_unrelated_stages_k
 
 
 def test_a_run_that_died_before_submitting_resubmits_the_whole_graph() -> None:
-    decision = s3_resume.decide_resume(PLAN, {}, {}, {})
+    decision = resume.decide_resume(PLAN, {}, {}, {})
 
     assert decision.resubmit == (ANALYSIS, BLOCKSCI, REPORT)
     assert decision.earlier == {}
@@ -101,19 +102,19 @@ def test_a_run_that_died_before_submitting_resubmits_the_whole_graph() -> None:
 
 def test_a_new_run_reports_no_resume(capsys) -> None:
     # Every conductor reads the records first; for a new run there are none, nothing is "resubmitted".
-    s3_resume._report(s3_resume.decide_resume(PLAN, {}, {}, {}))
+    resume._report(resume.decide_resume(PLAN, {}, {}, {}))
 
     assert capsys.readouterr().out == ""
 
 
 def test_a_continued_run_names_the_job_each_resubmitted_stage_replaces(capsys) -> None:
-    decision = s3_resume.decide_resume(
+    decision = resume.decide_resume(
         PLAN,
         {ANALYSIS: "done"},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs"},
         {ANALYSIS: PROBE_TERMINAL, BLOCKSCI: PROBE_TERMINAL},
     )
-    s3_resume._report(decision)
+    resume._report(decision)
 
     assert decision.earlier == {BLOCKSCI: "2.pbs"}
     assert capsys.readouterr().out.splitlines() == [
@@ -125,21 +126,21 @@ def test_a_continued_run_names_the_job_each_resubmitted_stage_replaces(capsys) -
 
 def test_the_runner_skips_kept_stages_and_counts_finished_dependencies(tmp_path) -> None:
     args = _args(tmp_path)
-    plan = s3_full_run_plan_from_args(args)
-    runner = S3StageRunner(args, S3Target.from_args(args), plan, [], {BLOCKSCI: "2.pbs"}, frozenset({ANALYSIS}))
+    plan = full_run_plan_from_args(args)
+    runner = StageRunner(args, S3Target.from_args(args), plan, [], {BLOCKSCI: "2.pbs"}, frozenset({ANALYSIS}))
     submitted = []
     with (
-        mock.patch.object(S3StageRunner, "_analysis") as analysis,
-        mock.patch.object(S3StageRunner, "_blocksci_work") as blocksci,
-        mock.patch.object(s3_submission, "render_unified_report_s3_pbs", return_value="#PBS report"),
-        mock.patch.object(s3_submission, "blocksci_export_pbs_command", return_value="report"),
-        mock.patch.object(s3_submission, "resolve_unified_report_image", return_value="report:tag"),
-        mock.patch.object(s3_submission, "resolve_uploader_image", return_value="uploader:tag"),
-        mock.patch.object(s3_submission, "pinned_reference", side_effect=lambda image: image),
-        mock.patch.object(s3_submission, "clear_s3_stage_markers"),
-        mock.patch.object(s3_submission, "upload_s3_job_id") as upload,
+        mock.patch.object(StageRunner, "_analysis") as analysis,
+        mock.patch.object(StageRunner, "_blocksci_work") as blocksci,
+        mock.patch.object(stage_submission, "render_unified_report_pbs", return_value="#PBS report"),
+        mock.patch.object(stage_submission, "blocksci_export_pbs_command", return_value="report"),
+        mock.patch.object(stage_submission, "resolve_unified_report_image", return_value="report:tag"),
+        mock.patch.object(stage_submission, "resolve_uploader_image", return_value="uploader:tag"),
+        mock.patch.object(stage_submission, "pinned_reference", side_effect=lambda image: image),
+        mock.patch.object(stage_submission, "clear_s3_stage_markers"),
+        mock.patch.object(stage_submission, "upload_s3_job_id") as upload,
         mock.patch.object(
-            s3_submission,
+            stage_submission,
             "submit_pbs_job",
             side_effect=lambda job, _dry: submitted.append((job.stage, job.dependencies)) or "3.pbs",
         ),
@@ -176,17 +177,17 @@ def remote(tmp_path):
         return state["markers"].get(done_uri.rsplit("/", 1)[1].removesuffix(".done"))
 
     with (
-        mock.patch.object(s3_resume, "s3_access_preflight"),
-        mock.patch.object(s3_resume, "require_qsub"),
-        mock.patch.object(s3_resume, "marker_state", side_effect=marker),
-        mock.patch.object(s3_resume, "pbs_job_probe", side_effect=lambda job_id: lambda: state["probes"][job_id]),
-        mock.patch.object(s3_resume, "qdel_error", return_value=None) as qdel,
+        mock.patch.object(resume, "s3_access_preflight"),
+        mock.patch.object(resume, "require_qsub"),
+        mock.patch.object(resume, "marker_state", side_effect=marker),
+        mock.patch.object(resume, "pbs_job_probe", side_effect=lambda job_id: lambda: state["probes"][job_id]),
+        mock.patch.object(resume, "qdel_error", return_value=None) as qdel,
         mock.patch.object(
-            s3_resume, "submit_s3_pbs_graph", return_value={BLOCKSCI: "4.pbs", REPORT: "5.pbs"}
+            resume, "submit_pbs_graph", return_value={BLOCKSCI: "4.pbs", REPORT: "5.pbs"}
         ) as submit,
-        mock.patch.object(s3_resume, "wait_for_pbs_graph") as wait,
-        mock.patch.object(s3_resume, "drive_emulation") as emulation,
-        mock.patch.object(s3_resume, "s3_job_ids", return_value={}),
+        mock.patch.object(resume, "wait_for_pbs_graph") as wait,
+        mock.patch.object(resume, "drive_emulation") as emulation,
+        mock.patch.object(resume, "s3_job_ids", return_value={}),
     ):
         yield state, {"qdel": qdel, "submit": submit, "wait": wait, "emulation": emulation}
 
@@ -194,7 +195,7 @@ def remote(tmp_path):
 def test_resume_replaces_the_failed_branch_and_waits_for_it(tmp_path, remote) -> None:
     _, calls = remote
 
-    s3_resume.resume_s3_full_run(_args(tmp_path))
+    resume.resume_full_run(_args(tmp_path))
 
     calls["emulation"].assert_called_once()
     calls["qdel"].assert_called_once_with("3.pbs")
@@ -210,7 +211,7 @@ def test_resume_brings_the_emulation_to_its_upload_before_it_reads_the_stages(tm
     order.attach_mock(calls["emulation"], "emulation")
     order.attach_mock(calls["submit"], "submit")
 
-    s3_resume.resume_s3_full_run(_args(tmp_path))
+    resume.resume_full_run(_args(tmp_path))
 
     assert [call[0] for call in order.mock_calls] == ["emulation", "submit"]
 
@@ -220,7 +221,7 @@ def test_resume_submits_nothing_for_a_run_whose_emulation_cannot_be_brought_to_a
     calls["emulation"].side_effect = RuntimeError("the emulation of run run-1 failed")
 
     with pytest.raises(RuntimeError, match="emulation of run run-1 failed"):
-        s3_resume.resume_s3_full_run(_args(tmp_path))
+        resume.resume_full_run(_args(tmp_path))
 
     calls["submit"].assert_not_called()
 
@@ -230,7 +231,7 @@ def test_resume_refuses_while_pbs_cannot_confirm_a_job(tmp_path, remote) -> None
     state["probes"]["2.pbs"] = PROBE_UNKNOWN
 
     with pytest.raises(RuntimeError, match="cannot confirm the state of blocksci"):
-        s3_resume.resume_s3_full_run(_args(tmp_path))
+        resume.resume_full_run(_args(tmp_path))
 
     calls["qdel"].assert_not_called()
     calls["submit"].assert_not_called()
@@ -241,7 +242,7 @@ def test_resume_does_not_resubmit_over_a_job_it_could_not_cancel(tmp_path, remot
     calls["qdel"].return_value = "qdel 3.pbs failed (exit 1): permission denied"
 
     with pytest.raises(RuntimeError, match="cannot cancel the stale unified-report job"):
-        s3_resume.resume_s3_full_run(_args(tmp_path))
+        resume.resume_full_run(_args(tmp_path))
 
     calls["submit"].assert_not_called()
 
@@ -249,7 +250,7 @@ def test_resume_does_not_resubmit_over_a_job_it_could_not_cancel(tmp_path, remot
 def test_a_dry_run_resume_cancels_and_waits_for_nothing(tmp_path, remote) -> None:
     _, calls = remote
 
-    s3_resume.resume_s3_full_run(_args(tmp_path, {"dry_run": True}))
+    resume.resume_full_run(_args(tmp_path, {"dry_run": True}))
 
     calls["qdel"].assert_not_called()
     calls["wait"].assert_not_called()

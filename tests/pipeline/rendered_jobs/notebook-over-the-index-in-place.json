@@ -1,7 +1,7 @@
 {
   "blocksci-notebook": {
     "directives": [
-      "#PBS -N blocksci_notebook_s3",
+      "#PBS -N blocksci_notebook",
       "#PBS -l select=1:ncpus=8:mem=64gb:scratch_ssd=100gb:multijob=brno",
       "#PBS -l walltime=24:00:00",
       "#PBS -j oe",

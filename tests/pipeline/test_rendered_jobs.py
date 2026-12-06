@@ -22,8 +22,9 @@ import yaml
 
 from coinjoin_pipeline.arguments import load_configuration
 from coinjoin_pipeline.context import RunContext
-from coinjoin_pipeline.execution import s3_submission
-from coinjoin_pipeline.execution.pbs import analysis_modes, templates_s3
+from coinjoin_pipeline.execution import stage_submission
+from coinjoin_pipeline.execution.pbs import analysis_modes
+from coinjoin_pipeline.execution.pbs import renderers
 from job_scripts import embedded_file
 from coinjoin_pipeline.images import IMAGE_ENVIRONMENT, REGISTRY_ENVIRONMENT
 
@@ -154,7 +155,7 @@ def fixed_environment(monkeypatch, tmp_path):
     # Relative scenario and script paths of the examples resolve from the checkout.
     monkeypatch.chdir(REPO)
     # Submission probes shared storage, which only a MetaCentrum frontend has.
-    monkeypatch.setattr(templates_s3, "_bitcoin_datadir", str)
+    monkeypatch.setattr(renderers, "_bitcoin_datadir", str)
     monkeypatch.setattr(analysis_modes, "require_storage_path", lambda path: None)
 
 
@@ -175,8 +176,8 @@ def render(arguments: list[str], tmp_path: Path) -> dict:
         scripts[job.stage] = job.script
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(s3_submission, "submit_pbs_job", record)
-        s3_submission.submit_s3_pbs_graph(config)
+        patch.setattr(stage_submission, "submit_pbs_job", record)
+        stage_submission.submit_pbs_graph(config)
     return {stage: describe(script) for stage, script in scripts.items()}
 
 
@@ -231,5 +232,5 @@ def test_notebook_can_require_one_pbs_vnode(tmp_path):
     line = next(line for line in job["directives"] if line.startswith("#PBS -l select="))
     assert line.endswith(":multijob=brno:vnode=compute-01[0]")
 
-    with pytest.raises(templates_s3.PBSError, match="Invalid PBS vnode"):
+    with pytest.raises(renderers.PBSError, match="Invalid PBS vnode"):
         render(["run", str(path), "--set", "blocksci.notebook_vnode=^compute-01"], tmp_path)

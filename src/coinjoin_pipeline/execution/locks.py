@@ -71,7 +71,7 @@ def command_lock_path(args: PipelineConfiguration, logs_root: Path) -> Path:
     return logs_root / required(args.run_id, "run_id") / ".pipeline.lock"
 
 
-def ensure_no_active_s3_pbs_submission(run_dir: Path) -> None:
+def ensure_no_active_pbs_submission(run_dir: Path) -> None:
     """Refuse a second S3 PBS graph while a recorded job is still active."""
     active: list[str] = []
     for stage, job_id in recorded_pbs_job_ids(run_dir).items():

@@ -1,7 +1,7 @@
 {
   "dumplings": {
     "directives": [
-      "#PBS -N dumplings_s3",
+      "#PBS -N dumplings",
       "#PBS -l select=1:ncpus=2:mem=8gb:scratch_ssd=10gb",
       "#PBS -l walltime=02:00:00",
       "#PBS -j oe",
@@ -44,7 +44,7 @@
   },
   "unified-report": {
     "directives": [
-      "#PBS -N unified_report_s3",
+      "#PBS -N unified_report",
       "#PBS -l select=1:ncpus=2:mem=8gb:scratch_ssd=10gb",
       "#PBS -l walltime=01:00:00",
       "#PBS -j oe",

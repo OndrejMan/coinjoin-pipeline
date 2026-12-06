@@ -240,7 +240,7 @@ def _blocksci_stages(
     return parse, work
 
 
-def s3_full_run_plan(
+def full_run_plan(
     *,
     mappings_pbs: bool,
     dumplings_pbs: bool = False,

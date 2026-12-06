@@ -9,7 +9,7 @@ from pathlib import Path
 
 from coinjoin_pipeline.execution.mainnet_sync import MAINNET_RUNTIME_MODULES
 from coinjoin_pipeline.execution.pbs.scripts import ARTIFACT_PATHS, NODE, STAGE_RUNTIME_MODULES
-from coinjoin_pipeline.execution.pbs.templates_s3 import (
+from coinjoin_pipeline.execution.pbs.renderers import (
     BLOCK_ARCHIVE,
     DUMPLINGS_JOBS,
     EXPLORER_OUTPUT,

@@ -11,7 +11,7 @@ from coinjoin_pipeline.arguments import load_configuration
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.configuration import ConfigurationError
 from coinjoin_pipeline.context import resolve_configuration
-from coinjoin_pipeline.execution import s3_emulation
+from coinjoin_pipeline.execution import emulation
 
 S3_EMULATE = {
     "action": "emulate",
@@ -43,8 +43,8 @@ def _controller_environment(config, tmp_path):
     kubeconfig = tmp_path / "kubeconfig"
     kubeconfig.write_text("")
     config = replace(config, scenario=str(scenario), kubernetes=replace(config.kubernetes, kubeconfig=str(kubeconfig)))
-    with mock.patch.object(s3_emulation, "apply_s3_emulation_resources") as apply:
-        s3_emulation.run_s3_kubernetes_emulation(config)
+    with mock.patch.object(emulation, "apply_emulation_resources") as apply:
+        emulation.run_kubernetes_emulation(config)
     manifest = json.loads(apply.call_args.args[0])
     job = next(item for item in manifest["items"] if item["kind"] == "Job")
     controller = next(item for item in job["spec"]["template"]["spec"]["containers"] if item["name"] == "controller")

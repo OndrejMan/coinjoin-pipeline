@@ -1,4 +1,4 @@
-"""S3-backed PBS job renderers.
+"""The PBS job renderers of the stages.
 
 Every job is ``directives`` and a few lines of shell that write the stage worker's
 modules (``scripts.STAGE_RUNTIME_MODULES``) and a ``settings.json`` to the node's
@@ -48,6 +48,19 @@ from coinjoin_pipeline.storage.s3 import (
     validate_s3_profile,
 )
 
+from coinjoin_pipeline.execution.pbs.analysis_modes import MODE_OUTPUTS, analysis_mode_settings
+from coinjoin_pipeline.execution.pbs.defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND, DEFAULT_RESOURCES, PBSResources
+from coinjoin_pipeline.execution.pbs.scripts import (
+    NODE,
+    STAGE_RUNTIME_MODULES,
+    directives,
+    mappings_run,
+    launcher,
+    package_files,
+    template,
+    validated_s3_uri,
+    write_files,
+)
 from coinjoin_pipeline.node.stage_settings import (
     BlocksciAnalysisSettings,
     BlocksciParseSettings,
@@ -65,21 +78,7 @@ from coinjoin_pipeline.node.stage_settings import (
     StageSettings,
     UnifiedReportSettings,
 )
-
-from .analysis_modes import MODE_OUTPUTS, analysis_mode_settings
-from .defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND, DEFAULT_RESOURCES, PBSResources
-from .scripts import (
-    NODE,
-    STAGE_RUNTIME_MODULES,
-    directives,
-    mappings_run,
-    launcher,
-    package_files,
-    template,
-    validated_s3_uri,
-    write_files,
-)
-from .validation import (
+from coinjoin_pipeline.execution.pbs.validation import (
     PBSError,
     require_existing_path,
     require_safe_image,
@@ -112,14 +111,14 @@ JobSettings = Union[
 ]
 
 
-def render_coinjoin_analysis_s3_pbs(
+def render_coinjoin_analysis_pbs(
     target: S3Target, image: str, command: str, resources: PBSResources = DEFAULT_RESOURCES["analysis"]
 ) -> str:
     """Render the baseline job that runs coinjoin-analysis over the emulator logs."""
     return render_python_stage("coinjoin-analysis", target, resources, image, {"command": command})
 
 
-def render_coinjoin_tools_s3_pbs(
+def render_coinjoin_tools_pbs(
     target: S3Target,
     image: str,
     options: CoinjoinAnalysisConfiguration,
@@ -201,7 +200,7 @@ def explorer_files(source: Path) -> dict[str, str]:
     return files
 
 
-def render_coinjoin_analysis_dumplings_s3_pbs(
+def render_coinjoin_analysis_dumplings_pbs(
     target: S3Target,
     image: str,
     *,
@@ -250,7 +249,7 @@ def render_coinjoin_analysis_dumplings_s3_pbs(
     )
 
 
-def render_mappings_s3_pbs(
+def render_mappings_pbs(
     target: S3Target,
     enumerator_image: str,
     sake_image: str,
@@ -274,7 +273,7 @@ def render_mappings_s3_pbs(
     )
 
 
-def render_dumplings_s3_pbs(
+def render_dumplings_pbs(
     target: S3Target,
     core_image: str,
     dumplings_image: str,
@@ -293,7 +292,7 @@ def render_dumplings_s3_pbs(
     return render_python_stage("dumplings", target, resources, None, settings, extra_files=(DUMPLINGS_JOBS,))
 
 
-def render_blocksci_s3_pbs(
+def render_blocksci_pbs(
     target: S3Target,
     image: str,
     command: str,
@@ -403,7 +402,7 @@ def _index_job_settings(resources: PBSResources) -> _IndexJobSettings:
     return {"pbs_resources": _pbs_resources(resources), "python_command": BLOCKSCI_IMAGE_PYTHON_COMMAND}
 
 
-def render_blocksci_parse_s3_pbs(
+def render_blocksci_parse_pbs(
     target: S3Target,
     image: str,
     command: str,
@@ -433,7 +432,7 @@ def render_blocksci_parse_s3_pbs(
     )
 
 
-def render_blocksci_update_s3_pbs(
+def render_blocksci_update_pbs(
     target: S3Target,
     image: str,
     command: str,
@@ -468,7 +467,7 @@ def render_blocksci_update_s3_pbs(
     )
 
 
-def render_blocksci_analyze_s3_pbs(
+def render_blocksci_analyze_pbs(
     target: S3Target,
     image: str,
     command: str,
@@ -506,7 +505,7 @@ def render_blocksci_analyze_s3_pbs(
     )
 
 
-def render_blocksci_index_backup_s3_pbs(
+def render_blocksci_index_backup_pbs(
     target: S3Target,
     *,
     blocksci: BlockSciConfiguration,
@@ -576,7 +575,7 @@ def render_python_stage(
     }
     return "\n".join(
         (
-            directives(stage.replace("-", "_") + "_s3", resources, multijob, vnode=vnode),
+            directives(stage.replace("-", "_"), resources, multijob, vnode=vnode),
             "set -euo pipefail",
             'test -n "${SCRATCHDIR:-}" || { echo "SCRATCHDIR is not set" >&2; exit 1; }',
             'JOB="$SCRATCHDIR/.stage-runtime"',
@@ -589,7 +588,7 @@ def render_python_stage(
     )
 
 
-def render_unified_report_s3_pbs(
+def render_unified_report_pbs(
     target: S3Target,
     image: str,
     command: str,

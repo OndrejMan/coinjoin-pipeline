@@ -2,7 +2,7 @@
 
 The module owns the order of the waits and the deliberately asymmetric cancellation
 policy, both derived from the stage graph in ``stages``, plus the dry-run plan and the
-completion line. The emulation before the graph is ``s3_emulation_drive``'s.
+completion line. The emulation before the graph is ``emulation_drive``'s.
 """
 
 from __future__ import annotations
@@ -23,12 +23,9 @@ from exporters.artifact_paths import (
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.pbs_settings import stage_pbs_resources
-from coinjoin_pipeline.execution.s3_emulation import run_s3_kubernetes_emulation
-from coinjoin_pipeline.execution.s3_markers import (
-    cancel_dependent_pbs_job,
-    wait_for_s3_pbs_stage,
-)
-from coinjoin_pipeline.execution.s3_submission import s3_full_run_plan_from_args, submit_s3_pbs_graph
+from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
+from coinjoin_pipeline.execution.markers import cancel_dependent_pbs_job, wait_for_pbs_stage
+from coinjoin_pipeline.execution.stage_submission import full_run_plan_from_args, submit_pbs_graph
 from coinjoin_pipeline.execution.stages import StageGraph, StagePlan, RESOURCE_GROUPS
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
@@ -58,7 +55,7 @@ def _wait_for_pbs_stage(
     work the failure did not affect.
     """
     try:
-        wait_for_s3_pbs_stage(
+        wait_for_pbs_stage(
             stage=stage.name,
             job_id=job_id,
             run_prefix=run_prefix,
@@ -80,12 +77,12 @@ def _wait_for_pbs_stage(
         raise
 
 
-def print_s3_full_run_plan(args: PipelineConfiguration) -> None:
+def print_full_run_plan(args: PipelineConfiguration) -> None:
     """Dry run of a new S3 full-run: the emulation's resources, the waits and the PBS graph, nothing applied."""
     target = S3Target.from_args(args)
     run_prefix = run_prefix_uri(target.artifact_uri, target.run_id)
-    plan = s3_full_run_plan_from_args(args)
-    run_s3_kubernetes_emulation(args)
+    plan = full_run_plan_from_args(args)
+    run_kubernetes_emulation(args)
     print(f"[dry-run] Would wait for {upload_marker_uri(run_prefix, 'done')} (timeout {args.emulation_timeout}s)")
     if args.emulation_retries:
         print(
@@ -94,7 +91,7 @@ def print_s3_full_run_plan(args: PipelineConfiguration) -> None:
         )
     # Without analyzers the run ends at the emulation upload and submits no stage.
     if plan.scheduled():
-        submit_s3_pbs_graph(args)
+        submit_pbs_graph(args)
     for stage in plan.scheduled():
         print(f"[dry-run] Would wait for {stage_marker_uri(run_prefix, stage.name, 'done')}")
 
