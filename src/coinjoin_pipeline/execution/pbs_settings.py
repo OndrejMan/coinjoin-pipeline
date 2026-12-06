@@ -12,37 +12,15 @@ from coinjoin_pipeline.execution.pbs.defaults import (
     PBSResources,
 )
 from coinjoin_pipeline.execution.pbs.validation import walltime_to_seconds
+from coinjoin_pipeline.images import with_singularity_scheme
 
 if TYPE_CHECKING:
     from coinjoin_pipeline.configuration import PipelineConfiguration
 
 
-IMAGE_URI_SCHEMES = (
-    "docker://",
-    "docker-archive:",
-    "docker-daemon:",
-    "oci:",
-    "oci-archive:",
-    "library://",
-    "shub://",
-    "oras://",
-    "http://",
-    "https://",
-    "file://",
-)
-
-
-def with_singularity_scheme(image: str) -> str:
-    """Prefix registry references while preserving transports and local images."""
-    if image.startswith(IMAGE_URI_SCHEMES + ("/", "./", "../")) or image.endswith((".sif", ".simg")):
-        return image
-    return f"docker://{image}"
-
-
 def pbs_image(args: PipelineConfiguration, component: str) -> str:
-    """The Singularity reference of one component, which RunContext resolves for every run."""
-    image = getattr(args.pbs, f"{component}_image") or args.pbs.image
-    return with_singularity_scheme(required(image, f"pbs.{component}_image"))
+    """The Singularity reference of one analyzer image (``images.<component>``), which RunContext resolves."""
+    return with_singularity_scheme(required(getattr(args.images, component), f"images.{component}"))
 
 
 def stage_pbs_resources(

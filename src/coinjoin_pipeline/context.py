@@ -83,14 +83,13 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
 
 
 def resolve_run_images(config: PipelineConfiguration) -> tuple[PipelineConfiguration, Images]:
-    """Pin every image reference: component images, their PBS overrides and the S3 job images."""
+    """Resolve every image reference: the component images, the uploader and the report image."""
     images = resolve_images(
         config.images.version,
         {item.name: getattr(config.images, item.name) for item in fields(Images)},
         local=config.images.local_build,
         registry=config.images.registry,
     )
-    pbs = config.pbs
     config = replace(
         config,
         images=replace(
@@ -100,13 +99,6 @@ def resolve_run_images(config: PipelineConfiguration) -> tuple[PipelineConfigura
             blocksci=images.blocksci,
             mappings=images.mappings,
             sake=images.sake,
-        ),
-        pbs=replace(
-            pbs,
-            blocksci_image=pbs.blocksci_image or pbs.image or images.blocksci,
-            coinjoin_analysis_image=pbs.coinjoin_analysis_image or pbs.image or images.coinjoin_analysis,
-            mappings_enumerator_image=pbs.mappings_enumerator_image or pbs.image or images.mappings,
-            sake_image=pbs.sake_image or pbs.image or images.sake,
         ),
     )
     from .images import resolve_unified_report_image, resolve_uploader_image

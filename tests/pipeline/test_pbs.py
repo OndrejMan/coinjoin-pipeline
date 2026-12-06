@@ -346,7 +346,7 @@ class PBSTemplateTest(unittest.TestCase):
             resolve_run_images(
                 PipelineConfiguration.from_paths(
                     {
-                        "pbs.blocksci_image": "ghcr.io/x/blocksci@sha256:" + "b" * 64,
+                        "images.blocksci": "ghcr.io/x/blocksci@sha256:" + "b" * 64,
                         "images.emulator": "ghcr.io/x/emulator:v1",
                         "images.uploader": "ghcr.io/x/uploader:v1",
                     }

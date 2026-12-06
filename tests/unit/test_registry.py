@@ -127,8 +127,8 @@ def test_analysis_records_the_pinned_images(registry_digests) -> None:
     config = pin_emulation_images(
         PipelineConfiguration.from_paths(
             {
-                "pbs.blocksci_image": "ghcr.io/x/blocksci:latest",
-                "pbs.coinjoin_analysis_image": "ghcr.io/x/analysis:latest",
+                "images.blocksci": "ghcr.io/x/blocksci:latest",
+                "images.coinjoin_analysis": "ghcr.io/x/analysis:latest",
                 "images.emulator": "ghcr.io/x/emulator:latest",
                 "images.uploader": "ghcr.io/x/uploader:latest",
             }

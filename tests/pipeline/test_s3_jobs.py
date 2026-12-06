@@ -270,7 +270,7 @@ def test_resource_and_image_overrides_reach_the_actual_job_renderers(backend):
                 "pbs.ncpus": 6,
                 "pbs.blocksci.ncpus": 12,
                 "pbs.unified_report.ncpus": 2,
-                "pbs.blocksci_image": "docker://blocksci:chosen",
+                "images.blocksci": "docker://blocksci:chosen",
             }
         )
     )

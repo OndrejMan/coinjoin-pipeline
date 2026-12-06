@@ -350,22 +350,21 @@ def test_images_resolve_once_before_pbs_rendering():
         }
     )
     context = RunContext.prepare(config)
-    assert context.config.pbs.blocksci_image == "registry/blocksci:chosen"
-    assert context.config.pbs.coinjoin_analysis_image.endswith(":stable")
+    assert context.config.images.blocksci == "registry/blocksci:chosen"
+    assert context.config.images.coinjoin_analysis.endswith(":stable")
 
 
-def test_explicit_pbs_image_override_wins():
+def test_an_analyzer_image_takes_a_singularity_reference_and_the_emulator_does_not():
+    settings = {**S3_SETTINGS, "action": "full-run", "stages.blocksci": True}
     context = RunContext.prepare(
-        PipelineConfiguration.from_paths(
-            {
-                **S3_SETTINGS,
-                "action": "full-run",
-                "stages.blocksci": True,
-                "pbs.blocksci_image": "docker://registry/blocksci:pbs",
-            }
-        )
+        PipelineConfiguration.from_paths({**settings, "images.blocksci": "docker-archive:/storage/blocksci.tar"})
     )
-    assert context.config.pbs.blocksci_image == "docker://registry/blocksci:pbs"
+    assert context.config.images.blocksci == "docker-archive:/storage/blocksci.tar"
+    # The emulator runs on Kubernetes, which pulls only from a registry.
+    with pytest.raises(ValueError, match="invalid container image reference"):
+        RunContext.prepare(
+            PipelineConfiguration.from_paths({**settings, "images.emulator": "docker-archive:/storage/emulator.tar"})
+        )
 
 
 def test_capabilities_follow_the_action():
@@ -469,7 +468,7 @@ def test_image_registry_moves_every_default_image_but_not_explicit_ones(monkeypa
     )
     context = RunContext.prepare(config)
     assert context.config.images.emulator == "ghcr.io/someone/emulator-manager:latest"
-    assert context.config.pbs.coinjoin_analysis_image == "ghcr.io/someone/coinjoin-analysis:latest"
+    assert context.config.images.coinjoin_analysis == "ghcr.io/someone/coinjoin-analysis:latest"
     assert context.config.images.blocksci == "registry/blocksci:chosen"
 
 

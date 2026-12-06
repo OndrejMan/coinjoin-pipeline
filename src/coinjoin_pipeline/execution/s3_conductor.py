@@ -98,10 +98,6 @@ RESOLVED_IMAGE_PATHS = (
     "images.mappings",
     "images.sake",
     "images.unified_report",
-    "pbs.blocksci_image",
-    "pbs.coinjoin_analysis_image",
-    "pbs.mappings_enumerator_image",
-    "pbs.sake_image",
 )
 #: Settings of one command on one host, not of the run: the conductor gets its own.
 LAUNCH_PATHS = frozenset({"dry_run", "resume_run", "detach", "drive", "runs_root", "run_dir", "scenario"})

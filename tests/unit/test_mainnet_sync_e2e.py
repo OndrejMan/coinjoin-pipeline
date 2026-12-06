@@ -43,7 +43,7 @@ def test_generated_configuration_obeys_the_production_sync_contract(tmp_path, mo
     assert config.mainnet.target_height == target
     assert config.mainnet.scan_start_height == (None if mode == "mainnet" else 1)
     assert config.mainnet.state_uri == "s3://local-mainnet-sync/sync"
-    assert config.pbs.blocksci_image == str(tmp_path / "images/blocksci.sif")
+    assert config.images.blocksci == str(tmp_path / "images/blocksci.sif")
     assert all(getattr(config.pbs, stage).configured for stage in mainnet_sync.SYNC_STAGES)
 
 

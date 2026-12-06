@@ -149,7 +149,7 @@ class S3StageRunner:
     def _mappings(self, stage: StagePlan) -> None:
         script = render_mappings_s3_pbs(
             target=self.target,
-            enumerator_image=pbs_image(self.args, "mappings_enumerator"),
+            enumerator_image=pbs_image(self.args, "mappings"),
             sake_image=pbs_image(self.args, "sake"),
             settings=self.args.mappings,
             resources=stage_pbs_resources(self.args, "mappings"),

@@ -244,9 +244,9 @@ if [[ -n "${PBS_BLOCKSCI_LOCAL_IMAGE}" ]]; then
   mkdir -p "${WORK_ROOT}/pbs-images"
   docker save "${PBS_BLOCKSCI_LOCAL_IMAGE}" -o "${WORK_ROOT}/pbs-images/blocksci.tar"
   chmod 0644 "${WORK_ROOT}/pbs-images/blocksci.tar"
-  PBS_IMAGE_ARGS=("pbs.blocksci_image=docker-archive:${WORK_ROOT}/pbs-images/blocksci.tar")
+  PBS_IMAGE_ARGS=("images.blocksci=docker-archive:${WORK_ROOT}/pbs-images/blocksci.tar")
 else
-  PBS_IMAGE_ARGS=("pbs.blocksci_image=${BLOCKSCI_IMAGE}")
+  PBS_IMAGE_ARGS=("images.blocksci=${BLOCKSCI_IMAGE}")
 fi
 
 export PBS_CLIENT_WORKDIR="${WORK_ROOT}" EMULATION_LOGS_DIR="${LOGS_ROOT}"

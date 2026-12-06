@@ -59,8 +59,8 @@ def configuration(work: Path, endpoint: str, run: str, mode: str, target: int) -
             "index_dir": str(work / "index"),
             "index_backup_uri": "s3://local-mainnet-sync/index",
         },
+        "images": {"blocksci": str(work / "images/blocksci.sif")},
         "pbs": {
-            "blocksci_image": str(work / "images/blocksci.sif"),
             "restore": {
                 "ncpus": 1,
                 "mem": "2gb",

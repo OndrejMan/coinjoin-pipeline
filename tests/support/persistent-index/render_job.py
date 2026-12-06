@@ -112,7 +112,7 @@ def main() -> int:
                     "coinjoin_type": "wasabi2",
                     "min_input_count": 15,
                     "blocksci.pin_height": args.pin_height,
-                    "pbs.image": common["image"],
+                    "images.blocksci": common["image"],
                 }
             )
             script = templates_s3.render_blocksci_analyze_s3_pbs(
@@ -128,7 +128,7 @@ def main() -> int:
                     "coinjoin_type": "wasabi2",
                     "min_input_count": 15,
                     "blocksci.pin_height": args.pin_height,
-                    "pbs.image": common["image"],
+                    "images.blocksci": common["image"],
                 }
             )
             script = templates_s3.render_blocksci_analyze_s3_pbs(

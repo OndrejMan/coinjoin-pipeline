@@ -101,7 +101,7 @@ SECTIONS = {
         "Run one upstream program instead of the default baseline; see docs/coinjoin-analysis-operations.md.",
     ),
     "pbs": (
-        "PBS resources and images",
+        "PBS resources",
         "A stage's pbs.<stage>.* value overrides the shared pbs.* fallback, which overrides the stage's default.",
     ),
     "mainnet": ("mainnet-sync", "Only for action mainnet-sync; see docs/mainnet-synchronization.md."),
@@ -232,7 +232,6 @@ HELP = {
     ),
     "blocksci.dumplings_dir": "notebook task over an index read in place: Scanner/ read in place, seen at /mnt/dumplings",
     "blocksci.storage_report_uri": "with blocksci.restore_index: S3 object receiving the kept copy's size",
-    "pbs.image": "Singularity image of every PBS stage without its own pbs.*_image",
     "coinjoin_analysis.actions": "program operation (repeatable)",
     "coinjoin_analysis.target_paths": "program target path (repeatable)",
     "coinjoin_analysis.input_uri": "S3 input of the program (pbs-from-s3)",
@@ -303,12 +302,11 @@ HELP = {
         "update_txids_with_wabisator: coordinator mapping to update (default: the image's txid_coord.json)"
     ),
     **{
-        f"images.{component}": f"{component.replace('_', '-')} image (also ${variable})"
+        f"images.{component}": (
+            f"{component.replace('_', '-')} image (also ${variable})"
+            + ("" if component == "emulator" else "; a PBS job also takes a Singularity reference or a .sif file")
+        )
         for component, variable in IMAGE_ENVIRONMENT.items()
-    },
-    **{
-        f"pbs.{component}_image": f"Singularity image of the {component.replace('_', '-')} PBS stage"
-        for component in ("blocksci", "coinjoin_analysis", "mappings_enumerator", "sake")
     },
     **{
         f"pbs.{name}": f"shared fallback {name.replace('_', '-')} of every PBS stage"

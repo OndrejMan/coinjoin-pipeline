@@ -39,8 +39,6 @@ MAINNET_SYNC_OPTIONS = frozenset(
         "pbs.scratch",
         "pbs.scratch_type",
         "pbs.walltime",
-        "pbs.image",
-        "pbs.blocksci_image",
     }
 )
 # Read only for the CoinJoin Explorer baseline (mainnet.explorer_run_id).
@@ -50,7 +48,6 @@ EXPLORER_OPTIONS = frozenset(
         "explorer_uri",
         "explorer_source",
         "images.coinjoin_analysis",
-        "pbs.coinjoin_analysis_image",
     }
 )
 

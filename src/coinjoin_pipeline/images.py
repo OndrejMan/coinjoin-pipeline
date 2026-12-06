@@ -52,6 +52,23 @@ LOCAL_IMAGES = {
     "mappings": "coinjoin-mappings-enumerator:local",
     "sake": "coinjoin-mappings-sake:local",
 }
+# The analyzers run only under Apptainer on PBS, so their images also take what Apptainer
+# takes besides a registry reference: a transport, a path or a .sif file. The emulator runs
+# on Kubernetes and stays a registry reference.
+PBS_COMPONENTS = frozenset({"coinjoin_analysis", "blocksci", "mappings", "sake"})
+IMAGE_URI_SCHEMES = (
+    "docker://",
+    "docker-archive:",
+    "docker-daemon:",
+    "oci:",
+    "oci-archive:",
+    "library://",
+    "shub://",
+    "oras://",
+    "http://",
+    "https://",
+    "file://",
+)
 IMAGE_ENVIRONMENT = {
     "emulator": "COINJOIN_EMULATOR_IMAGE",
     "coinjoin_analysis": "COINJOIN_ANALYSIS_IMAGE",
@@ -89,6 +106,16 @@ def validate_image(image: str) -> None:
         raise ValueError(f"invalid container image reference: {image!r}")
 
 
+def is_singularity_reference(image: str) -> bool:
+    """A reference only Apptainer understands: a transport, a path or an image file."""
+    return image.startswith(IMAGE_URI_SCHEMES + ("/", "./", "../")) or image.endswith((".sif", ".simg"))
+
+
+def with_singularity_scheme(image: str) -> str:
+    """Prefix registry references while preserving transports and local images."""
+    return image if is_singularity_reference(image) else f"docker://{image}"
+
+
 def resolve_images(
     version: str | None,
     overrides: dict[str, str | None],
@@ -103,7 +130,8 @@ def resolve_images(
     for component, name in image_names(registry).items():
         override = overrides.get(component) or os.environ.get(IMAGE_ENVIRONMENT[component])
         if override:
-            validate_image(override)
+            if not (component in PBS_COMPONENTS and is_singularity_reference(override)):
+                validate_image(override)
             resolved[component] = override
         else:
             resolved[component] = LOCAL_IMAGES[component] if local else f"{name}:{effective_version}"

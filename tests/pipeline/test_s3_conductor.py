@@ -67,7 +67,7 @@ def test_the_bundled_experiment_carries_what_the_file_set_and_what_the_launcher_
     # Resolved here, so the node's environment cannot name other images.
     assert experiment["images"]["emulator"] == args.images.emulator
     assert experiment["images"]["unified_report"] == args.images.unified_report
-    assert experiment["pbs"]["blocksci_image"] == args.pbs.blocksci_image
+    assert experiment["images"]["blocksci"] == args.images.blocksci
     # What the bundle holds decodes to the same run as the launcher's configuration.
     decoded = RunContext.prepare(PipelineConfiguration.from_mapping(experiment)).config
     assert decoded.images == args.images

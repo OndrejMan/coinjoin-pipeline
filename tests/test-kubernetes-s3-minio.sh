@@ -280,11 +280,11 @@ docker tag "${UPLOADER_IMAGE}" "${K3D_UPLOADER_IMAGE}"
 docker tag "${COINJOIN_EMULATOR_SOURCE_IMAGE}" "${K3D_COINJOIN_EMULATOR_IMAGE}"
 
 if [[ -n "${PBS_BLOCKSCI_LOCAL_IMAGE}" ]]; then
-  export_pbs_docker_archive "${PBS_BLOCKSCI_LOCAL_IMAGE}" blocksci pbs.blocksci_image
+  export_pbs_docker_archive "${PBS_BLOCKSCI_LOCAL_IMAGE}" blocksci images.blocksci
 fi
 if [[ -n "${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE}" ]]; then
   export_pbs_docker_archive \
-    "${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE}" coinjoin-analysis pbs.coinjoin_analysis_image
+    "${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE}" coinjoin-analysis images.coinjoin_analysis
 fi
 if (( DUMPLINGS_STAGE )); then
   export_pbs_docker_archive "${PBS_DUMPLINGS_LOCAL_IMAGE}" dumplings dumplings.image

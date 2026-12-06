@@ -5,7 +5,7 @@
 # docker-archive reference.
 #
 #   source tests/support/pbs-images.sh
-#   export_pbs_docker_archive <image> <archive name> <YAML key, e.g. pbs.blocksci_image>
+#   export_pbs_docker_archive <image> <archive name> <YAML key, e.g. images.blocksci>
 #
 # The caller sets WORK_ROOT and PBS_IMAGE_ARGS=(); each call appends KEY=reference
 # for tests/support/experiment.py to PBS_IMAGE_ARGS.

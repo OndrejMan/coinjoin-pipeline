@@ -6,15 +6,11 @@ from config_support import configuration
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pipeline"))
 
-from coinjoin_pipeline.execution.pbs_settings import (
-    pbs_image,
-    stage_pbs_resources,
-    with_singularity_scheme,
-)
+from coinjoin_pipeline.execution.pbs_settings import pbs_image, stage_pbs_resources
+from coinjoin_pipeline.images import with_singularity_scheme
 
 
 # The default image comes from RunContext (images.blocksci), covered by the registry test below.
-@pytest.mark.parametrize("option", ["pbs.blocksci_image", "pbs.image"])
 @pytest.mark.parametrize(
     "reference,expected",
     [
@@ -30,15 +26,10 @@ from coinjoin_pipeline.execution.pbs_settings import (
         ("blocksci.sif", "blocksci.sif"),
     ],
 )
-def test_pbs_image_normalizes_registry_references_only(option, reference, expected):
-    args = configuration({option: reference})
+def test_pbs_image_normalizes_registry_references_only(reference, expected):
+    args = configuration({"images.blocksci": reference})
     assert pbs_image(args, "blocksci") == expected
     assert with_singularity_scheme(reference) == expected
-
-
-def test_stage_image_override_takes_precedence():
-    args = configuration({"pbs.image": "shared:tag", "pbs.blocksci_image": "stage:tag"})
-    assert pbs_image(args, "blocksci") == "docker://stage:tag"
 
 
 def test_scratch_type_defaults_to_ssd_with_stage_override_before_shared():
