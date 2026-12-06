@@ -17,6 +17,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -44,6 +45,10 @@ JsonObject = dict
 
 # How long an offline Core must keep the same tip before Dumplings pins its height.
 CORE_SETTLE_SECONDS = 10
+# How often ResourceSampler records the job's memory besides every progress report.
+SAMPLE_SECONDS = 30
+# The processes whose own memory the sampler records, by their /proc name.
+SAMPLED_PROCESSES = ("bitcoind", "dotnet")
 
 
 class PbsResources(TypedDict):
@@ -165,6 +170,168 @@ def scanner_complete(scanner: Path, height: int) -> None:
         raise ValueError("Dumplings checkpoint has no matching chain anchor")
 
 
+def cgroup_memory(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sys/fs/cgroup")) -> dict[str, int]:
+    """This job's cgroup memory: anon (without the page cache PBS's mem counts), file and limit.
+
+    cgroup v1 names the memory controller on its own line; v2 has the single line ``0::``.
+    Missing values are left out, so a job outside a memory cgroup reports nothing.
+    """
+    try:
+        lines = proc.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    paths: dict[str, str] = {}
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) == 3:
+            for controller in parts[1].split(",") if parts[1] else [""]:
+                paths[controller] = parts[2]
+    if "memory" in paths:
+        directory = root / "memory" / paths["memory"].lstrip("/")
+        keys, limit = {"total_rss": "anon", "total_cache": "file"}, "memory.limit_in_bytes"
+    elif "" in paths:
+        directory = root / paths[""].lstrip("/")
+        keys, limit = {"anon": "anon", "file": "file"}, "memory.max"
+    else:
+        return {}
+    values: dict[str, int] = {}
+    try:
+        for row in (directory / "memory.stat").read_text(encoding="utf-8").splitlines():
+            name, _, value = row.partition(" ")
+            if name in keys:
+                values[keys[name]] = int(value)
+    except (OSError, ValueError):
+        return {}
+    try:
+        text = (directory / limit).read_text(encoding="utf-8").strip()
+        if text.isdigit():
+            values["limit"] = int(text)
+    except OSError:
+        pass
+    return values
+
+
+def cgroup_anon_bytes(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sys/fs/cgroup")) -> int | None:
+    """Anonymous memory of this job's cgroup, without the page cache that PBS's mem counts."""
+    return cgroup_memory(proc, root).get("anon")
+
+
+def process_memory(
+    names: Sequence[str] = SAMPLED_PROCESSES, proc: Path = Path("/proc"), root: int | None = None
+) -> dict[str, dict[str, int]]:
+    """RssAnon and RssFile in bytes, summed over this job's processes of each name.
+
+    Only descendants of ``root`` (this worker by default) count: a PBS node runs other jobs,
+    which may run a bitcoind or a Dumplings of their own.
+    """
+    root = os.getpid() if root is None else root
+    parents: dict[int, int] = {}
+    candidates: list[tuple[int, str, dict[str, str]]] = []
+    for status in proc.glob("[0-9]*/status"):
+        try:
+            fields = dict(
+                line.split(":", 1) for line in status.read_text(encoding="utf-8").splitlines() if ":" in line
+            )
+            pid, parent = int(status.parent.name), int(fields.get("PPid", "0").strip() or 0)
+        except (OSError, ValueError):
+            continue
+        parents[pid] = parent
+        name = fields.get("Name", "").strip()
+        if name in names:
+            candidates.append((pid, name, fields))
+
+    def descends(pid: int) -> bool:
+        seen = set()
+        while pid not in seen and pid > 1:
+            if pid == root:
+                return True
+            seen.add(pid)
+            pid = parents.get(pid, 0)
+        return False
+
+    totals: dict[str, dict[str, int]] = {}
+    for pid, name, fields in candidates:
+        if not descends(pid):
+            continue
+        entry = totals.setdefault(name, {"rss_anon": 0, "rss_file": 0, "processes": 0})
+        entry["processes"] += 1
+        for key, field in (("rss_anon", "RssAnon"), ("rss_file", "RssFile")):
+            value = fields.get(field, "").split()
+            if value and value[0].isdigit():
+                entry[key] += int(value[0]) * 1024
+    return totals
+
+
+class ResourceSampler:
+    """Record the job's memory: the cgroup's and Core's and Dumplings' own.
+
+    It samples every SAMPLE_SECONDS and at every progress report, so a short phase is measured
+    too. One JSON line per sample goes to ``resources.jsonl`` beside the component logs, with
+    the job's phase and the heights it last reported; the peaks per phase go into its progress
+    (``memory_peaks``). PBS's mem counts the page cache as well and overstates the need.
+    """
+
+    def __init__(self, worker: Worker, interval: float = SAMPLE_SECONDS) -> None:
+        self.worker = worker
+        self.interval = interval
+        self.peaks: dict[str, dict[str, int]] = {}
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, name="resource-sampler", daemon=True)
+        self.lock = threading.Lock()
+
+    def sample(self) -> JsonObject:
+        worker = self.worker
+        record: JsonObject = {
+            "t": utc_now(),
+            "phase": worker.phase,
+            "height": worker.last_height,
+            "cgroup": cgroup_memory(),
+            "processes": process_memory(),
+        }
+        try:
+            record["dumplings_height"] = int((worker.dumps / "Scanner/LastProcessedBlockHeight.txt").read_text())
+        except (OSError, ValueError):
+            pass
+        values = {f"cgroup_{key}": value for key, value in record["cgroup"].items() if key != "limit"}
+        for name, entry in record["processes"].items():
+            values[f"{name}_rss_anon"] = entry["rss_anon"]
+            values[f"{name}_rss_file"] = entry["rss_file"]
+        with self.lock:
+            peaks = self.peaks.setdefault(worker.phase or "start", {})
+            for key, value in values.items():
+                peaks[key] = max(peaks.get(key, 0), value)
+        return record
+
+    def record(self) -> None:
+        """Take one sample and append it to resources.jsonl; a failure is only reported."""
+        try:
+            record = self.sample()
+            with self.lock:
+                self.worker.logs.mkdir(parents=True, exist_ok=True)
+                with (self.worker.logs / "resources.jsonl").open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(record) + "\n")
+        except OSError as error:
+            print(f"Resource sample failed: {error}", file=sys.stderr, flush=True)
+
+    def run(self) -> None:
+        while True:
+            self.record()
+            if self.stop.wait(self.interval):
+                return
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def close(self) -> None:
+        self.stop.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=10)
+
+    def snapshot(self) -> dict[str, dict[str, int]]:
+        with self.lock:
+            return {phase: dict(values) for phase, values in self.peaks.items()}
+
+
 @contextmanager
 def stopped_core(datadir: Path) -> Iterator[None]:
     # A running Core holds a POSIX write lock on .lock: the shared lock fails while one
@@ -241,6 +408,10 @@ class Worker:
         self.port: int | None = None
         self.stage = ""
         self.container = find_runtime()
+        # What the last progress report said, for the resource samples.
+        self.phase = ""
+        self.last_height: object = None
+        self.sampler: ResourceSampler | None = None
 
     def publish_json(self, uri: str, value: object) -> None:
         path = self.work / "publish.json"
@@ -256,6 +427,12 @@ class Worker:
         **extra: object,
     ) -> None:
         percent = None if total is None or current is None or total <= 0 else round(min(100, 100 * current / total), 2)
+        self.phase = phase
+        self.last_height = extra.get("height", self.last_height)
+        if self.sampler is not None:
+            # Every report samples too, so a phase shorter than the interval is measured.
+            self.sampler.record()
+            extra = {**extra, "memory_peaks": self.sampler.snapshot()}
         value = {
             "run_id": self.run_id,
             "stage": self.stage,
@@ -747,5 +924,5 @@ class Worker:
             print(f"Storage report failed: {error}", file=sys.stderr)
 
     def publish_logs(self) -> None:
-        for path in sorted(self.logs.glob("*.log")):
+        for path in sorted((*self.logs.glob("*.log"), *self.logs.glob("*.jsonl"))):
             self.storage.copy(path, f"{self.remote}/logs/{self.run_id}/{path.name}")

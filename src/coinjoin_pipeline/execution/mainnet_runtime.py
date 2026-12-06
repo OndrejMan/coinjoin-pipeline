@@ -19,7 +19,7 @@ from pathlib import Path
 from exporters.artifact_paths import pbs_marker
 
 from coinjoin_pipeline.execution.mainnet_jobs import blocksci, checkpoint, clear, pack, producer, restore
-from coinjoin_pipeline.execution.mainnet_worker import Worker, atomic_json, read_json
+from coinjoin_pipeline.execution.mainnet_worker import ResourceSampler, Worker, atomic_json, read_json
 from coinjoin_pipeline.execution.pbs.index_store import IndexStore
 
 JOBS: dict[str, Callable[[Worker], None]] = {
@@ -93,6 +93,8 @@ def main(argv: list[str] | None = None) -> None:
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    worker.sampler = ResourceSampler(worker)
+    worker.sampler.start()
     # Fail at once on an active notebook or index job instead of holding an allocation waiting.
     index = IndexStore(worker.c["index_dir"], None, lock_seconds=worker.c.get("index_lock_seconds", 0), poll_seconds=1)
     try:
@@ -107,6 +109,7 @@ def main(argv: list[str] | None = None) -> None:
         raise
     finally:
         index.unlock()
+        worker.sampler.close()
         try:
             worker.cleanup()
             worker.run.mkdir(parents=True, exist_ok=True)

@@ -32,6 +32,7 @@ from coinjoin_pipeline.execution.mainnet_worker import (
     JsonObject,
     Worker,
     atomic_json,
+    cgroup_anon_bytes,
     file_sizes,
     is_count,
     is_sha256,
@@ -644,37 +645,6 @@ def parse_progress(worker: Worker) -> None:
         100 if matches else None,
         detail=matches[-1][1].strip() if matches else None,
     )
-
-
-def cgroup_anon_bytes(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sys/fs/cgroup")) -> int | None:
-    """Anonymous memory of this job's cgroup, without the page cache that PBS's mem counts.
-
-    cgroup v1 names the memory controller on its own line; v2 has the single line ``0::``.
-    """
-    try:
-        lines = proc.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
-    paths: dict[str, str] = {}
-    for line in lines:
-        parts = line.split(":", 2)
-        if len(parts) == 3:
-            for controller in parts[1].split(",") if parts[1] else [""]:
-                paths[controller] = parts[2]
-    if "memory" in paths:
-        stat, key = root / "memory" / paths["memory"].lstrip("/") / "memory.stat", "total_rss"
-    elif "" in paths:
-        stat, key = root / paths[""].lstrip("/") / "memory.stat", "anon"
-    else:
-        return None
-    try:
-        for row in stat.read_text(encoding="utf-8").splitlines():
-            name, _, value = row.partition(" ")
-            if name == key:
-                return int(value)
-    except (OSError, ValueError):
-        return None
-    return None
 
 
 def blocksci(worker: Worker) -> None:
