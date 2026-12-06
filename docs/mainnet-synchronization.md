@@ -38,11 +38,12 @@ For a short mainnet test below height 100000, pruning is skipped because Core do
 allow it yet; indexing and the backup continue and keep every block.
 This option also requires a newly built Dumplings with `--frozen-height`.
 
-## Six jobs
+## Jobs
 
-The synchronization submits six jobs chained with `afterok`: `mainnet-restore` →
-`mainnet-producer` → `mainnet-blocksci` → `mainnet-checkpoint` → `mainnet-pack` →
-`mainnet-clear`. All but `mainnet-pack` take and release the dataset lock themselves.
+The synchronization submits up to seven jobs chained with `afterok`: `mainnet-restore` →
+`mainnet-reindex` (only in a reanalysis, `mainnet.rebuild`) → `mainnet-producer` →
+`mainnet-blocksci` → `mainnet-checkpoint` → `mainnet-pack` → `mainnet-clear` (only with
+`mainnet.clear_after_sync`). All but `mainnet-pack` take and release the dataset lock themselves.
 When one fails, PBS cancels the ones that depend on it. The synchronization is complete
 with the checkpoint's final `done.json` already; a failure of `mainnet-pack` or
 `mainnet-clear` does not change that and shows in the Lab only on that job.
@@ -104,18 +105,54 @@ object as the archived copy. Each file takes its place once it checks out, so a 
 loses only the files in flight. The multijob must have room for the files and Core's undo
 data (a sixth more). Before the first file it writes `<root>/core-reindex.json`.
 
-With that marker the producer first runs Core offline with `-reindex
--stopafterblockimport`: Core rebuilds its block index and chainstate from the files and
-exits by itself, and only a clean exit removes the marker. Then it continues as usual.
-In prune mode `-reindex` deletes every block file after a gap in the numbering, so the
-producer refuses to reindex until the files run from `blk00000.dat` without one.
-With every block file on disk `require_complete_dataset` accepts a missing Scanner or
-index: Dumplings scans from `scan_start_height` and the BlockSci job parses the whole
-history (`generate-config`). The checkpoint backs both up and prunes again; the pack job
-finds nothing new. One step of the whole mainnet does not fit the default walltimes
-(reindex, a full Dumplings scan and a full parse): a producer killed after the reindex
-continues the scan in the next synchronization, and the parse takes the BlockSci job's
-resources (`MAINNET_SYNC_RESOURCES`).
+With that marker the `mainnet-reindex` job (8 CPU, 32 GB, 48 h; `pbs.reindex`) runs Core
+offline with `-reindex -stopafterblockimport` and three quarters of its memory as
+`-dbcache`: Core rebuilds its block index, chainstate and undo data from the files and exits
+by itself. The job then starts Core offline once more, checks that the chain holds the last
+generation's block (the height and hash of `current-ready.json`, else of the Core
+checkpoint), removes the marker and reports the duration, CPU time and memory in
+`reindex.json`. In prune mode `-reindex` deletes every block file after a gap in the
+numbering, so it refuses to reindex until the files run from `blk00000.dat` without one.
+The job is submitted only with `mainnet.rebuild`, so an ordinary synchronization never
+waits for its large slot; without a marker it ends at once (`skipped`). A producer that
+finds the marker stops before Core starts and asks to run the synchronization again as a
+reanalysis. With every block file on disk `require_complete_dataset` accepts a missing
+Scanner or index: Dumplings scans from `scan_start_height` and the BlockSci job parses the
+whole history (`generate-config`). The checkpoint backs both up and prunes again; the pack
+job finds nothing new.
+
+### Reanalysis: `mainnet.rebuild`
+
+`mainnet.rebuild: [dumplings, index]` (or one of them; Lab: **Reanalysis: build again** on
+the synchronization card, MCP `synchronization_rebuild`) builds those parts again from the
+archived blocks:
+
+1. `mainnet-restore` deletes them from the multijob under its locks and does not refill them
+   from S3; their old backups stay until this run's checkpoint replaces them, so a failed
+   reanalysis loses nothing. With an empty multijob it first restores Core and the other
+   parts. Then it brings the pruned block files back from the archive (above) and writes
+   `rebuilt-from-archive`.
+2. `mainnet-reindex` reindexes Core.
+3. `mainnet-producer` synchronizes Core like any synchronization, up to `target_height` or
+   the tip, and Dumplings scans from its first height.
+4. `mainnet-blocksci` parses the whole chain when the index is rebuilt, otherwise it only
+   adds the new blocks.
+5. `mainnet-checkpoint` replaces the backups and prunes again.
+
+A whole-chain rebuild needs more than an incremental synchronization: the archive (570 GB
+packed, 790 GB unpacked) took 45–62 min with 4 CPUs, BlockSci parsed the chain from scratch
+in 28.6 h with 4 CPUs and 128 GiB (96 GiB died at the end). The Lab therefore raises the
+restore job to 8 CPUs, the reindex job to 8 CPUs, 32 GiB and 48 h, the producer to 32 GiB and
+96 h for Dumplings and the BlockSci job to 4 CPUs, 160 GiB and 72 h for the index. The
+multijob holds about 920 GB more (blocks and undo data) until the checkpoint prunes again.
+
+### Memory of every job
+
+Every mainnet job samples its memory every 30 s and at every progress report into
+`logs/resources.jsonl`: the cgroup's anonymous memory and page cache, `RssAnon` and
+`RssFile` of `bitcoind` and `dotnet` (Dumplings), with the phase and height. The peaks per
+phase are in the job's progress (`memory_peaks`). PBS's `mem` counts the page cache of the
+mapped files as well and overstates the need, so size jobs by these peaks.
 
 `mainnet-producer` first checks that the dataset is complete: Core chainstate and blocks,
 `archive-state/`, the Scanner height and the index's `config.json`.

@@ -26,7 +26,7 @@ cjp run FILE.yaml [options]   |   cjp <utility> ...
   → execution.orchestrator (same process)
        ├─ Kubernetes → S3 → PBS stage graph            (orchestrator.py, s3_*.py)
        │    full-run, emulate, pbs-from-s3
-       └─ mainnet-sync: six chained PBS jobs            (mainnet_sync.py)
+       └─ mainnet-sync: up to seven chained PBS jobs     (mainnet_sync.py)
 ```
 
 The host CLI and the orchestration are one Python process. The heavy work runs
@@ -140,14 +140,14 @@ PBS, on the frontend:
 | Values interpolated into a job script or its `#PBS` directives | `execution/pbs/validation.py` |
 | Standalone coinjoin-analysis commands: CLI arguments and input rules | `execution/coinjoin_tools.py` |
 | Mainnet synchronization: which settings a run accepts | `execution/mainnet_sync_rules.py` |
-| Mainnet synchronization: rendering and submission of the six jobs | `execution/mainnet_sync.py` |
+| Mainnet synchronization: rendering and submission of the up to seven jobs | `execution/mainnet_sync.py` |
 
 PBS, on the compute node (shipped modules, standard library only, Python 3.8):
 
 | Responsibility | Owner |
 |---|---|
 | Every S3 PBS job (shell only writes and starts it): entry, job frame, settings types, jobs | `execution/pbs/stage_runtime.py`, `stage.py`, `stage_settings.py`, `analyzer_jobs.py`, `blocksci_jobs.py` (index writers), `blocksci_analysis_jobs.py` (index reader), `blocksci_index.py` (what both share) |
-| Mainnet synchronization jobs on the node: entry, the six jobs, their shared dataset/Core/Dumplings services | `execution/mainnet_runtime.py`, `mainnet_jobs.py`, `mainnet_worker.py` (rendered by `mainnet_sync.py`) |
+| Mainnet synchronization jobs on the node: entry, the seven jobs, their shared dataset/Core/Dumplings services | `execution/mainnet_runtime.py`, `mainnet_jobs.py`, `mainnet_worker.py` (rendered by `mainnet_sync.py`) |
 | Apptainer/Singularity on the node: runtime, `exec` command line, binds of multijob aliases | `execution/pbs/apptainer.py` (S3 stages and mainnet jobs alike) |
 | Persistent index lock, completeness, backup and restore; the index manifest every parse and update records | `execution/pbs/index_store.py` (`IndexStore`, `index_manifest`) |
 | Selecting and verifying bitcoin-block-archive files for a parse or update | `execution/block_archive.py` |
@@ -575,10 +575,11 @@ The pipeline itself is published as
 ## Mainnet synchronization
 
 `mainnet-sync` is the second consumer of the PBS layer and shares no data with
-the emulation runs. `mainnet_sync.submit_sync` submits up to six jobs, each
-`afterok` the previous one: `mainnet-restore`, `-producer` (Bitcoin Core and
-Dumplings), `-blocksci`, `-checkpoint`, `-pack` and, only with `mainnet.clear_after_sync: true`,
-`-clear`.
+the emulation runs. `mainnet_sync.submit_sync` submits up to seven jobs, each
+`afterok` the previous one: `mainnet-restore`, `-reindex` (Bitcoin Core's reindex, only with
+`mainnet.rebuild`, a reanalysis), `-producer` (Bitcoin Core and Dumplings), `-blocksci`,
+`-checkpoint`, `-pack` and, only with `mainnet.clear_after_sync: true`, `-clear`. Every job
+records its memory (`mainnet_worker.ResourceSampler`).
 They ship `MAINNET_RUNTIME_MODULES` the same way as the S3 stages, work in place
 on one multijob scratch, and keep single backups in S3 in the format of
 `s5client.py`. Submission records every job ID at once and rolls back a partial
