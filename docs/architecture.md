@@ -58,9 +58,11 @@ directly. The `provided` field set distinguishes explicit values from defaults,
 and every validation message names a setting by its YAML path.
 
 `context.py` resolves run ID, output root and image selection, and restores
-environment, bytecode policy, signal handlers and locks after execution. For
-`full-run` and `emulate` the host computes the run ID (`runs.run_id_for`) and
-exports it as `PIPELINE_RUN_ID`; `run_ids.py` holds the one rule a run ID must
+the bytecode policy, signal handlers and locks after execution. It exports nothing
+into the environment: every child of the command is `kubectl`, `s5cmd` or a PBS
+client, and a job gets its values in its script. For
+`full-run` and `emulate` the host computes the run ID (`runs.run_id_for`), which the
+emulator receives as `--run-id`; `run_ids.py` holds the one rule a run ID must
 satisfy, because every path, S3 prefix, Kubernetes name and PBS job is built
 from it. `cli.preflight_errors` reports option errors first and then, for a real
 run, what `doctor.py` finds missing: the host tools the action needs
@@ -133,7 +135,7 @@ PBS, on the frontend:
 
 | Responsibility | Owner |
 |---|---|
-| PBS submit, qdel, state probes; S3 job scripts | `execution/pbs/submission.py`, `renderers.py`, `analysis_modes.py`, `scripts.py`, `templates/`, `commands.py` |
+| PBS submit, qdel, state probes; the job scripts of the stages | `execution/pbs/submission.py`, `renderers.py`, `analysis_modes.py`, `scripts.py`, `templates/`, `commands.py` |
 | qstat transport and what a qstat state means (queued, running, terminal) to every client | `execution/pbs/status.py` (`job_details`, `job_phase`) |
 | Recorded PBS job IDs of a run (`.pbs/<stage>.jobid`) | `execution/pbs/submission.py` (`recorded_pbs_job_ids`) |
 | PBS resources and image references | `execution/pbs/defaults.py` (`DEFAULT_RESOURCES`), `execution/pbs_settings.py` |
@@ -142,7 +144,10 @@ PBS, on the frontend:
 | Mainnet synchronization: which settings a run accepts | `execution/mainnet_sync_rules.py` |
 | Mainnet synchronization: rendering and submission of the up to seven jobs | `execution/mainnet_sync.py` |
 
-PBS, on the compute node (shipped modules, standard library only, Python 3.8):
+PBS, on the compute node: the package `coinjoin_pipeline.node` (`src/coinjoin_pipeline/node/`).
+Every module a job ships lives there and nowhere else, keeps to the standard library and
+Python 3.8, and imports only that package and `exporters.artifact_paths`; the frontend
+imports them too, for what it shares with the jobs (the S3 client, the index lock):
 
 | Responsibility | Owner |
 |---|---|
@@ -185,7 +190,6 @@ Exporters (`pipeline/exporters/`, a standalone tree that never imports the host 
 | Agreement, divergences, detection and clustering metrics | `comparison.py` |
 | Pool liquidity of an emulated run | `liquidity.py` |
 | Image provenance and BlockSci's view of the exported targets | `integration_diagnostics.py` |
-| Container image inspection shared by the host and standalone exporters | `image_provenance.py` |
 | Report manifest: input hashes, images, reproducibility diff | `manifest.py` |
 | Report assembly and presentation | `cli.py`, `report_builder.py`, `markdown_report.py`, `report_types.py` |
 | Python explanations of the BlockSci detector rules | `heuristics.py` |
@@ -466,9 +470,11 @@ own prefix, so every stage of a run uses the tree its first stage staged.
 partial tree instead of mixing versions.
 
 The modules a job ships (`scripts.STAGE_RUNTIME_MODULES`,
-`mainnet_sync.MAINNET_RUNTIME_MODULES` and the extra helpers) are linted as
-Python 3.8 through ruff's `per-file-target-version`;
-`tests/unit/test_shipped_modules.py` fails when a shipped module is missing there.
+`mainnet_sync.MAINNET_RUNTIME_MODULES` and the extra helpers) all live in
+`src/coinjoin_pipeline/node/`, which ruff lints as Python 3.8 with one
+`per-file-target-version` rule. `tests/unit/test_shipped_modules.py` fails when a job
+ships a module from elsewhere, and when a module of that package imports anything but the
+standard library, the package itself and `exporters.artifact_paths`.
 
 ## One analyzer/report flow
 
@@ -552,16 +558,21 @@ lookups/coordinator refresh in mainnet.
 
 Each component image is its explicit option, else its environment variable, else
 the `--local-build` tag, else the release tag `--version`, in the configured
-registry (`images.resolve_images`). The uploader and the report image are not
+registry (`images.resolve_images`). `images.*` is the only place that names them: the
+analyzers run only under Apptainer on PBS, so `images.blocksci`, `.coinjoin_analysis`,
+`.mappings` and `.sake` also take a Singularity reference or a `.sif` file, while
+`images.emulator` stays a registry reference for Kubernetes. The uploader and the report image are not
 versioned with the others: their references are committed in
 `container/uploader.image` and `container/unified-report.image`. A reference with
 a real transport (`docker-archive:`, `oras://`) is passed to Apptainer as it is;
-a registry reference gets the `docker://` prefix (`pbs_settings.py`).
+a registry reference gets the `docker://` prefix (`images.with_singularity_scheme`).
 
 On the S3 path nothing can inspect an image afterwards: the MetaCentrum frontend
 and PBS nodes have no Docker. `registry.py` therefore pins each tag to its current
 registry digest at submission, and the jobs run that `name@sha256:` reference, so
-the report reads the digest straight from it. `full-run` also pins the emulator and
+the report reads the digest straight from it. The report names the emulator by that
+digest and carries no source commit or command of its own: the command and the pipeline
+commit of each launch are in the run's `research_manifest.json`. `full-run` also pins the emulator and
 uploader of its Kubernetes Job. A separate `pbs-from-s3` does not know what the
 emulation ran, so it keeps those tags and the report flags their digests as missing.
 Index manifests keep the configured BlockSci name (`image_name` in

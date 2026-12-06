@@ -1,32 +1,21 @@
 # TODO
 
-## 1. Pin the dind image
+## 1. (done) Pin the dind image
 
-`pipeline/compose.yaml` pulls the floating `docker:29-dind` tag with `pull_policy: always`.
-A new 29.x image once changed the TCP API startup and broke the healthcheck (fixed with
-`--tls=false` and `start_period: 20s`). Pin it to a digest or a specific minor so the same
-class of surprise cannot return. Docker 29 still warns that the unauthenticated API will
-become a hard failure.
+The Compose file this was about went with the local Docker path on 2026-12-05.
 
 ## 2. Decided against, for now (2026-10-03)
 
-The run-directory layout work and the experimental-path simplification are done
-(`artifact_paths.py`, hashed report inputs, tri-state stage status, typed run
-manifest; configuration-typed `compose_env`/`run_script`/`run_kubernetes_emulation`,
-shared graph nodes, in-cluster scripts as `.sh` files). These were left on purpose:
-
 - BlockSci modes `script`, `notebook`, `reusable`, `cached` stay: no functionality is
   removed (user decision 2026-10-03).
-- Local and S3 graphs stay separate builders sharing their report/mappings nodes;
-  one builder would change the local serial order.
-- `RunContext.activate()` still hands settings to Compose, the shell scripts and the
-  emulator subprocess through the process environment, because that is how those
-  children read them; passing a dict around would only move where it is built.
-- Every S3 PBS job runs one Python stage worker (`node/stage_runtime.py`); only
-  the mappings tools, the `coinjoin_statistics` workflow and the shared-storage jobs keep
-  `.sh` templates.
+- Every PBS job runs one Python stage worker (`node/stage_runtime.py`); only the mappings
+  tools and the `coinjoin_statistics` workflow keep `.sh` templates.
 - `exporters` stays the installed top-level package name: renaming it changes the
   staged S3 layout (`.pipeline/exporters/`) and every container mount.
+
+The other points of this list (separate local and S3 graph builders, the environment
+`RunContext.activate()` handed to Compose and the shell scripts) went with the local paths
+on 2026-12-05; the environment export itself was removed on 2026-12-06.
 
 ## 3. Incremental update from the S3 block archive
 
@@ -49,7 +38,7 @@ onwards for headers and each new block from its own `nFile`
 ## 5. Fixes hidden in the code that a rewrite must not lose
 
 - NFS lag grace cycle and liveness probe in the PBS marker protocol; the frontend never removes remote markers of a compute job.
-- `PIPELINE_RUN_ID` contract (minute-collision run-directory race between the CLI and the emulator); push emulator before pipeline.
+- The run ID contract (minute-collision run-directory race between the CLI and the emulator): the host computes the run ID and the emulator gets it as `--run-id`, never its own; push emulator before pipeline.
 - Fail-closed report (`report_status` accepts only an explicit `"ok"`), all-or-nothing producer labels, `ensure_staged_exporters` rejects a partial prefix.
 - JoinMarket k8s IRC 512-byte truncation and the `-blocksxor=0` node argument for BlockSci-readable regtest datadirs.
 - BlockSci import shadowing (never name a directory `blocksci` under exporters); `PYTHONDONTWRITEBYTECODE` so 3.14 bytecode does not reach S3.

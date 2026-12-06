@@ -7,12 +7,12 @@ side stay compatible.
 
 Every S3 job is `directives()` (`pbs/scripts.py`) and a few lines of shell that
 `render_python_stage` (`pbs/renderers.py`) writes: they put the worker's modules
-(`scripts.STAGE_RUNTIME_MODULES`: `pbs/stage_runtime.py`, the job modules
-`pbs/analyzer_jobs.py`, `pbs/blocksci_jobs.py` and `pbs/blocksci_analysis_jobs.py`
-with their shared `pbs/blocksci_index.py`, `pbs/stage.py`, `pbs/stage_settings.py`,
-`pbs/apptainer.py`, `node/s5client.py`, `pbs/index_store.py` and the run layout
+(`scripts.STAGE_RUNTIME_MODULES`, all in `src/coinjoin_pipeline/node/`:
+`stage_runtime.py`, the job modules `analyzer_jobs.py`, `blocksci_jobs.py` and
+`blocksci_analysis_jobs.py` with their shared `blocksci_index.py`, `stage.py`,
+`stage_settings.py`, `apptainer.py`, `s5client.py`, `index_store.py`, and the run layout
 `exporters/artifact_paths.py`), any helper the job needs
-(`node/block_archive.py`, `templates/blocksci_notebook.py`), a `settings.json`
+(`node/block_archive.py`, `node/blocksci_notebook.py`), a `settings.json`
 and a three-line `run.py` into `$SCRATCHDIR/.stage-runtime`, and run `python3 -s
 run.py settings.json` (Python 3.8 syntax, standard library only). Each module lands at
 its path below `src/`, or below `pipeline/` for the run layout, with empty package
@@ -343,20 +343,12 @@ on most MetaCentrum nodes); `$SCRATCHDIR` points at whichever PBS granted. The S
 `pbs.unified_report.*` settings use the same precedence over the shared
 fallback.
 
-## Frontend waiting (`wait_for_pbs_marker`)
+## How a wait reads PBS
 
-The frontend polls every `POLL_INTERVAL_SECONDS` (30 s):
-
-1. `failed` marker exists → raise `PBSError` (stage failed).
-2. `done` marker exists → stage finished successfully.
-3. Deadline exceeded → raise. The timeout is the stage walltime plus one hour
-   of queue margin (`pbs_wait_timeout`).
-4. If a job id is known, `qstat -x -f <jobid>` (or `qstat -f` where `-x` is
-   refused) is consulted as a fallback:
-   a terminal state (`C`/`F`) or a missing job without a marker means the job
-   ended without writing its marker, which is treated as a failure.
-
-Robustness rules:
+The wait over a shared run directory (`wait_for_pbs_marker`) went with the shared-storage
+path on 2026-12-05. The wait of the remaining path is `wait_for_s3_marker`, below; these
+rules of its PBS probe (`qstat -x -f <jobid>`, or `qstat -f` where `-x` is refused) hold
+for every client:
 
 - A non-zero `qstat` exit only counts as job death when stderr explicitly says
   the job is unknown/finished; any other failure (PBS server restart, network
@@ -365,9 +357,8 @@ Robustness rules:
   inconclusive like any other failure. Every client (marker waits, `status`,
   `watch`, overlap checks) maps a qstat state to queued, running or terminal through
   `pbs/status.job_phase`; only what an undocumented state means is left to each.
-- Markers are written to shared storage by the compute node, and NFS attribute
-  caching can briefly show a finished (`F`) job before its `done` marker is
-  visible; the frontend therefore waits one extra poll cycle after seeing a
+- A job can be reported finished (`F`) a moment before its `done` marker is
+  visible in the bucket; the frontend therefore waits one extra poll cycle after seeing a
   terminal state before declaring "ended without marker".
 
 ## S3 marker wait contract (`wait_for_s3_marker`)

@@ -458,7 +458,7 @@ workflows:
 - `images`: coordinated version/local-build selection and every component image
   override, including the separately versioned `uploader` and
   `unified_report` images;
-- `pbs`: shared and per-stage resources, PBS image overrides, the conductor job
+- `pbs`: shared and per-stage resources, the conductor job
   and unified-report resources;
 - top-level operational fields such as `action`, `runs_root`, `emulation_timeout`
   and `emulation_retries`.

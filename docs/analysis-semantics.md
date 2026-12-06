@@ -208,7 +208,7 @@ Every key is present in every report; one that does not apply is `null`.
 
 | Key | Content |
 |---|---|
-| `schema_version` | Report schema (`exporters/common.py` `SCHEMA_VERSION`). |
+| `schema_version` | Report schema (`exporters/common.py` `SCHEMA_VERSION`). Schema 3.3 dropped `run_manifest.execution.reproduction_command` and `run_manifest.source_commits`, which no PBS job could fill: the launch's command and pipeline commit are in `research_manifest.json`, the emulator is named by its image digest. |
 | `run` | Run ID, start time, scenario, CoinJoin type, BlockSci minimum input count, mode and network; the other detector parameters are in `run_manifest.detector`. |
 | `run_manifest`, `run_manifest_comparison` | Provenance (images and digests, detector, source commits, exporter tree hash, input hashes) and its diff against the report it replaced. |
 | `warnings` | `[{code, message}]`; today only `wasabi_production_threshold_zero_detections`: no Wasabi detections at regtest heights under the production input threshold. |

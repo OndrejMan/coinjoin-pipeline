@@ -18,7 +18,7 @@ Path mapping:
 - `bitcoinAnalysis` launcher, scenarios, builder, scripts, and tests → root.
 - `blocksciEmulatorAnalysis/client` → `pipeline/client`.
 - `blocksciEmulatorAnalysis/exporters` → `pipeline/exporters`.
-- Wrapper compose and lifecycle scripts → `pipeline/`.
+- Wrapper compose and lifecycle scripts → `pipeline/` (removed with the local paths on 2026-12-05).
 
 Later change (2026-10-02): `pipeline/client` moved to the importable package
 `src/coinjoin_pipeline/execution/`, and the interactive builder and generated
