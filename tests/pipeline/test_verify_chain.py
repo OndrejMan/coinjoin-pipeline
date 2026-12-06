@@ -11,8 +11,8 @@ import pytest
 
 from exporters import verify_chain
 from coinjoin_pipeline.execution.pbs.defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND
-from coinjoin_pipeline.execution.pbs.stage import Stage
-from coinjoin_pipeline.execution.pbs.blocksci_jobs import verify_chain as verify_stage_chain
+from coinjoin_pipeline.node.stage import Stage
+from coinjoin_pipeline.node.blocksci_jobs import verify_chain as verify_stage_chain
 
 HASH = "a" * 64
 

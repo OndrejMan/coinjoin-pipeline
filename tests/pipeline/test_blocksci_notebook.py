@@ -9,11 +9,11 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from coinjoin_pipeline.execution.pbs.templates import blocksci_notebook
+from coinjoin_pipeline.node import blocksci_notebook
 from coinjoin_pipeline.configuration import BlockSciConfiguration
 from coinjoin_pipeline.execution.pbs.analysis_modes import analysis_mode_settings
-from coinjoin_pipeline.execution.pbs.blocksci_analysis_jobs import analysis_output, notebook_control, publish_output
-from coinjoin_pipeline.storage.s5client import S5Error
+from coinjoin_pipeline.node.blocksci_analysis_jobs import analysis_output, notebook_control, publish_output
+from coinjoin_pipeline.node.s5client import S5Error
 
 
 def test_notebook_paths_use_submission_home_when_pbs_changes_home(tmp_path, monkeypatch):

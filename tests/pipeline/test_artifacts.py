@@ -93,15 +93,15 @@ def test_scrubbed_environment_drops_aws_variables_and_keeps_others() -> None:
 
 def test_s3_object_exists_distinguishes_absent_from_errors() -> None:
     marker = "s3://bucket/runs/run-1/.k8s/upload.done"
-    with mock.patch("coinjoin_pipeline.storage.s5client.subprocess.run", return_value=_listed(marker)):
+    with mock.patch("coinjoin_pipeline.node.s5client.subprocess.run", return_value=_listed(marker)):
         assert s3_object_exists(ACCESS, marker) is True
     with mock.patch(
-        "coinjoin_pipeline.storage.s5client.subprocess.run",
+        "coinjoin_pipeline.node.s5client.subprocess.run",
         return_value=_completed(1, 'ERROR "ls s3://...": no object found'),
     ):
         assert s3_object_exists(ACCESS, "s3://bucket/runs/run-1/.k8s/upload.done") is False
     with mock.patch(
-        "coinjoin_pipeline.storage.s5client.subprocess.run",
+        "coinjoin_pipeline.node.s5client.subprocess.run",
         return_value=_completed(1, "InvalidAccessKeyId"),
     ):
         with pytest.raises(ArtifactTransportError, match="InvalidAccessKeyId"):
@@ -111,12 +111,12 @@ def test_s3_object_exists_distinguishes_absent_from_errors() -> None:
 def test_s3_object_exists_ignores_longer_keys_that_ls_also_lists() -> None:
     # s5cmd 2.3 lists s3://b/k.old for "ls s3://b/k" and exits 0 when k itself is absent.
     marker = "s3://bucket/runs/run-1/.pbs/blocksci.done"
-    with mock.patch("coinjoin_pipeline.storage.s5client.subprocess.run", return_value=_listed(marker + ".old")):
+    with mock.patch("coinjoin_pipeline.node.s5client.subprocess.run", return_value=_listed(marker + ".old")):
         assert s3_object_exists(ACCESS, marker) is False
 
 
 def test_run_s5cmd_reports_missing_binary() -> None:
-    with mock.patch("coinjoin_pipeline.storage.s5client.subprocess.run", side_effect=FileNotFoundError):
+    with mock.patch("coinjoin_pipeline.node.s5client.subprocess.run", side_effect=FileNotFoundError):
         with pytest.raises(ArtifactTransportError, match="s5cmd is required"):
             run_s5cmd(ACCESS, "ls", "s3://bucket/key")
 
@@ -164,18 +164,18 @@ def test_upload_job_id_raises_on_a_failed_copy(tmp_path) -> None:
 
 def test_upload_file_reports_a_failed_and_an_unfinished_copy(tmp_path) -> None:
     uri = "s3://bucket/runs/run-1/research_manifest.json"
-    with mock.patch("coinjoin_pipeline.storage.s5client.subprocess.run", return_value=_completed(0)) as s5cmd:
+    with mock.patch("coinjoin_pipeline.node.s5client.subprocess.run", return_value=_completed(0)) as s5cmd:
         upload_s3_file(ACCESS, tmp_path / "research_manifest.json", uri, timeout=120)
     assert s5cmd.call_args.args[0][-3:] == ["cp", str(tmp_path / "research_manifest.json"), uri]
     assert s5cmd.call_args.kwargs["timeout"] == 120
     with (
-        mock.patch("coinjoin_pipeline.storage.s5client.subprocess.run", return_value=_completed(1, "AccessDenied")),
+        mock.patch("coinjoin_pipeline.node.s5client.subprocess.run", return_value=_completed(1, "AccessDenied")),
         pytest.raises(ArtifactTransportError, match="research_manifest.json failed.*AccessDenied"),
     ):
         upload_s3_file(ACCESS, tmp_path / "research_manifest.json", uri)
     with (
         mock.patch(
-            "coinjoin_pipeline.storage.s5client.subprocess.run", side_effect=subprocess.TimeoutExpired("s5cmd", 120)
+            "coinjoin_pipeline.node.s5client.subprocess.run", side_effect=subprocess.TimeoutExpired("s5cmd", 120)
         ),
         pytest.raises(ArtifactTransportError, match="did not finish in 120 s"),
     ):
@@ -184,10 +184,10 @@ def test_upload_file_reports_a_failed_and_an_unfinished_copy(tmp_path) -> None:
 
 def test_s3_json_reads_an_existing_object_only() -> None:
     uri = "s3://bucket/runs/run-1/research_manifest.json"
-    with mock.patch("coinjoin_pipeline.storage.s5client.subprocess.run", return_value=_listed(uri + ".old")):
+    with mock.patch("coinjoin_pipeline.node.s5client.subprocess.run", return_value=_listed(uri + ".old")):
         assert s3_json(ACCESS, uri) is None
     with mock.patch(
-        "coinjoin_pipeline.storage.s5client.subprocess.run",
+        "coinjoin_pipeline.node.s5client.subprocess.run",
         side_effect=[_listed(uri), _completed(0, stdout='{"run_id": "run-1"}')],
     ):
         assert s3_json(ACCESS, uri) == {"run_id": "run-1"}

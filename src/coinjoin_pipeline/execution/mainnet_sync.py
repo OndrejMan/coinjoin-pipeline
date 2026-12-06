@@ -24,6 +24,7 @@ from .pbs.scripts import (
     APPTAINER,
     ARTIFACT_PATHS,
     INDEX_STORE,
+    NODE,
     S5CLIENT,
     directives,
     launcher,
@@ -47,7 +48,7 @@ RESTORE_CHECK_RESOURCES = PBSResources(2, "4gb", "200gb", "12:00:00")
 WORK_TOKEN = "@WORK@"
 # The mainnet worker: its entry point and every module it imports; each stays stdlib-only Python 3.8.
 MAINNET_RUNTIME_MODULES = (
-    *(Path(__file__).with_name(f"mainnet_{name}.py") for name in ("runtime", "jobs", "worker")),
+    *(NODE / f"mainnet_{name}.py" for name in ("runtime", "jobs", "worker")),
     INDEX_STORE,
     APPTAINER,
     ARTIFACT_PATHS,
@@ -102,7 +103,7 @@ def job_script(
     credentials = required(config.artifacts.credentials_file, "artifacts.credentials_file")
     files = {
         "settings.json": json.dumps(settings),
-        "run.py": launcher("coinjoin_pipeline.execution.mainnet_runtime"),
+        "run.py": launcher("coinjoin_pipeline.node.mainnet_runtime"),
         **package_files(*MAINNET_RUNTIME_MODULES),
         # Run by the BlockSci image's Python, from the bound job directory.
         "verify_chain.py": runtime_source(EXPORTERS_ROOT / "verify_chain.py"),

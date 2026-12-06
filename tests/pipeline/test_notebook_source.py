@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from coinjoin_pipeline.execution.pbs.blocksci_index import restore_index
-from coinjoin_pipeline.execution.pbs.blocksci_jobs import WrittenIndex
-from coinjoin_pipeline.execution.pbs.stage import Stage
+from coinjoin_pipeline.node.blocksci_index import restore_index
+from coinjoin_pipeline.node.blocksci_jobs import WrittenIndex
+from coinjoin_pipeline.node.stage import Stage
 from coinjoin_pipeline.execution.pbs.templates_s3 import (
     render_blocksci_analyze_s3_pbs,
     render_blocksci_parse_s3_pbs,
@@ -20,7 +20,7 @@ from coinjoin_pipeline.execution.pbs.templates_s3 import (
 )
 from coinjoin_pipeline.configuration import BlockSciConfiguration
 from job_scripts import embedded_file
-from coinjoin_pipeline.storage.s5client import S5Client
+from coinjoin_pipeline.node.s5client import S5Client
 from coinjoin_pipeline.storage.s3 import S3Access, S3Target
 
 FAKE_S5CMD = Path(__file__).resolve().parents[1] / "support/persistent-index"
@@ -169,7 +169,7 @@ def test_notebook_source_is_archived_readonly_and_does_not_reparse():
     assert (settings["stage"], settings["job"]) == ("blocksci-notebook", "blocksci-analysis")
     assert settings["source_run_id"] == "source" and settings["persistent"] is None
     assert settings["output"]["notebook"] is True
-    assert embedded_file(script, "coinjoin_pipeline/execution/pbs/templates/blocksci_notebook.py")
+    assert embedded_file(script, "coinjoin_pipeline/node/blocksci_notebook.py")
 
 
 def test_combined_job_reads_a_nested_datadir(tmp_path):

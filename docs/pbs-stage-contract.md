@@ -10,9 +10,9 @@ Every S3 job is `directives()` (`pbs/scripts.py`) and a few lines of shell that
 (`scripts.STAGE_RUNTIME_MODULES`: `pbs/stage_runtime.py`, the job modules
 `pbs/analyzer_jobs.py`, `pbs/blocksci_jobs.py` and `pbs/blocksci_analysis_jobs.py`
 with their shared `pbs/blocksci_index.py`, `pbs/stage.py`, `pbs/stage_settings.py`,
-`pbs/apptainer.py`, `storage/s5client.py`, `pbs/index_store.py` and the run layout
+`pbs/apptainer.py`, `node/s5client.py`, `pbs/index_store.py` and the run layout
 `exporters/artifact_paths.py`), any helper the job needs
-(`execution/block_archive.py`, `templates/blocksci_notebook.py`), a `settings.json`
+(`node/block_archive.py`, `templates/blocksci_notebook.py`), a `settings.json`
 and a three-line `run.py` into `$SCRATCHDIR/.stage-runtime`, and run `python3 -s
 run.py settings.json` (Python 3.8 syntax, standard library only). Each module lands at
 its path below `src/`, or below `pipeline/` for the run layout, with empty package
@@ -166,7 +166,7 @@ parses straight into the directory and refuses one that already holds an index;
 `update` needs no `blocksci.cache_source_run_id` and updates in place; `backup`,
 `script`, `external`, and `notebook` read it. Every job binds the directory at its own
 path, links `parsed/` into the run and keeps `config.json` run-local
-(`execution/pbs/index_store.py`, which the mainnet synchronization jobs use too).
+(`node/index_store.py`, which the mainnet synchronization jobs use too).
 
 Writers (`parse`, `update`) take an exclusive lock and readers (`backup` and the
 analyses) a shared one,
@@ -202,7 +202,7 @@ stream before the manifest is written: the index manifest plus `archive_uri`,
 and `uploaded_at`. The archive is not read back. A restore reads that manifest,
 verifies the SHA-256 while extracting and accepts only regular files and
 directories below `members`. `S5Client.replace_backup` and `restore_backup`
-(`storage/s5client.py`) are the only writer and reader of this format; the
+(`node/s5client.py`) are the only writer and reader of this format; the
 mainnet checkpoint job writes its index and Core backups with the same calls, so
 a backup of either job restores in the other. The job records the index manifest as `blocksci-index-backup.json`
 in its run. Neither `parse` nor
@@ -280,7 +280,7 @@ directory under `/storage` containing `blocks/`, or a
 `bitcoin-block-archive` S3 prefix containing `blk*.dat` files, each with its
 schema-1 `blkNNNNN.dat.json` sidecar. For the latter the job downloads every
 sidecar, then only the file prefix holding heights up to the requested maximum
-plus six (`execution/block_archive.py`), and fails closed unless the files are
+plus six (`node/block_archive.py`), and fails closed unless the files are
 contiguous from `blk00000.dat`, every size and SHA-256 matches its sidecar, and
 the sidecars' `height_ranges` cover every height from 0 through the requested
 inclusive maximum. These ranges do not prove a connected or canonical chain.

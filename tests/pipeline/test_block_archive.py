@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from coinjoin_pipeline.execution.pbs.blocksci_jobs import download_block_archive
-from coinjoin_pipeline.execution.pbs.stage import Stage
-from coinjoin_pipeline.paths import EXECUTION_ROOT
+from coinjoin_pipeline.node.blocksci_jobs import download_block_archive
+from coinjoin_pipeline.node.stage import Stage
+from coinjoin_pipeline.execution.pbs.scripts import NODE
 
-HELPER = EXECUTION_ROOT / "block_archive.py"
+HELPER = NODE / "block_archive.py"
 Files = dict[str, tuple[bytes, list[list[int]]]]
 
 

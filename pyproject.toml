@@ -27,6 +27,7 @@ packages = [
   "coinjoin_pipeline",
   "coinjoin_pipeline.execution",
   "coinjoin_pipeline.execution.pbs",
+  "coinjoin_pipeline.node",
   "coinjoin_pipeline.storage",
   "exporters",
   "exporters.blocksci_export",
@@ -35,7 +36,7 @@ package-dir = {coinjoin_pipeline = "src/coinjoin_pipeline", exporters = "pipelin
 
 [tool.setuptools.package-data]
 "coinjoin_pipeline.execution" = ["*.sh"]
-"coinjoin_pipeline.execution.pbs" = ["templates/*.sh", "templates/blocksci_notebook.py", "templates/wabisator_source.txt"]
+"coinjoin_pipeline.execution.pbs" = ["templates/*.sh", "templates/wabisator_source.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit", "tests/pipeline"]
@@ -67,24 +68,7 @@ extend-select = ["ANN401", "TID251"]
 [tool.ruff.per-file-target-version]
 "pipeline/exporters/**/*.py" = "py38"
 # Shipped into PBS jobs and run with the compute node's python3.
-"src/coinjoin_pipeline/storage/s5client.py" = "py38"
-"src/coinjoin_pipeline/execution/block_archive.py" = "py38"
-"src/coinjoin_pipeline/execution/mainnet_runtime.py" = "py38"
-"src/coinjoin_pipeline/execution/mainnet_jobs.py" = "py38"
-"src/coinjoin_pipeline/execution/mainnet_worker.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/stage_runtime.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/stage.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/stage_settings.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/analyzer_jobs.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/explorer_output.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/fin_windows.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/dumplings_jobs.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/blocksci_index.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/blocksci_jobs.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/blocksci_analysis_jobs.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/index_store.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/apptainer.py" = "py38"
-"src/coinjoin_pipeline/execution/pbs/templates/blocksci_notebook.py" = "py38"
+"src/coinjoin_pipeline/node/**/*.py" = "py38"
 
 [tool.pylint.main]
 fail-under = 10

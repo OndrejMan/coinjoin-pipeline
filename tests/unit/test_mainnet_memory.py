@@ -6,8 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from coinjoin_pipeline.execution import mainnet_worker
-from coinjoin_pipeline.execution.mainnet_worker import ResourceSampler
+from coinjoin_pipeline.node import mainnet_worker
+from coinjoin_pipeline.node.mainnet_worker import ResourceSampler
 
 # The fixtures come from the synchronization tests; pytest finds them by these names.
 from test_mainnet_sync import config, worker  # noqa: F401

@@ -22,7 +22,7 @@ shared graph nodes, in-cluster scripts as `.sh` files). These were left on purpo
 - `RunContext.activate()` still hands settings to Compose, the shell scripts and the
   emulator subprocess through the process environment, because that is how those
   children read them; passing a dict around would only move where it is built.
-- Every S3 PBS job runs one Python stage worker (`execution/pbs/stage_runtime.py`); only
+- Every S3 PBS job runs one Python stage worker (`node/stage_runtime.py`); only
   the mappings tools, the `coinjoin_statistics` workflow and the shared-storage jobs keep
   `.sh` templates.
 - `exporters` stays the installed top-level package name: renaming it changes the
@@ -32,7 +32,7 @@ shared graph nodes, in-cluster scripts as `.sh` files). These were left on purpo
 
 Implemented: a `bitcoin-blocks-s3` cache updates with `blocksci.task: update` and
 `blocksci.bitcoin_blocks_uri`, and both parse and update download only the
-block files they need (`execution/block_archive.py`). Still unverified: the
+block files they need (`node/block_archive.py`). Still unverified: the
 extended `tests/test-bitcoin-block-archive-s3-minio.sh` (parse → archive grows →
 update, compared with a full parse) has not run yet, and no update has run on
 MetaCentrum. The update relies on BlockSci reading only `newestBlock.nFile`

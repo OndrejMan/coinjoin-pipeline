@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 # Lowercase hex of a SHA-256, a block hash or a file checksum alike. The standalone
-# scripts block_archive.py and storage/s5client.py import nothing and keep a copy.
+# scripts block_archive.py and node/s5client.py import nothing and keep a copy.
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 

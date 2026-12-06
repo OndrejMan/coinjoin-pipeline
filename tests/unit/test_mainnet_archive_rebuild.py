@@ -10,8 +10,8 @@ from collections import namedtuple
 
 import pytest
 
-from coinjoin_pipeline.execution import mainnet_jobs
-from coinjoin_pipeline.execution.mainnet_worker import atomic_json
+from coinjoin_pipeline.node import mainnet_jobs
+from coinjoin_pipeline.node.mainnet_worker import atomic_json
 # The fixtures come from the synchronization tests; pytest finds them by these names.
 from test_mainnet_sync import config, no_core_settle_wait, worker  # noqa: F401
 from test_mainnet_sync import fake_components, synchronize, wipe_working_dataset

@@ -27,9 +27,9 @@ from typing import cast
 
 from exporters.artifact_paths import DUMPLINGS_DIR, EXPORTED_BLOCK_GLOB, EXPORTED_BLOCKS_DIR, block_height_from_path
 
-from coinjoin_pipeline.execution.pbs.apptainer import MISSING_RUNTIME, alias_binds, exec_command, find_runtime
-from coinjoin_pipeline.execution.pbs.stage import Stage, StageFailure
-from coinjoin_pipeline.execution.pbs.stage_settings import DumplingsSettings
+from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, alias_binds, exec_command, find_runtime
+from coinjoin_pipeline.node.stage import Stage, StageFailure
+from coinjoin_pipeline.node.stage_settings import DumplingsSettings
 
 DETECTION_SCHEMA_VERSION = "1.0"
 #: The Scanner files that list detected CoinJoins, and the protocol each one stands for.

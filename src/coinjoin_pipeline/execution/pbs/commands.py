@@ -12,8 +12,8 @@ from coinjoin_pipeline.execution.pbs_settings import pbs_image
 from coinjoin_pipeline.registry import pinned_reference
 from coinjoin_pipeline.storage.s3 import shell_assignment
 
+from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, CONTAINER_SELECTED_ROOT
 from .defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND
-from .stage import CONTAINER_RUNS_ROOT, CONTAINER_SELECTED_ROOT
 from .validation import require_notebook_port, require_safe_image
 
 

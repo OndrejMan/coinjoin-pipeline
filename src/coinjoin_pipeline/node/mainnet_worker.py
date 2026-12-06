@@ -29,12 +29,12 @@ if TYPE_CHECKING:  # TypeGuard needs Python 3.10; the PBS node never evaluates a
 
 from exporters.artifact_paths import INDEX_MANIFEST_COPY, pbs_marker
 
-from coinjoin_pipeline.execution.pbs.apptainer import MISSING_RUNTIME, alias_binds, exec_command, find_runtime
-from coinjoin_pipeline.execution.pbs.index_store import MEMBERS as INDEX_MEMBERS
-from coinjoin_pipeline.execution.pbs.index_store import PBS_JOB_ID, pbs_job_ended
-from coinjoin_pipeline.execution.pbs.index_store import inventory as index_inventory
-from coinjoin_pipeline.execution.pbs.index_store import usage_report, utc_now
-from coinjoin_pipeline.storage.s5client import SHA256, S5Client, S5Error, new_staging
+from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, alias_binds, exec_command, find_runtime
+from coinjoin_pipeline.node.index_store import MEMBERS as INDEX_MEMBERS
+from coinjoin_pipeline.node.index_store import PBS_JOB_ID, pbs_job_ended
+from coinjoin_pipeline.node.index_store import inventory as index_inventory
+from coinjoin_pipeline.node.index_store import usage_report, utc_now
+from coinjoin_pipeline.node.s5client import SHA256, S5Client, S5Error, new_staging
 
 # Core spans methods; cleanup below owns its lifetime rather than a single local with block.
 # pylint: disable=consider-using-with

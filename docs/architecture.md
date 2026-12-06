@@ -146,12 +146,12 @@ PBS, on the compute node (shipped modules, standard library only, Python 3.8):
 
 | Responsibility | Owner |
 |---|---|
-| Every S3 PBS job (shell only writes and starts it): entry, job frame, settings types, jobs | `execution/pbs/stage_runtime.py`, `stage.py`, `stage_settings.py`, `analyzer_jobs.py`, `blocksci_jobs.py` (index writers), `blocksci_analysis_jobs.py` (index reader), `blocksci_index.py` (what both share) |
-| Mainnet synchronization jobs on the node: entry, the seven jobs, their shared dataset/Core/Dumplings services | `execution/mainnet_runtime.py`, `mainnet_jobs.py`, `mainnet_worker.py` (rendered by `mainnet_sync.py`) |
-| Apptainer/Singularity on the node: runtime, `exec` command line, binds of multijob aliases | `execution/pbs/apptainer.py` (S3 stages and mainnet jobs alike) |
-| Persistent index lock, completeness, backup and restore; the index manifest every parse and update records | `execution/pbs/index_store.py` (`IndexStore`, `index_manifest`) |
-| Selecting and verifying bitcoin-block-archive files for a parse or update | `execution/block_archive.py` |
-| JupyterLab over an existing index | `execution/pbs/templates/blocksci_notebook.py` |
+| Every S3 PBS job (shell only writes and starts it): entry, job frame, settings types, jobs | `node/stage_runtime.py`, `stage.py`, `stage_settings.py`, `analyzer_jobs.py`, `blocksci_jobs.py` (index writers), `blocksci_analysis_jobs.py` (index reader), `blocksci_index.py` (what both share) |
+| Mainnet synchronization jobs on the node: entry, the seven jobs, their shared dataset/Core/Dumplings services | `node/mainnet_runtime.py`, `mainnet_jobs.py`, `mainnet_worker.py` (rendered by `mainnet_sync.py`) |
+| Apptainer/Singularity on the node: runtime, `exec` command line, binds of multijob aliases | `node/apptainer.py` (S3 stages and mainnet jobs alike) |
+| Persistent index lock, completeness, backup and restore; the index manifest every parse and update records | `node/index_store.py` (`IndexStore`, `index_manifest`) |
+| Selecting and verifying bitcoin-block-archive files for a parse or update | `node/block_archive.py` |
+| JupyterLab over an existing index | `node/blocksci_notebook.py` |
 
 Storage and layout:
 
@@ -160,8 +160,8 @@ Storage and layout:
 | Run-directory layout (every run-relative path, marker sets, report inputs), imported by the host, the exporters and the PBS jobs | `pipeline/exporters/artifact_paths.py` (stdlib only; the jobs ship it) |
 | The same layout as JSON for clients that are not Python (scenario-lab's `shared/run-layout.json`) | `run_layout.py` (`python -m coinjoin_pipeline.run_layout`) |
 | S3 targets, validation, listing and exact-key existence for run, watch/download/cleanup consumers | `storage/s3.py` |
-| s5cmd calls shared by the frontend, the mainnet worker and the Python PBS stages | `storage/s5client.py` |
-| Format of a single backup (a run's index, the persistent index, Core checkpoint): archive, `.sha256`, manifest written last | `storage/s5client.py` (`replace_backup`, `restore_backup`) |
+| s5cmd calls shared by the frontend, the mainnet worker and the Python PBS stages | `node/s5client.py` |
+| Format of a single backup (a run's index, the persistent index, Core checkpoint): archive, `.sha256`, manifest written last | `node/s5client.py` (`replace_backup`, `restore_backup`) |
 
 Operating a run:
 
@@ -526,7 +526,7 @@ expiry past the job's walltime, cleared early once PBS reports that job ended) i
 synchronization and scenario-lab's multijob cleanup.
 
 A parse from a block archive in S3 (`blocksci.bitcoin_blocks_uri`) goes through
-`execution/block_archive.py`: it reads the `blkNNNNN.dat.json` sidecars, selects
+`node/block_archive.py`: it reads the `blkNNNNN.dat.json` sidecars, selects
 only the block files the requested height needs, and verifies size, SHA-256 and
 height coverage before BlockSci runs. Coverage is a preflight, not proof of a
 connected chain; `exporters/verify_chain.py` checks the parsed index before the

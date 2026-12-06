@@ -310,7 +310,7 @@ index is not reconfigured automatically.
 Each prefix holds a single backup: an archive with a fixed name
 (`<backup-uri>/checkpoint.tar.zst`, `<index-backup-uri>/blocksci_index.tar.zst`),
 its `.sha256` and `manifest.json`. Only `S5Client.replace_backup` and `restore_backup`
-(`storage/s5client.py`) write and read the format, as for the `blocksci.task backup`
+(`node/s5client.py`) write and read the format, as for the `blocksci.task backup`
 job. A new backup deletes the manifest and the old archive first, so S3 never holds two
 copies and there is no valid backup until the upload ends.
 The archive is streamed to S3 with its SHA-256 computed on the way; after the upload only
@@ -573,7 +573,7 @@ downloaded twice. A real restore writes `parts` too, but without this pass.
 `mainnet-restore` does the regular restore of an empty dataset. This chapter describes a
 manual restore of a single backup, for example for a check.
 
-The helper `coinjoin_pipeline.execution.mainnet_runtime` can restore a verified manifest
+The helper `coinjoin_pipeline.node.mainnet_runtime` can restore a verified manifest
 into a **non-existent** directory. It uses a staging directory beside the target; a failed
 restore exposes no partial directory. It refuses links and paths outside the declared
 roots. Prepare a small JSON without the keys themselves (adjust the paths to the
@@ -592,7 +592,7 @@ environment):
 ```
 
 ```bash
-python -m coinjoin_pipeline.execution.mainnet_runtime recovery.json restore \
+python -m coinjoin_pipeline.node.mainnet_runtime recovery.json restore \
   s3://local/core/manifest.json /storage/local/restored-core
 ```
 

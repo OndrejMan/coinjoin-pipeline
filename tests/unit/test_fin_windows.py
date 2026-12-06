@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from coinjoin_pipeline.execution.pbs import fin_windows
+from coinjoin_pipeline.node import fin_windows
 
 # Windows of src/domain/fin-detector.ts on two recorded emulation curves, in the settings order below.
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/fin_windows_typescript.json").read_text())

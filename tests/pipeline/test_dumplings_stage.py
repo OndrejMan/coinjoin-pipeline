@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from coinjoin_pipeline.execution.pbs.dumplings_jobs import (
+from coinjoin_pipeline.node.dumplings_jobs import (
     compact_size,
     exported_blocks,
     raw_block,
     scanner_detections,
 )
-from coinjoin_pipeline.execution.pbs.stage import StageFailure
+from coinjoin_pipeline.node.stage import StageFailure
 from coinjoin_pipeline.execution.stages import s3_full_run_plan
 from exporters.report_builder import build_dumplings_comparison, dumplings_detected
 

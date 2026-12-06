@@ -9,8 +9,9 @@ import pytest
 
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration, resolve_run_images
-from coinjoin_pipeline.execution import mainnet_jobs, mainnet_sync
-from coinjoin_pipeline.execution.mainnet_worker import atomic_json
+from coinjoin_pipeline.execution import mainnet_sync
+from coinjoin_pipeline.node import mainnet_jobs
+from coinjoin_pipeline.node.mainnet_worker import atomic_json
 from job_scripts import embedded_file
 
 # The fixtures come from the synchronization tests; pytest finds them by these names.

@@ -48,19 +48,7 @@ from coinjoin_pipeline.storage.s3 import (
     validate_s3_profile,
 )
 
-from .analysis_modes import MODE_OUTPUTS, analysis_mode_settings
-from .defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND, DEFAULT_RESOURCES, PBSResources
-from .scripts import (
-    STAGE_RUNTIME_MODULES,
-    directives,
-    mappings_run,
-    launcher,
-    package_files,
-    template,
-    validated_s3_uri,
-    write_files,
-)
-from .stage_settings import (
+from coinjoin_pipeline.node.stage_settings import (
     BlocksciAnalysisSettings,
     BlocksciParseSettings,
     BlocksciSettings,
@@ -77,6 +65,20 @@ from .stage_settings import (
     StageSettings,
     UnifiedReportSettings,
 )
+
+from .analysis_modes import MODE_OUTPUTS, analysis_mode_settings
+from .defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND, DEFAULT_RESOURCES, PBSResources
+from .scripts import (
+    NODE,
+    STAGE_RUNTIME_MODULES,
+    directives,
+    mappings_run,
+    launcher,
+    package_files,
+    template,
+    validated_s3_uri,
+    write_files,
+)
 from .validation import (
     PBSError,
     require_existing_path,
@@ -86,14 +88,13 @@ from .validation import (
     walltime_to_seconds,
 )
 
-EXECUTION_DIR = Path(__file__).parent.parent
 # Standalone helpers some jobs ship besides the worker.
-BLOCK_ARCHIVE = EXECUTION_DIR / "block_archive.py"
-NOTEBOOK_SERVER = Path(__file__).parent / "templates/blocksci_notebook.py"
+BLOCK_ARCHIVE = NODE / "block_archive.py"
+NOTEBOOK_SERVER = NODE / "blocksci_notebook.py"
 # Only the Dumplings baseline imports it; every other job script stays smaller.
-EXPLORER_OUTPUT = Path(__file__).with_name("explorer_output.py")
-FIN_WINDOWS = Path(__file__).with_name("fin_windows.py")
-DUMPLINGS_JOBS = Path(__file__).with_name("dumplings_jobs.py")
+EXPLORER_OUTPUT = NODE / "explorer_output.py"
+FIN_WINDOWS = NODE / "fin_windows.py"
+DUMPLINGS_JOBS = NODE / "dumplings_jobs.py"
 BLOCKSCI = DEFAULT_RESOURCES["blocksci"]
 # The fields one job adds to the common StageSettings; its job function reads them.
 JobSettings = Union[
@@ -569,7 +570,7 @@ def render_python_stage(
     files = {
         # One flat object: the worker reads it as StageSettings and as the job's own type.
         "settings.json": json.dumps({**common, **settings, **image_settings}, indent=2),
-        "run.py": launcher("coinjoin_pipeline.execution.pbs.stage_runtime"),
+        "run.py": launcher("coinjoin_pipeline.node.stage_runtime"),
         **package_files(*STAGE_RUNTIME_MODULES, *extra_files),
         **(named_files or {}),
     }

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from job_scripts import embedded_file
-from coinjoin_pipeline.execution.pbs import explorer_output
+from coinjoin_pipeline.node import explorer_output
 from coinjoin_pipeline.execution.pbs.scripts import PBSError
 from coinjoin_pipeline.execution.pbs.templates_s3 import (
     EXPLORER_ASSETS,
@@ -573,7 +573,7 @@ def test_blocksci_job_without_a_bitcoin_datadir_fails_before_parsing(job: dict[s
 def test_blocksci_parser_and_chain_check_run_without_the_host_environment(tmp_path: Path, monkeypatch) -> None:
     from unittest import mock
 
-    from coinjoin_pipeline.execution.pbs import blocksci_jobs
+    from coinjoin_pipeline.node import blocksci_jobs
 
     stage = mock.Mock(run_id="run-1", runs_root=tmp_path, work=tmp_path)
     stage.image_command.return_value = ["true"]
@@ -591,8 +591,9 @@ def test_blocksci_parser_and_chain_check_run_without_the_host_environment(tmp_pa
 def test_blocksci_config_edits_keep_the_rest_of_the_file(tmp_path: Path) -> None:
     from unittest import mock
 
-    from coinjoin_pipeline.execution.pbs import blocksci_index, blocksci_jobs
-    from coinjoin_pipeline.execution.pbs.stage import StageFailure
+    from coinjoin_pipeline.node import blocksci_index
+    from coinjoin_pipeline.node import blocksci_jobs
+    from coinjoin_pipeline.node.stage import StageFailure
 
     stage = mock.Mock(run_id="run-1", work=tmp_path)
     config = tmp_path / blocksci_jobs.BLOCKSCI_CONFIG_FILE

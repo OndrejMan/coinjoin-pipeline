@@ -32,7 +32,7 @@ from exporters.artifact_paths import (
     block_height_from_path,
 )
 
-from coinjoin_pipeline.execution.pbs.blocksci_index import (
+from coinjoin_pipeline.node.blocksci_index import (
     INDEX_FILES,
     canonicalize_index,
     check_manifest,
@@ -44,9 +44,9 @@ from coinjoin_pipeline.execution.pbs.blocksci_index import (
     restore_index,
     run_index,
 )
-from coinjoin_pipeline.execution.pbs.index_store import index_manifest
-from coinjoin_pipeline.execution.pbs.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
-from coinjoin_pipeline.execution.pbs.stage_settings import (
+from coinjoin_pipeline.node.index_store import index_manifest
+from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
+from coinjoin_pipeline.node.stage_settings import (
     BlocksciParseSettings,
     BlocksciSettings,
     BlocksciUpdateSettings,
@@ -303,7 +303,7 @@ def download_block_archive(
         directory.mkdir(parents=True, exist_ok=True)
     stage.storage.copy(f"{uri}/blk*.dat.json", f"{work / 'sidecars'}/", timeout=None)
     # The job ships it at its place in the package, as it is on the frontend.
-    helper = [sys.executable, str(Path(__file__).parents[1] / "block_archive.py")]
+    helper = [sys.executable, str(Path(__file__).with_name("block_archive.py"))]
     update = ["--source-manifest", str(source_manifest)] if source_manifest is not None else []
     commands, fields, packed = work / "download.s5cmd", work / "manifest-fields.json", work / "packed.txt"
     # A file with both forms is mid-packing: only the raw object is known to be verified.

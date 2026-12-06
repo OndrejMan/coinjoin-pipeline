@@ -36,10 +36,10 @@ from typing import TYPE_CHECKING, Iterable, Mapping
 
 from exporters.artifact_paths import BLOCKSCI_DIR
 
-from coinjoin_pipeline.execution.pbs.apptainer import alias_binds
+from coinjoin_pipeline.node.apptainer import alias_binds
 
 if TYPE_CHECKING:
-    from coinjoin_pipeline.storage.s5client import S5Client
+    from coinjoin_pipeline.node.s5client import S5Client
 
 # Schema of the manifest every parsed index records, an S3 cache and a persistent index alike.
 MANIFEST_SCHEMA = "1.1"

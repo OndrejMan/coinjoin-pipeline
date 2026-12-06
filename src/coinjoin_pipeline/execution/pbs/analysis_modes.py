@@ -20,8 +20,8 @@ from exporters.artifact_paths import (
 
 from coinjoin_pipeline.configuration import BlockSciConfiguration, required
 
+from coinjoin_pipeline.node.stage_settings import AnalysisModeSettings, InputSettings, OutputSettings
 from .scripts import validated_s3_uri
-from .stage_settings import AnalysisModeSettings, InputSettings, OutputSettings
 from .validation import require_storage_path
 
 # The run directory each mode writes: uploaded after the job, with the manifest of the index it read.

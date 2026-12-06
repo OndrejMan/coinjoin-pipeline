@@ -35,9 +35,9 @@ from coinjoin_pipeline.execution.pbs.commands import (
     blocksci_parse_pbs_command,
     blocksci_update_pbs_command,
 )
-from coinjoin_pipeline.execution.pbs.index_store import IndexStore
-from coinjoin_pipeline.execution.pbs.blocksci_jobs import WrittenIndex
-from coinjoin_pipeline.execution.pbs.stage import Stage
+from coinjoin_pipeline.node.index_store import IndexStore
+from coinjoin_pipeline.node.blocksci_jobs import WrittenIndex
+from coinjoin_pipeline.node.stage import Stage
 from coinjoin_pipeline.execution.pbs.templates_s3 import (
     render_blocksci_analyze_s3_pbs,
     render_blocksci_index_backup_s3_pbs,
@@ -269,7 +269,7 @@ def test_notebook_uses_image_python_and_keeps_control_files_outside_saved_notebo
     )
     settings = settings_of(script)
     assert settings["output"] == {"relative": "blocksci-notebooks_data", "notebook": True}
-    notebook = embedded_file(script, "coinjoin_pipeline/execution/pbs/templates/blocksci_notebook.py")
+    notebook = embedded_file(script, "coinjoin_pipeline/node/blocksci_notebook.py")
     assert "--ServerApp.port_retries=0" in notebook
     assert "--ip=127.0.0.1" in notebook
 
@@ -396,7 +396,7 @@ def test_s3_bitcoin_archive_parse_verifies_manifest_checksums_and_height() -> No
     assert settings["source"]["expected_hash"] == "a" * 64
     assert settings["python_command"] == BLOCKSCI_IMAGE_PYTHON_COMMAND
     # The archive helper that checks sidecar checksums ships with the job.
-    assert "checksum mismatch" in embedded_file(script, "coinjoin_pipeline/execution/block_archive.py")
+    assert "checksum mismatch" in embedded_file(script, "coinjoin_pipeline/node/block_archive.py")
 
 
 def test_s3_bitcoin_archive_parse_uploads_failure_log_before_marker(
@@ -539,7 +539,7 @@ def test_incremental_blocksci_update_from_the_block_archive_downloads_only_new_f
     )
     source = settings_of(script)["source"]
     assert source["kind"] == "bitcoin-blocks-s3" and source["blocks_uri"] == "s3://bucket/bitcoin-blocks"
-    assert embedded_file(script, "coinjoin_pipeline/execution/block_archive.py")
+    assert embedded_file(script, "coinjoin_pipeline/node/block_archive.py")
 
 
 def test_external_blocksci_import_repackages_index_without_parser() -> None:
@@ -776,21 +776,21 @@ def test_unified_report_image_keeps_existing_uri_schemes(reference: str, expecte
 def test_frontend_rejects_an_s5cmd_without_exclude_support() -> None:
     from coinjoin_pipeline.storage.s3 import require_s5cmd_version
 
-    with mock.patch("coinjoin_pipeline.storage.s5client.s5cmd_version", return_value=(2, 0, 0)):
+    with mock.patch("coinjoin_pipeline.node.s5client.s5cmd_version", return_value=(2, 0, 0)):
         with pytest.raises(ArtifactTransportError, match="too old"):
             require_s5cmd_version()
     # The frontend never streams an archive, so 2.1 is enough; an unparsable version must not block a run.
     for version in ((2, 1, 0), None):
-        with mock.patch("coinjoin_pipeline.storage.s5client.s5cmd_version", return_value=version):
+        with mock.patch("coinjoin_pipeline.node.s5client.s5cmd_version", return_value=version):
             require_s5cmd_version()
 
 
 def test_a_job_refuses_to_stream_an_archive_without_s5cmd_pipe(tmp_path) -> None:
-    from coinjoin_pipeline.storage.s5client import S5Client, S5Error
+    from coinjoin_pipeline.node.s5client import S5Client, S5Error
 
     client = S5Client("https://s3.test", "/dev/null", "test")
-    with mock.patch("coinjoin_pipeline.storage.s5client.s5cmd_version", return_value=(2, 1, 0)):
-        with mock.patch("coinjoin_pipeline.storage.s5client._stage") as stage:
+    with mock.patch("coinjoin_pipeline.node.s5client.s5cmd_version", return_value=(2, 1, 0)):
+        with mock.patch("coinjoin_pipeline.node.s5client._stage") as stage:
             with pytest.raises(S5Error, match="needs 2.2"):
                 client.upload_archive(tmp_path, ["index"], "s3://bucket/archive.tar.zst", 1)
     stage.assert_not_called()

@@ -13,15 +13,18 @@ import pytest
 from coinjoin_pipeline.context import resolve_run_images
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration
-from coinjoin_pipeline.execution import mainnet_jobs, mainnet_runtime, mainnet_sync, mainnet_sync_rules, mainnet_worker, s3_markers
-from coinjoin_pipeline.execution.pbs.index_store import IndexStore
+from coinjoin_pipeline.execution import mainnet_sync, mainnet_sync_rules, s3_markers
+from coinjoin_pipeline.node import mainnet_jobs
+from coinjoin_pipeline.node import mainnet_runtime
+from coinjoin_pipeline.node import mainnet_worker
+from coinjoin_pipeline.node.index_store import IndexStore
 from job_scripts import embedded_file
-from coinjoin_pipeline.execution.pbs.blocksci_index import check_manifest
-from coinjoin_pipeline.execution.pbs.blocksci_jobs import check_source
+from coinjoin_pipeline.node.blocksci_index import check_manifest
+from coinjoin_pipeline.node.blocksci_jobs import check_source
 from coinjoin_pipeline.execution.pbs.validation import PBSError
-from coinjoin_pipeline.storage.s5client import S5Error
-from coinjoin_pipeline.execution.mainnet_jobs import require_ready
-from coinjoin_pipeline.execution.mainnet_worker import (
+from coinjoin_pipeline.node.s5client import S5Error
+from coinjoin_pipeline.node.mainnet_jobs import require_ready
+from coinjoin_pipeline.node.mainnet_worker import (
     Worker,
     resume_file,
     scanner_complete,
@@ -103,7 +106,7 @@ def test_shipped_worker_imports_only_the_shipped_package(config, tmp_path):
     # -S leaves out site-packages, where the development install of coinjoin_pipeline lives.
     probe = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
-        "from coinjoin_pipeline.execution import mainnet_runtime, mainnet_worker; "
+        "from coinjoin_pipeline.node import mainnet_runtime, mainnet_worker; "
         "print(mainnet_runtime.__file__); print(mainnet_worker.S5Client.__module__)"
     )
     result = subprocess.run(
@@ -111,7 +114,7 @@ def test_shipped_worker_imports_only_the_shipped_package(config, tmp_path):
     )
     shipped, client = result.stdout.split()
     assert Path(shipped).is_relative_to(tmp_path)
-    assert client == "coinjoin_pipeline.storage.s5client"
+    assert client == "coinjoin_pipeline.node.s5client"
 
 
 def test_checkpoint_job_defaults_to_little_memory(config):
@@ -275,7 +278,7 @@ def test_bounded_sync_freezes_actual_tip_during_initial_download(worker, monkeyp
     monkeypatch.setattr(worker, "stop_core", lambda: None)
     monkeypatch.setattr(worker, "start_core", lambda offline: None)
     monkeypatch.setattr(worker, "progress", lambda *args, **kw: progress.append((args, kw)))
-    monkeypatch.setattr("coinjoin_pipeline.execution.mainnet_worker.time.sleep", sleeps.append)
+    monkeypatch.setattr("coinjoin_pipeline.node.mainnet_worker.time.sleep", sleeps.append)
     assert worker.synchronize_core() == {"blocks": 102, "bestblockhash": "b" * 64}
     assert ("setnetworkactive", ("false",)) in calls
     assert not any(method == "getnetworkinfo" for method, _ in calls)
@@ -302,7 +305,7 @@ def test_unbounded_sync_still_waits_for_initial_download_and_headers(worker, mon
     monkeypatch.setattr(worker, "stop_core", lambda: None)
     monkeypatch.setattr(worker, "start_core", lambda offline: None)
     sleeps = []
-    monkeypatch.setattr("coinjoin_pipeline.execution.mainnet_worker.time.sleep", sleeps.append)
+    monkeypatch.setattr("coinjoin_pipeline.node.mainnet_worker.time.sleep", sleeps.append)
     assert worker.synchronize_core()["blocks"] == 101
     assert len(sleeps) == 3
 
@@ -319,7 +322,7 @@ def test_existing_higher_chain_is_frozen_without_rollback(worker, monkeypatch):
     monkeypatch.setattr(worker, "progress", lambda *args, **kw: None)
     monkeypatch.setattr(worker, "stop_core", lambda: calls.append("stop"))
     monkeypatch.setattr(worker, "start_core", lambda offline: calls.append(("start", offline)))
-    monkeypatch.setattr("coinjoin_pipeline.execution.mainnet_worker.time.sleep", lambda _: None)
+    monkeypatch.setattr("coinjoin_pipeline.node.mainnet_worker.time.sleep", lambda _: None)
     assert worker.synchronize_core()["blocks"] == 150
     assert calls == [
         "getblockchaininfo",
@@ -356,7 +359,7 @@ def test_frozen_height_includes_blocks_validated_after_networking_was_disabled(w
     monkeypatch.setattr(worker, "stop_core", stop)
     monkeypatch.setattr(worker, "start_core", start)
     monkeypatch.setattr(worker, "progress", lambda *args, **kw: None)
-    monkeypatch.setattr("coinjoin_pipeline.execution.mainnet_worker.time.sleep", lambda _: None)
+    monkeypatch.setattr("coinjoin_pipeline.node.mainnet_worker.time.sleep", lambda _: None)
     assert worker.synchronize_core() == {"blocks": 400022, "bestblockhash": "400022"}
     assert not state["stopped"] and not state["network"]
 
@@ -376,7 +379,7 @@ def test_frozen_height_waits_for_blocks_connected_from_disk_after_the_offline_re
     monkeypatch.setattr(worker, "stop_core", lambda: None)
     monkeypatch.setattr(worker, "start_core", lambda offline: None)
     monkeypatch.setattr(worker, "progress", lambda *args, **kw: None)
-    monkeypatch.setattr("coinjoin_pipeline.execution.mainnet_worker.time.sleep", sleeps.append)
+    monkeypatch.setattr("coinjoin_pipeline.node.mainnet_worker.time.sleep", sleeps.append)
     assert worker.synchronize_core() == {"blocks": 400595, "bestblockhash": "400595"}
     assert sleeps == [mainnet_worker.CORE_SETTLE_SECONDS] * 3
 

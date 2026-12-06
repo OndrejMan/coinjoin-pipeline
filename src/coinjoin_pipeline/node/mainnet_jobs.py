@@ -25,7 +25,7 @@ from pathlib import Path
 
 from exporters.artifact_paths import INDEX_MANIFEST_COPY
 
-from coinjoin_pipeline.execution.mainnet_worker import (
+from coinjoin_pipeline.node.mainnet_worker import (
     CHUNK,
     RESUME_CHECKPOINT,
     SIGNATURE_KEYS,
@@ -43,11 +43,11 @@ from coinjoin_pipeline.execution.mainnet_worker import (
     scanner_complete,
     stopped_core,
 )
-from coinjoin_pipeline.execution.pbs.index_store import ARCHIVE as INDEX_ARCHIVE
-from coinjoin_pipeline.execution.pbs.index_store import MEMBERS as INDEX_MEMBERS
-from coinjoin_pipeline.execution.pbs.index_store import IndexStore, index_manifest, utc_now
-from coinjoin_pipeline.execution.pbs.index_store import inventory as index_inventory
-from coinjoin_pipeline.storage.s5client import S5Error, stream_sha256
+from coinjoin_pipeline.node.index_store import ARCHIVE as INDEX_ARCHIVE
+from coinjoin_pipeline.node.index_store import MEMBERS as INDEX_MEMBERS
+from coinjoin_pipeline.node.index_store import IndexStore, index_manifest, utc_now
+from coinjoin_pipeline.node.index_store import inventory as index_inventory
+from coinjoin_pipeline.node.s5client import S5Error, stream_sha256
 
 
 BLOCK_FILE = re.compile(r"blk[0-9]{5}\.dat")

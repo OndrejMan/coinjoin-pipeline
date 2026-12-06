@@ -323,7 +323,7 @@ def window_record(
     flows: dict | None = None,
 ) -> dict | None:
     """One detector window as an Explorer saved selection, or None when Explorer shows none of it."""
-    from coinjoin_pipeline.execution.pbs import fin_windows  # pylint: disable=import-outside-toplevel
+    from coinjoin_pipeline.node import fin_windows
 
     assert isinstance(window, fin_windows.Window)
     # The window holds the coinjoins after its start sample up to its end sample.
@@ -377,7 +377,7 @@ def window_record(
 
 def write_fin_selections(staged: Path, scanner: Path, height: int) -> dict[str, object]:
     """Write every coordinator's detector windows as its cj_selection.json; what was found."""
-    from coinjoin_pipeline.execution.pbs import fin_windows  # pylint: disable=import-outside-toplevel
+    from coinjoin_pipeline.node import fin_windows
 
     found: dict[str, object] = {}
     for name in coordinators(staged):

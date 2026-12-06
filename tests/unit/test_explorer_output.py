@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from coinjoin_pipeline.execution.pbs import explorer_output
+from coinjoin_pipeline.node import explorer_output
 
 MARCH = "2025-03-01 00-00-00--2025-04-01 00-00-00_unknown-static-100-1utxo"
 APRIL = "2025-04-01 00-00-00--2025-05-01 00-00-00_unknown-static-100-1utxo"
@@ -157,7 +157,7 @@ def test_prepare_scanner_puts_curated_inputs_where_coinjoin_analysis_reads_them(
 
 
 def test_detector_windows_become_explorer_selections_across_months(tmp_path: Path) -> None:
-    from coinjoin_pipeline.execution.pbs.fin_windows import Window
+    from coinjoin_pipeline.node.fin_windows import Window
 
     ordered = [(MARCH, ["a", "b"]), (APRIL, ["c", "d"])]
     places = explorer_output.month_places(ordered)
@@ -176,7 +176,7 @@ def test_detector_windows_become_explorer_selections_across_months(tmp_path: Pat
 
 
 def test_detector_windows_carry_the_fresh_and_leaving_bitcoin_of_their_coinjoins(scanner: Path) -> None:
-    from coinjoin_pipeline.execution.pbs.fin_windows import Window
+    from coinjoin_pipeline.node.fin_windows import Window
 
     flows: dict = {}
     ordered = explorer_output.explorer_months(scanner / "wasabi2_opencoordinator", flows)

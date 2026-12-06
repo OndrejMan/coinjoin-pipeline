@@ -30,7 +30,7 @@ from exporters.artifact_paths import (
 )
 
 from coinjoin_pipeline.configuration import required
-from coinjoin_pipeline.storage.s5client import FRONTEND_S5CMD_VERSION, S5Client, S5Error, no_object_found, older_s5cmd
+from coinjoin_pipeline.node.s5client import FRONTEND_S5CMD_VERSION, S5Client, S5Error, no_object_found, older_s5cmd
 
 if TYPE_CHECKING:
     from coinjoin_pipeline.configuration import PipelineConfiguration

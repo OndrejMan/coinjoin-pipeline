@@ -18,9 +18,9 @@ from pathlib import Path
 
 from exporters.artifact_paths import pbs_marker
 
-from coinjoin_pipeline.execution.mainnet_jobs import blocksci, checkpoint, clear, pack, producer, reindex, restore
-from coinjoin_pipeline.execution.mainnet_worker import ResourceSampler, Worker, atomic_json, read_json
-from coinjoin_pipeline.execution.pbs.index_store import IndexStore
+from coinjoin_pipeline.node.mainnet_jobs import blocksci, checkpoint, clear, pack, producer, reindex, restore
+from coinjoin_pipeline.node.mainnet_worker import ResourceSampler, Worker, atomic_json, read_json
+from coinjoin_pipeline.node.index_store import IndexStore
 
 JOBS: dict[str, Callable[[Worker], None]] = {
     "restore": restore,

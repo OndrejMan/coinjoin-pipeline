@@ -16,9 +16,9 @@ from pathlib import Path
 
 from exporters.artifact_paths import BLOCKSCI_CONFIG_FILE, BLOCKSCI_DIR
 
-from coinjoin_pipeline.execution.pbs.index_store import MANIFEST_SCHEMA, IndexStore
-from coinjoin_pipeline.execution.pbs.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
-from coinjoin_pipeline.execution.pbs.stage_settings import PersistentSettings
+from coinjoin_pipeline.node.index_store import MANIFEST_SCHEMA, IndexStore
+from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
+from coinjoin_pipeline.node.stage_settings import PersistentSettings
 
 
 # Files without which a parsed index is unusable.

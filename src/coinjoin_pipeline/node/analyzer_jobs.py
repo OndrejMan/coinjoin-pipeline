@@ -27,8 +27,8 @@ from exporters.artifact_paths import (
     STAGED_EXPORTERS_DIR,
 )
 
-from coinjoin_pipeline.execution.pbs.stage import CONTAINER_RUNS_ROOT, CONTAINER_SELECTED_ROOT, Stage, StageFailure
-from coinjoin_pipeline.execution.pbs.stage_settings import (
+from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, CONTAINER_SELECTED_ROOT, Stage, StageFailure
+from coinjoin_pipeline.node.stage_settings import (
     CoinjoinToolsSettings,
     CommandSettings,
     DumplingsBaselineSettings,
@@ -197,7 +197,7 @@ def explore(stage: Stage, work: Path, snapshot: dict, prefix: str, page: bool) -
     reader never takes a half-updated tree for a complete one.
     """
     # Shipped only with this job (templates_s3.EXPLORER_OUTPUT).
-    from coinjoin_pipeline.execution.pbs import explorer_output  # pylint: disable=import-outside-toplevel
+    from coinjoin_pipeline.node import explorer_output
 
     scanner = work / "dumplings/Scanner"
     environment = ("MPLCONFIGDIR=/tmp", "HOME=/work/home")

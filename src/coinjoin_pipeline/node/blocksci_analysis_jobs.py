@@ -28,17 +28,21 @@ from exporters.artifact_paths import (
     STAGED_EXPORTERS_DIR,
 )
 
-from coinjoin_pipeline.execution.pbs.blocksci_index import (
+from coinjoin_pipeline.node.blocksci_index import (
     canonicalize_index,
     check_manifest,
     container_run,
     open_index,
     restore_index,
 )
-from coinjoin_pipeline.execution.pbs.index_store import IndexStore, usage_report
-from coinjoin_pipeline.execution.pbs.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
-from coinjoin_pipeline.execution.pbs.stage_settings import BlocksciAnalysisSettings, OutputSettings, PersistentSettings
-from coinjoin_pipeline.storage.s5client import S5Error
+from coinjoin_pipeline.node.index_store import IndexStore, usage_report
+from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
+from coinjoin_pipeline.node.stage_settings import (
+    BlocksciAnalysisSettings,
+    OutputSettings,
+    PersistentSettings,
+)
+from coinjoin_pipeline.node.s5client import S5Error
 
 
 def scratch_index(stage: Stage, settings: PersistentSettings) -> IndexStore:
@@ -351,7 +355,7 @@ def blocksci_analysis(stage: Stage) -> None:
             (control / "autorun.json").write_text(json.dumps(autorun))
             ending = "the job ends when it finishes" if autorun["exit"] else "JupyterLab stays up afterwards"
             stage.log(f"[{mode}] {autorun['name']} runs at start; {ending}")
-        notebook = Path(__file__).parent / "templates/blocksci_notebook.py"
+        notebook = Path(__file__).with_name("blocksci_notebook.py")
         binds += [
             f"{output}:/mnt/notebooks:rw",
             f"{control}:/mnt/notebook-control:rw",

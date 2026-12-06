@@ -12,16 +12,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from coinjoin_pipeline.execution.pbs.index_store import IndexStore, IndexStoreError, index_manifest
-from coinjoin_pipeline.execution.pbs.blocksci_analysis_jobs import (
+from coinjoin_pipeline.node.index_store import IndexStore, IndexStoreError, index_manifest
+from coinjoin_pipeline.node.blocksci_analysis_jobs import (
     attach_dumplings,
     dumplings_in_place,
     kept_index,
     report_kept_copy,
     scratch_index,
 )
-from coinjoin_pipeline.execution.pbs.stage import StageFailure
-from coinjoin_pipeline.storage.s5client import S5Client, S5Error
+from coinjoin_pipeline.node.stage import StageFailure
+from coinjoin_pipeline.node.s5client import S5Client, S5Error
 
 ROOT = Path(__file__).resolve().parents[2]
 FAKE_S5CMD = ROOT / "tests/support/persistent-index"
@@ -333,7 +333,7 @@ def hold(tmp_path, job, mode, seconds):
     program = (
         "import sys, time\n"
         f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
-        "from coinjoin_pipeline.execution.pbs.index_store import IndexStore\n"
+        "from coinjoin_pipeline.node.index_store import IndexStore\n"
         f"store = IndexStore({str(tmp_path / 'index')!r}, None, job_id={job!r}, lock_seconds=3600, wait_seconds=10,"
         " poll_seconds=0.1)\n"
         f"store.lock_{mode}()\n"

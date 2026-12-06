@@ -24,13 +24,15 @@ from pathlib import Path
 
 from exporters.artifact_paths import LOGS_DIR, PBS_MARKER_DIR
 
-from coinjoin_pipeline.execution.pbs import analyzer_jobs, blocksci_analysis_jobs, blocksci_jobs
-from coinjoin_pipeline.execution.pbs.stage import Stage, StageFailure, with_job_log
-from coinjoin_pipeline.execution.pbs.stage_settings import StageSettings
+from coinjoin_pipeline.node import analyzer_jobs
+from coinjoin_pipeline.node import blocksci_analysis_jobs
+from coinjoin_pipeline.node import blocksci_jobs
+from coinjoin_pipeline.node.stage import Stage, StageFailure, with_job_log
+from coinjoin_pipeline.node.stage_settings import StageSettings
 
 def dumplings(stage: Stage) -> None:
     """Shipped only with this job (templates_s3.DUMPLINGS_JOBS), so every other job stays smaller."""
-    from coinjoin_pipeline.execution.pbs import dumplings_jobs  # pylint: disable=import-outside-toplevel
+    from coinjoin_pipeline.node import dumplings_jobs
 
     dumplings_jobs.dumplings(stage)
 

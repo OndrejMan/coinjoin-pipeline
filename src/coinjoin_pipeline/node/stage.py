@@ -16,9 +16,9 @@ from pathlib import Path
 
 from exporters.artifact_paths import LOGS_DIR, pbs_marker
 
-from coinjoin_pipeline.execution.pbs.apptainer import MISSING_RUNTIME, exec_command, find_runtime
-from coinjoin_pipeline.execution.pbs.stage_settings import StageSettings
-from coinjoin_pipeline.storage.s5client import S5Client, pipe
+from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, exec_command, find_runtime
+from coinjoin_pipeline.node.stage_settings import StageSettings
+from coinjoin_pipeline.node.s5client import S5Client, pipe
 
 # Where the containers see the runs: exporters read runs below the first root, the
 # coinjoin-analysis collector scans every run below the second.
