@@ -44,10 +44,12 @@ def commands(monkeypatch):
         stdout = ""
         if command[0] == "qstat":
             stdout = QSTAT
+        elif "get" in command and "name" in command:
+            stdout = "pod/btc-node-1\n"
         elif "get" in command:
             stdout = json.dumps(JOBS)
         elif "logs" in command:
-            kwargs["stdout"].write("pod log\n")
+            stdout = "pod log\n"
         return subprocess.CompletedProcess(command, 0, stdout, "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -224,6 +226,39 @@ def test_stop_saves_pod_logs_deletes_labelled_resources_and_cancels_every_job(tm
         ["qdel", "11.pbs-m1.metacentrum.cz"],
         ["qdel", "12.pbs-m1.metacentrum.cz"],
     ]
+
+
+def test_stop_keeps_the_pod_logs_of_running_pods_when_another_pod_has_not_started(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """A stop during the emulation's start-up saved nothing once one container was still being created."""
+    logged: list[str] = []
+
+    def run(command, **_kwargs):
+        if "get" in command:
+            return subprocess.CompletedProcess(command, 0, "pod/btc-node-1\npod/wasabi-coordinator-1\npod/wasabi-backend-1\n", "")
+        if "logs" in command:
+            pod = command[command.index("logs") + 1]
+            logged.append(pod)
+            if pod == "pod/wasabi-coordinator-1":
+                return subprocess.CompletedProcess(command, 1, "", "is waiting to start: ContainerCreating")
+            return subprocess.CompletedProcess(command, 0, f"[{pod}] started\n", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    log = tmp_path / "stop-pods.log"
+
+    code = stop.main(
+        ["--run-id", "run-1", "--namespace", "ns", "--save-pod-logs", str(log), "--json"], runs_root=tmp_path
+    )
+
+    assert code == 0
+    assert sorted(logged) == ["pod/btc-node-1", "pod/wasabi-backend-1", "pod/wasabi-coordinator-1"]
+    assert log.read_text() == "[pod/btc-node-1] started\n[pod/wasabi-backend-1] started\n"
+    result = json.loads(capsys.readouterr().out)
+    assert result["complete"] is True
+    assert result["warnings"] == ["The logs of 1 of 3 pods could not be saved: pod/wasabi-coordinator-1."]
 
 
 def _s3_arguments(tmp_path: Path) -> list[str]:

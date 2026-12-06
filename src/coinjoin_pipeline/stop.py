@@ -12,6 +12,7 @@ import argparse
 import json
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,6 +41,10 @@ CONDUCTOR_STOP_TIMEOUT_SECONDS = 60
 CONDUCTOR_STOP_POLL_SECONDS = 3
 #: The pod logs saved by a stop, beside the driving job's own records in the run's prefix.
 STOP_POD_LOGS = "stop-pods.log"
+#: The copy of all pod logs gets this long, read a few pods at a time, so that a stop of a
+#: 31-wallet run still ends within the Lab's frontend limit above.
+POD_LOGS_TIMEOUT_SECONDS = 15
+POD_LOGS_PARALLEL = 8
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -89,25 +94,50 @@ def _wait_until_left_scheduler(job_id: str) -> bool:
         time.sleep(CONDUCTOR_STOP_POLL_SECONDS)
 
 
-def _save_pod_logs(kubeconfig: Path, namespace: str, run_id: str, path: Path) -> str | None:
-    """Preserve the current pod output; None when it was saved."""
+def _pod_log(kubeconfig: Path, namespace: str, pod: str, deadline: float) -> str | None:
+    """One pod's output with every container prefixed; None when kubectl could not give it in time."""
     command = kubectl_command(
-        kubeconfig,
-        "logs",
-        "-l",
-        f"{RUN_ID_LABEL}={run_id}",
-        "--all-containers=true",
-        "--prefix",
-        "--tail=-1",
-        namespace=namespace,
+        kubeconfig, "logs", pod, "--all-containers=true", "--prefix", "--tail=-1", namespace=namespace
     )
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, check=False, timeout=max(deadline - time.monotonic(), 1)
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _save_pod_logs(kubeconfig: Path, namespace: str, run_id: str, path: Path) -> str | None:
+    """Preserve the current pod output; None when every pod's log was saved.
+
+    Each pod is read on its own: one ``kubectl logs -l`` stops at the first container that has
+    not started yet and then writes nothing for the pods that ran, so a stop during the
+    emulation's start-up saved an empty file.
+    """
+    deadline = time.monotonic() + POD_LOGS_TIMEOUT_SECONDS
+    listing = kubectl_command(kubeconfig, "get", "pods", "-l", f"{RUN_ID_LABEL}={run_id}", "-o", "name", namespace=namespace)
+    try:
+        listed = subprocess.run(
+            listing, capture_output=True, text=True, check=False, timeout=POD_LOGS_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "Pod logs could not be saved before stopping the run."
+    if listed.returncode != 0:
+        return "Pod logs could not be saved before stopping the run."
+    pods = listed.stdout.split()
+    with ThreadPoolExecutor(max_workers=POD_LOGS_PARALLEL) as pool:
+        logs = list(pool.map(lambda pod: _pod_log(kubeconfig, namespace, pod, deadline), pods))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, text=True, check=False, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
+            stream.writelines(log for log in logs if log)
+    except OSError:
         return "Pod logs could not be saved before stopping the run."
-    return None if result.returncode == 0 else "Some pod logs could not be saved before stopping the run."
+    missing = [pod for pod, log in zip(pods, logs, strict=True) if log is None]
+    if missing:
+        return f"The logs of {len(missing)} of {len(pods)} pods could not be saved: {', '.join(missing)}."
+    return None
 
 
 def _delete_resources(kubeconfig: Path, namespace: str, run_id: str) -> str | None:

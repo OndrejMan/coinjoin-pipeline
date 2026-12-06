@@ -604,7 +604,8 @@ and reads the run's records.
   because a live conductor could submit a stage after the records were read. It then reads
   the job IDs again, with `--artifact-uri` also from the prefix, deletes the run's labelled
   Kubernetes resources and cancels every recorded stage. `--save-pod-logs` keeps the pod
-  output first and, with `--artifact-uri`, copies it to `.pipeline/conductor/stop-pods.log`.
+  output first, read pod by pod so that a pod still starting does not lose the others, and,
+  with `--artifact-uri`, copies it to `.pipeline/conductor/stop-pods.log`.
 - `watch` follows the controller, uploader and engine pods, the PBS job output and the
   frontend transcript in one stream; `--conductor-log` adds the conductor's log from the run
   prefix and takes the stage job IDs from there.
