@@ -9,6 +9,7 @@ from unittest import mock
 import pytest
 from config_support import configuration
 
+from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration
 
 from coinjoin_pipeline.execution import kubernetes, s3_emulation, s3_emulation_drive
@@ -134,16 +135,19 @@ def test_a_refused_secret_stops_the_launch(tmp_path: Path) -> None:
 
 def test_the_job_owns_its_temporary_secret(tmp_path: Path) -> None:
     manifest = render_s3_emulation_resources(
-        namespace="shared-ns",
-        run_id="run-1",
-        scenario_json="{}",
-        engine="wasabi",
-        image_prefix="ghcr.io/ondrejman/",
-        emulator_image="emulator:test",
-        uploader_image="uploader:test",
-        artifact_uri="s3://bucket/runs",
-        endpoint_url="https://s3.example.invalid",
-        secret_name=s3_emulation_job_name("run-1"),
+        PipelineConfiguration.from_paths(
+            {
+                "kubernetes.namespace": "shared-ns",
+                "run_id": "run-1",
+                "engine": "wasabi",
+                "kubernetes.image_prefix": "ghcr.io/ondrejman/",
+                "images.emulator": "emulator:test",
+                "images.uploader": "uploader:test",
+                "artifacts.uri": "s3://bucket/runs",
+                "artifacts.endpoint_url": "https://s3.example.invalid",
+            }
+        ),
+        "{}",
     )
     uid = subprocess.CompletedProcess([], 0, "job-uid", "")
     patches = [OK] * (len(S3_JOB_OWNED_RESOURCE_TYPES) + 1)
@@ -287,17 +291,20 @@ def test_preflight_of_a_named_secret_requires_that_it_exists() -> None:
 def test_the_owner_labels_every_object_of_the_run(tmp_path: Path) -> None:
     manifest = json.loads(
         render_s3_emulation_resources(
-            namespace="shared-ns",
-            run_id="run-1",
-            scenario_json="{}",
-            engine="wasabi",
-            image_prefix="ghcr.io/ondrejman/",
-            emulator_image="emulator:test",
-            uploader_image="uploader:test",
-            artifact_uri="s3://bucket/runs",
-            endpoint_url="https://s3.example.invalid",
-            secret_name=s3_emulation_job_name("run-1"),
-            owner="alice",
+            PipelineConfiguration.from_paths(
+                {
+                    "kubernetes.namespace": "shared-ns",
+                    "run_id": "run-1",
+                    "engine": "wasabi",
+                    "kubernetes.image_prefix": "ghcr.io/ondrejman/",
+                    "images.emulator": "emulator:test",
+                    "images.uploader": "uploader:test",
+                    "artifacts.uri": "s3://bucket/runs",
+                    "artifacts.endpoint_url": "https://s3.example.invalid",
+                    "kubernetes.owner": "alice",
+                }
+            ),
+            "{}",
         )
     )
     for item in manifest["items"]:
@@ -350,17 +357,20 @@ PLANNED = '{"requests.memory": "17179869184", "requests.cpu": "15.65", "pods": "
 def test_the_job_carries_the_planned_quota_for_other_queues() -> None:
     manifest = json.loads(
         render_s3_emulation_resources(
-            namespace="shared-ns",
-            run_id="run-1",
-            scenario_json="{}",
-            engine="wasabi",
-            image_prefix="ghcr.io/ondrejman/",
-            emulator_image="emulator:test",
-            uploader_image="uploader:test",
-            artifact_uri="s3://bucket/runs",
-            endpoint_url="https://s3.example.invalid",
-            secret_name=s3_emulation_job_name("run-1"),
-            planned_quota=PLANNED,
+            PipelineConfiguration.from_paths(
+                {
+                    "kubernetes.namespace": "shared-ns",
+                    "run_id": "run-1",
+                    "engine": "wasabi",
+                    "kubernetes.image_prefix": "ghcr.io/ondrejman/",
+                    "images.emulator": "emulator:test",
+                    "images.uploader": "uploader:test",
+                    "artifacts.uri": "s3://bucket/runs",
+                    "artifacts.endpoint_url": "https://s3.example.invalid",
+                    "kubernetes.planned_quota": PLANNED,
+                }
+            ),
+            "{}",
         )
     )
     job = next(item for item in manifest["items"] if item["kind"] == "Job")

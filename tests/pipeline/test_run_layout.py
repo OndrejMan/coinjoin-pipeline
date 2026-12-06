@@ -46,21 +46,26 @@ def test_a_misspelled_directory_would_be_caught():
 def test_in_cluster_preflight_checks_every_required_exporter():
     import json
 
+    from coinjoin_pipeline.configuration import PipelineConfiguration
     from coinjoin_pipeline.execution.kubernetes import render_s3_emulation_resources
     from coinjoin_pipeline.paths import REQUIRED_EXPORTERS
 
     resources = json.loads(
         render_s3_emulation_resources(
-            namespace="coinjoin",
-            run_id="run-1",
-            scenario_json="{}",
-            engine="wasabi",
-            image_prefix="ghcr.io/ondrejman/",
-            emulator_image="emulator:latest",
-            uploader_image="pipeline:latest",
-            artifact_uri="s3://bucket/runs",
-            endpoint_url="https://s3.example",
-            secret_name="coinjoin-s3",
+            PipelineConfiguration.from_paths(
+                {
+                    "kubernetes.namespace": "coinjoin",
+                    "run_id": "run-1",
+                    "engine": "wasabi",
+                    "kubernetes.image_prefix": "ghcr.io/ondrejman/",
+                    "images.emulator": "emulator:latest",
+                    "images.uploader": "pipeline:latest",
+                    "artifacts.uri": "s3://bucket/runs",
+                    "artifacts.endpoint_url": "https://s3.example",
+                    "artifacts.secret_name": "coinjoin-s3",
+                }
+            ),
+            "{}",
         )
     )
     job = next(item for item in resources["items"] if item["kind"] == "Job")

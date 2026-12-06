@@ -94,16 +94,20 @@ _SUBMISSION_DIR: list[Path] = []
 def render_kubernetes_manifest(*, engine: str = "wasabi") -> dict:
     return json.loads(
         render_s3_emulation_resources(
-            namespace="coinjoin",
-            run_id="run-1",
-            scenario_json="{}",
-            engine=engine,
-            image_prefix="ghcr.io/ondrejman/",
-            emulator_image="emulator:latest",
-            uploader_image="pipeline:latest",
-            artifact_uri="s3://bucket/runs",
-            endpoint_url="https://s3.cl4.du.cesnet.cz",
-            secret_name="coinjoin-s3",
+            PipelineConfiguration.from_paths(
+                {
+                    "kubernetes.namespace": "coinjoin",
+                    "run_id": "run-1",
+                    "engine": engine,
+                    "kubernetes.image_prefix": "ghcr.io/ondrejman/",
+                    "images.emulator": "emulator:latest",
+                    "images.uploader": "pipeline:latest",
+                    "artifacts.uri": "s3://bucket/runs",
+                    "artifacts.endpoint_url": "https://s3.cl4.du.cesnet.cz",
+                    "artifacts.secret_name": "coinjoin-s3",
+                }
+            ),
+            "{}",
         )
     )
 
@@ -131,17 +135,21 @@ def test_s3_controllers_omit_obsolete_descriptor_regtest_fallback() -> None:
 def test_s3_controller_receives_distributor_startup_timeout() -> None:
     manifest = json.loads(
         render_s3_emulation_resources(
-            namespace="coinjoin",
-            run_id="run-1",
-            scenario_json="{}",
-            engine="wasabi",
-            image_prefix="ghcr.io/ondrejman/",
-            emulator_image="emulator:latest",
-            uploader_image="pipeline:latest",
-            artifact_uri="s3://bucket/runs",
-            endpoint_url="https://s3.cl4.du.cesnet.cz",
-            secret_name="coinjoin-s3",
-            distributor_startup_timeout="1800",
+            PipelineConfiguration.from_paths(
+                {
+                    "kubernetes.namespace": "coinjoin",
+                    "run_id": "run-1",
+                    "engine": "wasabi",
+                    "kubernetes.image_prefix": "ghcr.io/ondrejman/",
+                    "images.emulator": "emulator:latest",
+                    "images.uploader": "pipeline:latest",
+                    "artifacts.uri": "s3://bucket/runs",
+                    "artifacts.endpoint_url": "https://s3.cl4.du.cesnet.cz",
+                    "artifacts.secret_name": "coinjoin-s3",
+                    "kubernetes.distributor_startup_timeout": 1800,
+                }
+            ),
+            "{}",
         )
     )
     job = next(item for item in manifest["items"] if item["kind"] == "Job")
@@ -156,19 +164,23 @@ def test_s3_controller_receives_distributor_startup_timeout() -> None:
 def test_s3_controller_can_use_an_imported_btc_node_image() -> None:
     manifest = json.loads(
         render_s3_emulation_resources(
-            namespace="coinjoin",
-            run_id="run-1",
-            scenario_json="{}",
-            engine="wasabi",
-            image_prefix="ghcr.io/ondrejman/",
-            emulator_image="emulator:latest",
-            uploader_image="pipeline:latest",
-            artifact_uri="s3://bucket/runs",
-            endpoint_url="https://s3.cl4.du.cesnet.cz",
-            secret_name="coinjoin-s3",
-            btc_node_image="btc-node:test",
-            kubernetes_image_pull_policy="IfNotPresent",
-            btc_node_initial_block_count="201",
+            PipelineConfiguration.from_paths(
+                {
+                    "kubernetes.namespace": "coinjoin",
+                    "run_id": "run-1",
+                    "engine": "wasabi",
+                    "kubernetes.image_prefix": "ghcr.io/ondrejman/",
+                    "images.emulator": "emulator:latest",
+                    "images.uploader": "pipeline:latest",
+                    "artifacts.uri": "s3://bucket/runs",
+                    "artifacts.endpoint_url": "https://s3.cl4.du.cesnet.cz",
+                    "artifacts.secret_name": "coinjoin-s3",
+                    "kubernetes.btc_node_image": "btc-node:test",
+                    "kubernetes.image_pull_policy": "IfNotPresent",
+                    "kubernetes.btc_node_initial_block_count": 201,
+                }
+            ),
+            "{}",
         )
     )
     job = next(item for item in manifest["items"] if item["kind"] == "Job")
@@ -733,8 +745,9 @@ def test_s3_emulation_forwards_timeout_to_uploader_manifest(
     ):
         run_s3_kubernetes_emulation(args)
 
-    assert render.call_args.kwargs["emulation_timeout_seconds"] == 123
-    assert render.call_args.kwargs["scenario_json"] == scenario.read_text(encoding="utf-8")
+    config, scenario_json = render.call_args.args
+    assert config.emulation_timeout == 123
+    assert scenario_json == scenario.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

@@ -16,10 +16,16 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from coinjoin_pipeline.configuration import required
 from coinjoin_pipeline.execution.planned_quota import PLANNED_QUOTA_ANNOTATION, planned_quota_annotation
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
+from coinjoin_pipeline.images import resolve_uploader_image
 from coinjoin_pipeline.paths import EXECUTION_ROOT, REQUIRED_EXPORTERS
+
+if TYPE_CHECKING:
+    from coinjoin_pipeline.configuration import PipelineConfiguration
 
 S3_CONTROLLER_RESOURCE_REQUESTS = {"cpu": "250m", "memory": "512Mi"}
 S3_CONTROLLER_RESOURCE_LIMITS = {"cpu": "1", "memory": "1Gi"}
@@ -520,29 +526,24 @@ def _execution_script(*names: str) -> str:
     return "".join((EXECUTION_ROOT / name).read_text(encoding="utf-8") for name in names)
 
 
-def render_s3_emulation_resources(
-    *,
-    namespace: str,
-    run_id: str,
-    scenario_json: str,
-    engine: str,
-    image_prefix: str,
-    emulator_image: str,
-    uploader_image: str,
-    artifact_uri: str,
-    endpoint_url: str,
-    secret_name: str,
-    emulation_timeout_seconds: int = 21600,
-    scheduling_timeout_seconds: int = S3_JOB_START_TIMEOUT_SECONDS,
-    distributor_startup_timeout: str | None = None,
-    btc_node_image: str | None = None,
-    kubernetes_image_pull_policy: str | None = None,
-    btc_node_initial_block_count: str | None = None,
-    owner: str | None = None,
-    planned_quota: str | None = None,
-) -> str:
-    """Render a kubectl-compatible JSON resource list for in-cluster emulation."""
+def _text(value: int | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def render_s3_emulation_resources(config: PipelineConfiguration, scenario_json: str) -> str:
+    """Render a kubectl-compatible JSON resource list for the in-cluster emulation of one run.
+
+    Without ``artifacts.secret_name`` the Job reads the run's own Secret, named like the Job.
+    """
+    kubernetes, artifacts = config.kubernetes, config.artifacts
+    namespace = kubernetes.namespace
+    run_id = required(config.run_id, "run_id")
+    owner, planned_quota = kubernetes.owner, kubernetes.planned_quota
+    btc_node_image = kubernetes.btc_node_image
+    emulator_image = required(config.images.emulator, "images.emulator")
+    uploader_image = resolve_uploader_image(config)
     name = s3_emulation_job_name(run_id)
+    secret_name = artifacts.secret_name or name
     labels = run_labels(run_id, owner)
     btc_node_image_arg = ' --btc-node-image "$BTC_NODE_IMAGE"' if btc_node_image else ""
     controller = (
@@ -565,8 +566,8 @@ def render_s3_emulation_resources(
     env: list[dict] = [
         _env("NAMESPACE", namespace),
         _env("RUN_ID", run_id),
-        _env("ENGINE", engine),
-        _env("IMAGE_PREFIX", image_prefix),
+        _env("ENGINE", config.engine),
+        _env("IMAGE_PREFIX", kubernetes.image_prefix),
         _field_env("COINJOIN_OWNER_POD_NAME", "metadata.name"),
         _field_env("COINJOIN_OWNER_POD_UID", "metadata.uid"),
         _field_env("COINJOIN_OWNER_POD_NAMESPACE", "metadata.namespace"),
@@ -574,10 +575,10 @@ def render_s3_emulation_resources(
     # The controller runs in a separate container, so overrides set on the
     # frontend reach it only explicitly; the emulator validates each one.
     for variable, value in (
-        ("COINJOIN_DISTRIBUTOR_STARTUP_TIMEOUT", distributor_startup_timeout),
+        ("COINJOIN_DISTRIBUTOR_STARTUP_TIMEOUT", _text(kubernetes.distributor_startup_timeout)),
         ("BTC_NODE_IMAGE", btc_node_image),
-        ("KUBERNETES_IMAGE_PULL_POLICY", kubernetes_image_pull_policy),
-        ("COINJOIN_BTC_NODE_INITIAL_BLOCK_COUNT", btc_node_initial_block_count),
+        ("KUBERNETES_IMAGE_PULL_POLICY", kubernetes.image_pull_policy),
+        ("COINJOIN_BTC_NODE_INITIAL_BLOCK_COUNT", _text(kubernetes.btc_node_initial_block_count)),
         # The emulator labels its pods and services with it (coinjoin.owner).
         ("COINJOIN_RUN_OWNER", owner),
     ):
@@ -585,15 +586,15 @@ def render_s3_emulation_resources(
             env.append(_env(variable, value))
     artifact_env: list[dict] = [
         _env("RUN_ID", run_id),
-        _env("ARTIFACT_URI", artifact_uri),
-        _env("S3_ENDPOINT_URL", endpoint_url),
+        _env("ARTIFACT_URI", required(artifacts.uri, "artifacts.uri")),
+        _env("S3_ENDPOINT_URL", required(artifacts.endpoint_url, "artifacts.endpoint_url")),
         _secret_env(secret_name, "S3_ACCESS_KEY_ID"),
         _secret_env(secret_name, "S3_SECRET_ACCESS_KEY"),
         _secret_env(secret_name, "S3_DEFAULT_REGION", optional=True),
     ]
     uploader_env: list[dict] = [
         _env("NAMESPACE", namespace),
-        _env("EMULATION_TIMEOUT_SECONDS", str(emulation_timeout_seconds)),
+        _env("EMULATION_TIMEOUT_SECONDS", str(config.emulation_timeout)),
         _field_env("POD_NAME", "metadata.name"),
         *artifact_env,
     ]
@@ -627,7 +628,7 @@ def render_s3_emulation_resources(
             "spec": {
                 "backoffLimit": 0,
                 "activeDeadlineSeconds": (
-                    scheduling_timeout_seconds + emulation_timeout_seconds + S3_JOB_DEADLINE_GRACE_SECONDS
+                    S3_JOB_START_TIMEOUT_SECONDS + config.emulation_timeout + S3_JOB_DEADLINE_GRACE_SECONDS
                 ),
                 "ttlSecondsAfterFinished": S3_JOB_TTL_SECONDS_AFTER_FINISHED,
                 "template": {

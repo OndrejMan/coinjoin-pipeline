@@ -34,10 +34,6 @@ def pin_emulation_images(args: PipelineConfiguration) -> PipelineConfiguration:
     return replace(args, images=images)
 
 
-def _text(value: int | None) -> str | None:
-    return None if value is None else str(value)
-
-
 def run_s3_kubernetes_emulation(args: PipelineConfiguration) -> None:
     """Render and submit a Kubernetes job that uploads its artifacts to S3."""
     if not args.scenario:
@@ -52,25 +48,7 @@ def run_s3_kubernetes_emulation(args: PipelineConfiguration) -> None:
     run_id = required(args.run_id, "run_id")
     # Without a named Secret the run gets its own, made from the frontend's credentials file.
     temporary_secret = args.artifacts.secret_name is None
-    manifest = render_s3_emulation_resources(
-        namespace=args.kubernetes.namespace,
-        run_id=run_id,
-        scenario_json=scenario_path.read_text(encoding="utf-8"),
-        engine=args.engine,
-        image_prefix=args.kubernetes.image_prefix,
-        emulator_image=required(args.images.emulator, "images.emulator"),
-        uploader_image=resolve_uploader_image(args),
-        artifact_uri=required(args.artifacts.uri, "artifacts.uri"),
-        endpoint_url=required(args.artifacts.endpoint_url, "artifacts.endpoint_url"),
-        secret_name=args.artifacts.secret_name or s3_emulation_job_name(run_id),
-        emulation_timeout_seconds=args.emulation_timeout,
-        distributor_startup_timeout=_text(kubernetes.distributor_startup_timeout),
-        btc_node_image=kubernetes.btc_node_image,
-        kubernetes_image_pull_policy=kubernetes.image_pull_policy,
-        btc_node_initial_block_count=_text(kubernetes.btc_node_initial_block_count),
-        owner=kubernetes.owner,
-        planned_quota=kubernetes.planned_quota,
-    )
+    manifest = render_s3_emulation_resources(args, scenario_path.read_text(encoding="utf-8"))
     credentials_file = required(args.artifacts.credentials_file, "artifacts.credentials_file")
     profile = required(args.artifacts.profile, "artifacts.profile")
     if args.dry_run:
