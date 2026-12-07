@@ -135,7 +135,7 @@ HELP = {
     "pbs.conductor.queue": "PBS queue of the job that drives an S3 full-run (MetaCentrum: oven); unset: the default queue",
     "pbs.conductor.modules": (
         "environment modules that job loads on its node before the pipeline (module add), for what the "
-        "node lacks beside its Python 3.10+ with PyYAML, s5cmd and PBS client (MetaCentrum: kubectl/1.22.2)"
+        "node lacks beside its Python 3.10+ with PyYAML, s5cmd and PBS client (MetaCentrum: kubectl, without a version for the newest one)"
     ),
     "pbs.conductor.mem": "memory of that job",
     "pbs.conductor.walltime": (

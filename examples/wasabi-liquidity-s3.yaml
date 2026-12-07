@@ -37,7 +37,7 @@ pbs:
   # MetaCentrum's kubectl module, as the oven node has none of its own.
   conductor:
     queue: oven
-    modules: [kubectl/1.22.2]
+    modules: [kubectl]
   analysis:
     ncpus: 2
     mem: 8gb

@@ -87,7 +87,7 @@ SCENARIO_FILE = "scenario.json"
 MAX_WALLTIME_SECONDS = 720 * 3600
 #: Bundle download, module loading and the last uploads, on top of what the run itself may take.
 WALLTIME_OVERHEAD_SECONDS = 30 * 60
-#: An environment module as `module add` takes it: name/version, as kubectl/1.22.2.
+#: An environment module as `module add` takes it: a name, as kubectl (the newest installed), or name/version.
 MODULE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*(?:/[A-Za-z0-9._+-]+)*")
 #: Image references the launcher resolved; the conductor must not resolve them again from its own environment.
 RESOLVED_IMAGE_PATHS = (

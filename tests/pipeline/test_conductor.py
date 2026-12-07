@@ -506,7 +506,7 @@ def run_job(
         # What the node's profile defines: the environment-modules shell function.
         "BASH_FUNC_module%%": (
             '() { echo "module $*"; [ "$2" = missing/1 ] && return 1; '
-            f'export PATH="{tmp_path}/modules/$2/bin:$PATH"; }}'
+            f'export PATH="{tmp_path}/modules/$2/bin:$PATH" LOADEDMODULES="${{LOADEDMODULES:+$LOADEDMODULES:}}$2"; }}'
         ),
     }
     process = subprocess.Popen(["bash", str(job)], env=environment, start_new_session=True)
@@ -611,20 +611,26 @@ def test_a_node_without_a_supported_python_fails_the_run_with_the_reason(tmp_pat
 
 
 def test_the_job_loads_the_sites_modules_before_the_pipeline(tmp_path: Path) -> None:
-    kubectl = tmp_path / "modules/kubectl/1.22.2/bin/kubectl"
+    # The site names the module without a version; the record says which one the job got.
+    kubectl = tmp_path / "modules/kubectl/bin/kubectl"
     kubectl.parent.mkdir(parents=True)
-    kubectl.write_text("#!/bin/bash\n")
-    kubectl.chmod(0o755)
-    code, remote = run_job(
-        tmp_path, 'echo "kubectl at $(command -v kubectl)"', modules=("kubectl/1.22.2", "missing/1")
+    kubectl.write_text(
+        "#!/bin/bash\n"
+        """echo '{"clientVersion": {"major": "1", "gitVersion": "v1.36.1"}, "kustomizeVersion": "v5"}'\n"""
     )
+    kubectl.chmod(0o755)
+    code, remote = run_job(tmp_path, 'echo "kubectl at $(command -v kubectl)"', modules=("kubectl", "missing/1"))
 
     assert code == 0
     log = (remote / "log").read_text()
-    assert "module add kubectl/1.22.2" in log
+    assert "module add kubectl" in log
     # A module that does not load only says so; the pipeline's check then names what is missing.
     assert "Module missing/1 did not load" in log
     assert f"kubectl at {kubectl}" in log
+    assert f"[conductor] kubectl: {kubectl} (v1.36.1); modules: kubectl" in log
+    record = json.loads((remote / "tools-77.pbs.json").read_text())
+    assert record["pbs_job"] == "77.pbs"
+    assert (record["modules"], record["kubectl"], record["kubectl_version"]) == ("kubectl", str(kubectl), "v1.36.1")
 
 
 def test_the_script_names_the_modules_and_refuses_one_that_would_leave_its_line(tmp_path: Path) -> None:

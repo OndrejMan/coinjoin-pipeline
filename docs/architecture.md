@@ -214,7 +214,7 @@ The launching command (`conductor.launch_full_run`) runs steps 1 and 2 and then:
 - submits the conductor (`conductor.sh`, queue `pbs.conductor.queue`, memory and walltime
   `pbs.conductor.mem` and `.walltime`; the default memory is 500 MB: on MetaCentrum's
   `oven` the job usually takes 140–175 MB, but PBS killed it at 150 MB and at 351 and
-  387 MB of 250 MB while it created the emulation: the `kubectl/1.22.2` module takes about
+  387 MB of 250 MB while it created the emulation: MetaCentrum's `kubectl` 1.22.2 takes about
   300 MB for any `kubectl apply -f` against the 1.36 cluster (1.31.2 takes 58 MB); the default walltime covers every emulation attempt
   and every stage with its queue margin, at most 720 h) and records its job ID like a
   stage's, in `.pbs/conductor.jobid` and in `.pipeline/conductor/jobid`;
@@ -225,8 +225,10 @@ The conductor downloads the bundle and runs `cjp run experiment.yaml --drive`
 (`resume.resume_full_run`) with the node's own tools: the first of `python3`,
 `python3.13` … `python3.10` that has PyYAML, `s5cmd` and the PBS client, which MetaCentrum's
 `oven` node has. Before the pipeline it loads the site's environment modules
-(`pbs.conductor.modules`, `module add`; on MetaCentrum `kubectl/1.22.2`, which reads and
-checks rights against the cluster's 1.36). Nothing is downloaded and no image is used: a
+(`pbs.conductor.modules`, `module add`; on MetaCentrum `kubectl` without a version, so the
+newest installed one loads: on 2026-12-07 the only one, 1.22.2, which reads and checks rights
+against the cluster's 1.36). The job logs which `kubectl` and modules it got and writes them
+to `.pipeline/conductor/tools-<PBS job>.json`. Nothing is downloaded and no image is used: a
 node without `kubectl` on `PATH` after its modules fails the run's preflight, which names
 it. `--drive` brings the
 run from whatever its records say to its report: steps 3 to 6 for a new run. The job

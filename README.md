@@ -314,7 +314,8 @@ or closing the host, does not touch the run, and `--detach` returns right after 
 `pbs.conductor.queue` names the queue for the job (MetaCentrum: `oven`). The job runs the
 pipeline with the node's own Python 3.10+ with PyYAML, `s5cmd` and PBS client, which
 MetaCentrum's `oven` node has, and `kubectl` from the environment modules in
-`pbs.conductor.modules` (MetaCentrum: `kubectl/1.22.2`), loaded before the pipeline. A
+`pbs.conductor.modules` (MetaCentrum: `kubectl`, without a version so that the newest one
+loads), loaded before the pipeline; `.pipeline/conductor/tools-<PBS job>.json` records which. A
 conductor that PBS killed leaves the run where it was: `cjp run <file> --resume-run
 --run-id <id>` submits a new one, which keeps what is finished or still running. Once the
 job is submitted the run needs nothing from the launching host: its state is the job's in

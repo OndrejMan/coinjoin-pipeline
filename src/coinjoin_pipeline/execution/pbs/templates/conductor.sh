@@ -3,8 +3,9 @@
 #
 # The job downloads the bundle its launcher uploaded and runs the pipeline from it with
 # --drive, with the node's own Python, s5cmd and qsub after loading CONDUCTOR_MODULES for
-# what the node lacks (MetaCentrum's oven: kubectl). Its log goes to S3 every 30 s, after the log of the jobs that
-# drove the run before it. A terminal marker is written only when the pipeline itself
+# what the node lacks (MetaCentrum's oven: kubectl). The site names its modules without a
+# version, so a job takes the newest one installed; tools-<job>.json in S3 records which. Its
+# log goes to S3 every 30 s, after the log of the jobs that drove the run before it. A terminal marker is written only when the pipeline itself
 # ended: a job that was cancelled, hit its walltime or lost its node leaves none, so the
 # run stays resumable with --resume-run.
 #
@@ -50,6 +51,20 @@ load_modules() {
   set -u
 }
 
+record_tools() {
+  # Which modules and kubectl this job got, as the site may name its modules without a version.
+  local path version="" modules="${LOADEDMODULES:-}"
+  path=$(command -v kubectl || echo none)
+  if [ "$path" != none ]; then
+    version=$(kubectl version --client -o json 2>/dev/null | grep -o '"gitVersion": *"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+  fi
+  echo "[conductor] kubectl: $path${version:+ ($version)}; modules: ${modules:-none}"
+  printf '{"pbs_job": "%s", "host": "%s", "time": "%s", "modules": "%s", "kubectl": "%s", "kubectl_version": "%s"}\n' \
+    "${PBS_JOBID:-}" "$(hostname)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$modules" "$path" "$version" >"$WORK/tools.json"
+  s5 cp "$WORK/tools.json" "$CONDUCTOR_PREFIX/tools-${PBS_JOBID:-local}.json" >/dev/null 2>&1 ||
+    echo "[conductor] Could not upload the record of its tools"
+}
+
 node_python() {
   # The node's default python3 may predate the pipeline (3.9 on RHEL 9) with a newer one beside it.
   local candidate
@@ -81,7 +96,7 @@ trap 'KILLED=1' TERM INT
 UPLOADER=$!
 
 load_modules >>"$LOG" 2>&1
-echo "[conductor] kubectl: $(command -v kubectl || echo none)" >>"$LOG"
+record_tools >>"$LOG" 2>&1
 
 drive >>"$LOG" 2>&1
 code=$?
