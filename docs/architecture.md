@@ -212,9 +212,10 @@ The launching command (`conductor.launch_full_run`) runs steps 1 and 2 and then:
   has neither this host's environment nor its `.git`, so nothing is decided there again;
 - refuses a run ID whose prefix already holds a bundle;
 - submits the conductor (`conductor.sh`, queue `pbs.conductor.queue`, memory and walltime
-  `pbs.conductor.mem` and `.walltime`; the default memory is 250 MB: on MetaCentrum's
-  `oven` the job takes 140–175 MB whatever the run, PBS killed it at 150 MB and a full run
-  finished within 250 MB; the default walltime covers every emulation attempt
+  `pbs.conductor.mem` and `.walltime`; the default memory is 500 MB: on MetaCentrum's
+  `oven` the job usually takes 140–175 MB, but PBS killed it at 150 MB and at 351 and
+  387 MB of 250 MB while it created the emulation: the `kubectl/1.22.2` module takes about
+  300 MB for any `kubectl apply -f` against the 1.36 cluster (1.31.2 takes 58 MB); the default walltime covers every emulation attempt
   and every stage with its queue margin, at most 720 h) and records its job ID like a
   stage's, in `.pbs/conductor.jobid` and in `.pipeline/conductor/jobid`;
 - follows the job to its terminal marker and prints its log, or returns at once with
