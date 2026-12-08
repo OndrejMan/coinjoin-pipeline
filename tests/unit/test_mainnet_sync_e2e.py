@@ -208,7 +208,7 @@ def test_mainnet_ci_is_automatic_and_publishes_diagnostics_on_failure():
     assert "push" in triggers and "pull_request" in triggers
     job = workflow["jobs"]["mainnet-sync-bounded"]
     assert job["needs"] == "pbs-apptainer-image" and "if" not in job
-    assert job["env"]["MAINNET_TEST_TARGET_HEIGHT"] == "400000"
+    assert job["env"]["MAINNET_TEST_TARGET_HEIGHT"] == "340000"
     run = next(step for step in job["steps"] if "test-mainnet-sync-mainnet.sh" in step.get("run", ""))
     assert "timeout " in run["run"]
     upload = next(step for step in job["steps"] if step.get("uses") == "actions/upload-artifact@v4")

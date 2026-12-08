@@ -12,10 +12,10 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 mode=${1:-regtest}
 case "$mode" in
   regtest) target=1200 ;;
-  mainnet) target=${MAINNET_TEST_TARGET_HEIGHT:-400000} ;;
+  mainnet) target=${MAINNET_TEST_TARGET_HEIGHT:-340000} ;;
   -h|--help)
     echo 'Usage: test-mainnet-sync-local.sh [regtest|mainnet]'
-    echo 'mainnet: MAINNET_TEST_TARGET_HEIGHT=400000 (1..400000), then another 1000 blocks.'
+    echo 'mainnet: MAINNET_TEST_TARGET_HEIGHT=340000 (1..400000), then another 1000 blocks.'
     exit 0 ;;
   *) echo "Unknown test network: $mode" >&2; exit 2 ;;
 esac

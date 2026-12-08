@@ -80,7 +80,7 @@ jobs:
     needs: pbs-apptainer-image
     timeout-minutes: 2520
     env:
-      MAINNET_TEST_TARGET_HEIGHT: '400000'
+      MAINNET_TEST_TARGET_HEIGHT: '340000'
       MAINNET_TEST_MAX_DATA_MB: '262144'
       MAINNET_TEST_GENERATION_TIMEOUT: '72000'
       MAINNET_CORE_LOCAL_IMAGE: coinjoin-pipeline-mainnet-core:${{ github.run_id }}-${{ github.run_attempt }}

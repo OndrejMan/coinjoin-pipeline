@@ -479,20 +479,25 @@ S3. The confirmed results and their limits are in the linked record.
 
 `tests/test-mainnet-sync-mainnet.sh` uses the same test chain as the regtest variant, but
 starts with an empty data directory, and a real Bitcoin Core downloads mainnet over the
-public P2P network. The default first target is **400000**; Dumplings thus actually
-processes blocks from its start height 336861.
+public P2P network. CI sets the first target to **340000** (the script's default; at most
+400000), just above Dumplings' start height 336861, so Dumplings actually scans a few
+thousand blocks. A target below 336861 would leave the Dumplings scan untested. The target
+was 400000 until 2026-12-08: the reindex and BlockSci parse cover the whole chain from
+genesis and Dumplings scanned about 65000 blocks, so each of the two rebuild generations
+took about seven hours and the job about 23.5 hours.
 The second pass continues from the actual frozen height and asks for another 1000 blocks.
-It is not an exact cut at height 400000: the overshoot by blocks already in progress
+It is not an exact cut at the target: the overshoot by blocks already in progress
 described above applies. A separate check refuses a Core height above 450000 and more than
-256 GiB in total of working data, index, MinIO and restored copies. The height reserve
-allows the Core overshoot and the second generation above 400000. Image tar/SIF files do
-not count toward this data limit. Each generation is waited for at most 34200 seconds
-(9.5 hours); CI limits the whole test, preparing the images for Apptainer included, to
-1200 minutes and the whole job, builds included, to 1260 minutes. The producer has a
-budget of 8 GiB RAM / 6 hours, BlockSci 16 GiB RAM / 3 hours. The original 90 minutes
-were not enough for the producer: with the 400000 target, the Core synchronization alone
-took about 80 minutes, and PBS then killed the Dumplings scan in progress.
-The generation limit covers both consecutive PBS jobs and a half-hour reserve; the test
+256 GiB in total of working data, index, MinIO and restored copies. Image tar/SIF files do
+not count toward this data limit. Each generation is waited for at most 72000 seconds
+(20 hours); CI limits the whole test, preparing the images for Apptainer included, to
+2460 minutes and the whole job, builds included, to 2520 minutes. These limits were sized
+for the 400000 target and stay as an upper bound. The reindex has a budget of 8 GiB RAM /
+3 hours, the producer 8 GiB RAM / 6 hours, BlockSci 16 GiB RAM / 8 hours. The original
+90 minutes were not enough for the producer: with the 400000 target, the Core
+synchronization alone took about 80 minutes, and PBS then killed the Dumplings scan in
+progress.
+The generation limit covers every PBS job of a generation and a half-hour reserve; the test
 limit covers two generations and an hour for preparation and checking the restore.
 
 The Dumplings progress reports the frozen Core height in `height` and the scanner
@@ -504,7 +509,7 @@ incremental progress, the archive of the completed block files in the local MinI
 restore of both backups with SHA-256, an actual start of the restored Core and loading the
 restored index in BlockSci.
 After the restore both must return the same height, tip hash and mainnet genesis; the Core
-checkpoint must refer to the matching index backup. The default target 400000 also covers
+checkpoint must refer to the matching index backup. The CI target 340000 also covers
 an actual Dumplings scan. The test does not prescribe how many CoinJoins are found and,
 without ground truth, does not measure detection quality. Actually deleting old blk files
 remains a required check of the regtest variant, where the small dataset reliably triggers
