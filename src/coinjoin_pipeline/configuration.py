@@ -203,11 +203,10 @@ class PBSConductorConfiguration(ConfigurationModel):
     # Site-specific: environment modules the job loads on its node first, for what the node lacks
     # beside its Python, s5cmd and PBS client (MetaCentrum's oven: kubectl, the newest installed).
     modules: tuple[str, ...] = option(())
-    # On MetaCentrum's oven node the job takes 140-175 MB whatever the run (local PBS counts 87 MB):
-    # PBS killed a 150 MB job at 170 MB (2026-12-05) and two 250 MB jobs at 351 and 387 MB while
-    # they created the emulation (2026-12-06): oven's kubectl 1.22.2 takes ~300 MB for any
-    # `kubectl apply -f` against the 1.36 cluster (kubectl 1.31.2: 58 MB), measured 2026-12-07.
-    mem: str = option("500mb")
+    # On MetaCentrum's oven node the conductor typically used 140–175 MiB. The old kubectl
+    # module's apply peaked at about 300 MiB RSS, so the default was temporarily 500 MiB.
+    # With kubectl 1.36.7, the same server-side dry run peaked at 64–66 MiB (2026-12-08).
+    mem: str = option("250mb")
     walltime: str | None = option(None)
 
 
