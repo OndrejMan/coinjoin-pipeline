@@ -16,6 +16,9 @@ from urllib.request import Request, urlopen
 # Kernel of a notebook run at start; prepare() installs it.
 KERNEL = "blocksci"
 
+# Seconds a notebook run at start gets before JupyterLab is offered: a quick one then opens finished.
+AUTORUN_HEAD_START = 60
+
 
 def available_port(preferred):
     """The preferred port when it is free, else any free one, so two notebook jobs can share a node."""
@@ -101,6 +104,27 @@ def autorun_target(root, control):
     return notebook, content.get("exit") is True
 
 
+def autorun_copy(path):
+    """The copy of a notebook run at start that receives its outputs; a script has none."""
+    return path.with_name(path.stem + ".autorun.ipynb") if path.suffix == ".ipynb" else None
+
+
+def start_autorun(path):
+    """Run the file in the background; returns the process and the copy to open, already there without outputs."""
+    copy = autorun_copy(path)
+    if copy is not None:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        for cell in document["cells"]:
+            if cell["cell_type"] == "code":
+                cell.update({"outputs": [], "execution_count": None})
+        copy.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    runner = subprocess.Popen(  # pylint: disable=consider-using-with
+        [sys.executable, sys.argv[0], "--run-file", str(path)]
+    )
+    print("[blocksci-notebook] Autorun: " + path.name + " started", flush=True)
+    return runner, copy
+
+
 def run_file(path):
     """Run one notebook or script headless; save a .autorun.ipynb copy after every cell. Exit status 0/1."""
     os.chdir(path.parent)
@@ -111,7 +135,7 @@ def run_file(path):
     from nbclient.exceptions import CellExecutionError  # pylint: disable=import-error,import-outside-toplevel
 
     document = nbformat.read(str(path), as_version=4)
-    copy = path.with_name(path.stem + ".autorun.ipynb")
+    copy = autorun_copy(path)
     client = NotebookClient(
         document, timeout=None, kernel_name=KERNEL, resources={"metadata": {"path": str(path.parent)}}
     )
@@ -200,6 +224,12 @@ def main():
                 time.sleep(0.2)
         else:
             return process.wait()
+        copy = None
+        if autorun is not None:
+            runner, copy = start_autorun(autorun[0])
+            deadline = time.monotonic() + AUTORUN_HEAD_START
+            while runner.poll() is None and process.poll() is None and not stopping and time.monotonic() < deadline:
+                time.sleep(0.2)
         info = {
             "runId": run_id,
             "jobId": os.environ["NOTEBOOK_JOB_ID"],
@@ -209,6 +239,9 @@ def main():
             "baseUrl": base,
             "token": os.environ["JUPYTER_TOKEN"],
         }
+        if copy is not None:
+            # The Lab opens the copy with the outputs instead of the notebook it sent.
+            info["file"] = copy.name
         temporary = connection.with_suffix(".tmp")
         temporary.write_text(json.dumps(info))
         temporary.replace(connection)
@@ -229,22 +262,17 @@ def main():
             + host,
             flush=True,
         )
-        if autorun is None:
+        if autorun is None or runner is None:
             return process.wait()
-        notebook, exit_on_finish = autorun
         # JupyterLab stays up to watch the run. With exit on finish the job ends with the
         # notebook, and the stage then uploads the notebook directory with its results.
-        print("[blocksci-notebook] Autorun: " + notebook.name + " started", flush=True)
-        runner = subprocess.Popen(  # pylint: disable=consider-using-with
-            [sys.executable, sys.argv[0], "--run-file", str(notebook)]
-        )
         while runner.poll() is None and process.poll() is None:
             time.sleep(1)
         if runner.poll() is None:
             runner.terminate()
             runner.wait()
             return process.returncode or 1
-        if exit_on_finish:
+        if autorun[1]:
             return runner.returncode
         print("[blocksci-notebook] Autorun ended; JupyterLab stays up until Stop run or the walltime", flush=True)
         return process.wait()

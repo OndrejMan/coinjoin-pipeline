@@ -106,6 +106,24 @@ def test_run_file_saves_every_cell_and_stops_at_the_first_error(tmp_path, monkey
     assert "ValueError" in json.dumps(saved.cells[1].outputs)
 
 
+def test_autorun_opens_a_copy_that_exists_before_the_first_cell_ends(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(blocksci_notebook.subprocess, "Popen", lambda command: started.append(command) or "runner")
+    cells = [
+        {"cell_type": "markdown", "metadata": {}, "source": ["# Kola"]},
+        {"cell_type": "code", "metadata": {}, "source": ["1"], "outputs": [{"old": 1}], "execution_count": 7},
+    ]
+    path = tmp_path / "n.ipynb"
+    path.write_text(json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": cells}))
+    assert blocksci_notebook.start_autorun(path) == ("runner", tmp_path / "n.autorun.ipynb")
+    copy = json.loads((tmp_path / "n.autorun.ipynb").read_text())
+    assert copy["cells"] == [cells[0], {**cells[1], "outputs": [], "execution_count": None}]
+    assert started[0][-2:] == ["--run-file", str(path)]
+    # A script has no outputs to keep, so JupyterLab opens the script itself.
+    (tmp_path / "s.py").write_text("")
+    assert blocksci_notebook.start_autorun(tmp_path / "s.py") == ("runner", None)
+
+
 class _Bucket:
     """What `s5cmd sync` and `ls` would do, kept in memory: key -> size."""
 
