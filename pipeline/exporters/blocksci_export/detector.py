@@ -91,10 +91,16 @@ class HeuristicsNamespace(Protocol):
     coinjoin: CoinjoinHeuristics
 
 
+class CoinjoinCluster(Protocol):
+    index: int
+
+    def address_count(self) -> int: ...
+
+
 class CoinjoinClusterer(Protocol):
     """The ``CoinjoinClusterManager`` lookup used to read cluster assignments."""
 
-    def cluster_with_address(self, address: object) -> object: ...
+    def cluster_with_address(self, address: object) -> CoinjoinCluster: ...
 
 
 class CoinjoinClusterManagerType(Protocol):
@@ -458,20 +464,13 @@ def _run_coinjoin_clustering(
 
 def _cluster_index_for_address(chain: BlocksciChain, clusterer: CoinjoinClusterer, address_text: str) -> str | None:
     """Return the cluster index for ``address_text``, or None if it is not comparable."""
-    try:
-        address = chain.address_from_string(address_text)
-        if not address:
-            return None
-        cluster = clusterer.cluster_with_address(address)
-        address_count = safe_attr(cluster, "address_count")
-        if callable(address_count) and address_count() == 0:
-            return None
-        cluster_index = safe_attr(cluster, "index")
-        if cluster_index is None:
-            return None
-        return str(cluster_index)
-    except Exception:
+    address = chain.address_from_string(address_text)
+    if not address:
         return None
+    cluster = clusterer.cluster_with_address(address)
+    if cluster.address_count() == 0:
+        return None
+    return str(cluster.index)
 
 
 def export_blocksci_cluster_assignments_for_addresses(
@@ -498,7 +497,10 @@ def export_blocksci_cluster_assignments_for_addresses(
     predicted: dict[str, str] = {}
     skipped = 0
     for address_text in requested_addresses:
-        cluster_index = _cluster_index_for_address(chain, clusterer, address_text)
+        try:
+            cluster_index = _cluster_index_for_address(chain, clusterer, address_text)
+        except Exception as exc:
+            return None, f"BlockSci cluster lookup failed for {address_text}: {exc}"
         if cluster_index is None:
             skipped += 1
             continue

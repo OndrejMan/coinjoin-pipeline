@@ -127,6 +127,142 @@ def test_a_reference_without_coinjoins_compares_nothing(tmp_path, labels):
         comparison.compare(tmp_path, plan("v1", "v2"))
 
 
+def write_blocksci(root: Path, stage: str, **overrides) -> None:
+    path = root / "versions" / stage / "blocksci-analysis_data" / "blocksci_analysis.json"
+    path.parent.mkdir(parents=True)
+    artifact = {
+        "mode": "emulator",
+        "run_id": "stored-1",
+        "parameters": {"coinjoin_type": "wasabi2"},
+        "integration_diagnostics": {
+            "status": "not_ok",  # image digests unavailable
+            "chain": {"status": "ok", "blocksci_chain_height": 1038},
+            "target_txids": {"status": "ok", "total": 2},
+        },
+        "records": {"a": {"inputs": [{"value": 5, "address": "x"}], "outputs": []}},
+        "mix_events": {"a": {"inputs": ["MIX_ENTER"], "outputs": []}},
+        "predicted_address_clusters": {"x": "1"},
+        **overrides,
+    }
+    path.write_text(json.dumps(artifact))
+
+
+@pytest.mark.parametrize("failure", ["address", "lookup", "count", "index"])
+def test_failed_address_lookup_cannot_make_two_partial_cluster_maps_agree(tmp_path, labels, monkeypatch, failure):
+    from exporters.blocksci_export import detector
+
+    def read(field, address, value):
+        if address == "y" and field == failure:
+            raise RuntimeError("cluster read error")
+        return value
+
+    class Cluster:
+        def __init__(self, address):
+            self.address = address
+
+        def address_count(self):
+            return read("count", self.address, 2)
+
+        @property
+        def index(self):
+            return read("index", self.address, 1)
+
+    chain = SimpleNamespace(address_from_string=lambda a: read("address", a, a))
+    manager = SimpleNamespace(cluster_with_address=lambda a: read("lookup", a, Cluster(a)))
+    monkeypatch.setattr(detector, "_require_blocksci", lambda: SimpleNamespace(Blockchain=lambda _: chain))
+    monkeypatch.setattr(detector, "_run_coinjoin_clustering", lambda *_: manager)
+    assignments, error = detector.export_blocksci_cluster_assignments_for_addresses(
+        tmp_path / "config", ["x", "y"], ["a"], tmp_path
+    )
+    assert assignments is None
+    assert "cluster read error" in error
+    for stage in ("v1", "v2"):
+        write_blocksci(tmp_path, stage, predicted_address_clusters=assignments, cluster_export_error=error)
+    with pytest.raises(comparison.ComparisonError, match="cluster read error"):
+        comparison.compare(tmp_path, plan("v1", "v2", component="blocksci", expected=["clusters"]))
+
+
+def test_blocksci_versions_compare_events_and_clusters(tmp_path, labels):
+    write_blocksci(tmp_path, "v1", predicted_address_clusters={"x": "1", "y": "1", "z": "2"})
+    # The same clusters under other numbers.
+    write_blocksci(tmp_path, "v2", predicted_address_clusters={"x": "7", "y": "7", "z": "9"})
+    assert comparison.compare(tmp_path, plan("v1", "v2", component="blocksci"))[0]["result"] == "identical"
+    write_blocksci(
+        tmp_path, "v3",
+        mix_events={"a": {"inputs": ["MIX_REMIX"], "outputs": []}},
+        predicted_address_clusters={"x": "1", "y": "2", "z": "2"},
+    )
+    report, _ = comparison.compare(tmp_path, plan("v1", "v3", component="blocksci"))
+    differences = report["components"]["blocksci"]["comparisons"][0]["differences"]
+    assert {name: kind["count"] for name, kind in differences.items()} == {"coins": 1, "clusters": 2}
+
+
+def test_what_one_blocksci_version_lacks_is_not_compared(tmp_path, labels):
+    reason = "This BlockSci build does not expose the binding"
+    write_blocksci(tmp_path, "mine")
+    write_blocksci(
+        tmp_path, "upstream", mix_events=None, predicted_address_clusters=None,
+        mix_events_error=reason, cluster_export_error=reason,
+    )
+    report, _ = comparison.compare(tmp_path, plan("upstream", "mine", component="blocksci"))
+    assert report["result"] == "identical"
+    assert report["components"]["blocksci"]["comparisons"][0]["not_compared"] == ["coins", "clusters"]
+    assert "one of them lacks coins, clusters" in comparison.summary_lines(report)[0]
+
+
+@pytest.mark.parametrize("reference", ["healthy", "unsupported", "failed"])
+@pytest.mark.parametrize("field", ["mix_events_error", "cluster_export_error"])
+def test_failed_blocksci_feature_invalidates_comparison(tmp_path, labels, reference, field):
+    reasons = {"unsupported": "This BlockSci build does not expose the binding", "failed": "runtime failure"}
+    write_blocksci(tmp_path, "v1", **{field: reasons.get(reference)})
+    write_blocksci(tmp_path, "v2", **{field: "runtime failure"})
+    with pytest.raises(comparison.ComparisonError, match="runtime failure"):
+        comparison.compare(tmp_path, plan("v1", "v2", component="blocksci", expected=["coins", "clusters"]))
+
+
+def test_no_detections_is_a_difference_not_a_classifier_error(tmp_path, labels):
+    write_blocksci(tmp_path, "v1")
+    write_blocksci(
+        tmp_path, "v2", records={}, mix_events=None, predicted_address_clusters=None,
+        mix_events_error="BlockSci detected no CoinJoins to classify.",
+        cluster_export_error="BlockSci detected no CoinJoins to cluster around.",
+    )
+    report, _ = comparison.compare(tmp_path, plan("v1", "v2", component="blocksci"))
+    assert report["result"] == "different"
+
+
+@pytest.mark.parametrize("check", ["chain", "target_txids"])
+def test_failed_blocksci_index_check_invalidates_even_identical_detections(tmp_path, labels, check):
+    write_blocksci(tmp_path, "v1")
+    diagnostics = {
+        "chain": {"status": "ok", "blocksci_chain_height": 1037, "max_exported_block_height": 1038},
+        "target_txids": {"status": "ok", "total": 2},
+    }
+    diagnostics[check]["status"] = "not_ok"
+    write_blocksci(tmp_path, "v2", integration_diagnostics=diagnostics)
+    with pytest.raises(comparison.ComparisonError, match=f"v2.*{check}") as error:
+        comparison.compare(tmp_path, plan("v1", "v2", component="blocksci"))
+    if check == "chain":
+        assert "1037" in str(error.value) and "1038" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"run_id": "other"}, "expected emulation"),
+        ({"integration_diagnostics": None}, "chain"),
+        ({"mix_events": {}}, "incomplete"),
+        ({"mix_events": {"a": {"inputs": [], "outputs": []}}}, "incomplete"),
+        ({"predicted_address_clusters": None}, "missing BlockSci"),
+    ],
+)
+def test_incomplete_or_unrelated_analysis_is_refused(tmp_path, labels, overrides, reason):
+    for stage in ("v1", "v2"):
+        write_blocksci(tmp_path, stage, **overrides)
+    with pytest.raises(comparison.ComparisonError, match=reason):
+        comparison.compare(tmp_path, plan("v1", "v2", component="blocksci"))
+
+
 def test_a_round_dumplings_gives_another_protocol_is_a_difference(tmp_path, labels):
     for stage, protocol in (("v1", "wasabi2"), ("v2", "other")):
         path = tmp_path / "versions" / stage / "dumplings_data" / "dumplings_detection.json"

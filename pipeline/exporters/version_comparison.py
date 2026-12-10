@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -11,15 +12,16 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from exporters.artifact_paths import (
+    ANALYSIS_ARTIFACT_FILE,
     BASELINE_FILE,
     DUMPLINGS_FILE,
     VERSIONS_DIR,
 )
-from exporters.common import JsonObject, digest_from_reference, load_json
+from exporters.common import NOT_EXPOSED, JsonObject, digest_from_reference, load_json, sha256_json
 from exporters.comparison import score_detections
 from exporters.emulator_data import build_emulator_data
 from exporters.report_builder import DUMPLINGS_PROTOCOLS
-from exporters.version_rows import Row, analysis_rows
+from exporters.version_rows import Row, analysis_rows, coin_row
 
 SCHEMA_VERSION = "1.0"
 #: The kinds of difference, in report order; versions.expected names those that do not fail the comparison.
@@ -43,6 +45,8 @@ class Result:
 
     # By the protocol the CoinJoin was found as and its txid.
     rows: dict[tuple[str, str], Row]
+    # address -> the first address of its cluster, which does not depend on cluster numbers.
+    clusters: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     # The kinds of difference (CATEGORIES) this version says nothing about.
     lacks: set[str] = field(default_factory=set)
@@ -50,14 +54,95 @@ class Result:
     record: JsonObject = field(default_factory=dict)
 
 
+def canonical_clusters(assignments: JsonObject | None) -> dict[str, str]:
+    first: dict[str, str] = {}
+    for address in sorted(assignments or {}):
+        first.setdefault(str((assignments or {})[address]), address)
+    return {address: first[str(cluster)] for address, cluster in (assignments or {}).items()}
+
+
+def blocksci_row(record: JsonObject, events: JsonObject | None) -> Row:
+    """A CoinJoin BlockSci detected, its coins with the liquidity event BlockSci gave them."""
+
+    def coins(side: str) -> Iterable[tuple[str, int, object, object]]:
+        kinds = (events or {}).get(side) or []
+        for position, coin in enumerate(record.get(side) or []):
+            event = kinds[position] if position < len(kinds) else None
+            yield str(position), int(coin.get("value") or 0), event, coin.get("address")
+
+    return coin_row({side: coins(side) for side in ("inputs", "outputs")})
+
+
 def version_result(component: str, directory: Path, plan: JsonObject) -> Result:
+    source = plan["source"]
     coinjoin_type = plan["coinjoin_type"]
+    if component == "blocksci":
+        return blocksci_result(directory, coinjoin_type, source["run_id"])
     if component == "coinjoin-analysis":
         return Result({(coinjoin_type, txid): row for txid, row in analysis_rows(directory / BASELINE_FILE).items()})
     if component == "dumplings":
         detection = load_json(directory / DUMPLINGS_FILE)
         return Result({(protocol, txid): Row("") for txid, protocol in detection["coinjoins"].items()})
     raise ComparisonError(f"Unknown comparison component: {component}")
+
+
+def blocksci_input(path: Path, artifact: JsonObject, coinjoin_type: str, run_id: str) -> JsonObject:
+    parameters = artifact.get("parameters") or {}
+    if artifact.get("mode") != "emulator" or artifact.get("run_id") != run_id:
+        raise ComparisonError(f"{path}: expected emulation {run_id}, got {artifact.get('run_id')!r}")
+    if parameters.get("coinjoin_type") != coinjoin_type:
+        raise ComparisonError(f"{path}: expected detector {coinjoin_type}")
+    diagnostics = artifact.get("integration_diagnostics") or {}
+    # The overall status includes image metadata, which older builds need not supply.
+    for name, field_name in (("chain", "blocksci_chain_height"), ("target_txids", "total")):
+        check = diagnostics.get(name) or {}
+        if check.get("status") != "ok" or check.get(field_name) is None:
+            detail = check.get("error") or check.get("problems") or {k: v for k, v in check.items() if k != "details"}
+            raise ComparisonError(f"{path}: {name} check failed or missing: {detail}")
+    return {
+        "height": diagnostics["chain"]["blocksci_chain_height"],
+        "targets": diagnostics["target_txids"]["total"],
+        "parameters": parameters,
+    }
+
+
+def blocksci_result(directory: Path, coinjoin_type: str, run_id: str) -> Result:
+    path = directory / ANALYSIS_ARTIFACT_FILE
+    artifact = load_json(path)
+    identity = blocksci_input(path, artifact, coinjoin_type, run_id)
+    records = artifact["records"]
+    events = artifact.get("mix_events") or {}
+    clusters = artifact.get("predicted_address_clusters")
+    errors = {"coins": artifact.get("mix_events_error"), "clusters": artifact.get("cluster_export_error")}
+    lacks = set()
+    for name, error in errors.items():
+        if not error:
+            continue
+        if f"This BlockSci build {NOT_EXPOSED} " in error:
+            lacks.add(name)
+        elif records or error not in (
+            "BlockSci detected no CoinJoins to classify.",
+            "BlockSci detected no CoinJoins to cluster around.",
+        ):
+            raise ComparisonError(f"{path}: {name}: {error}")
+    if "coins" not in lacks and (
+        events.keys() != records.keys()
+        or any(
+            len(events[txid].get(side, [])) != len(tx[side])
+            for txid, tx in records.items()
+            for side in ("inputs", "outputs")
+        )
+    ):
+        raise ComparisonError(f"{path}: incomplete BlockSci liquidity events")
+    if records and "clusters" not in lacks and not clusters:
+        raise ComparisonError(f"{path}: missing BlockSci cluster assignments")
+    return Result(
+        {(coinjoin_type, txid): blocksci_row(record, events.get(txid)) for txid, record in records.items()},
+        clusters=canonical_clusters(clusters),
+        notes=[str(error) for error in errors.values() if error],
+        lacks=lacks,
+        record={"input": identity},
+    )
 
 
 def differences(reference: Result, version: Result) -> dict[str, list[JsonObject]]:
@@ -81,6 +166,10 @@ def differences(reference: Result, version: Result) -> dict[str, list[JsonObject
             )
         if before.coordinator != after.coordinator:
             found["coordinators"].append({**item, "reference": before.coordinator, "version": after.coordinator})
+    for address in sorted(set(reference.clusters) | set(version.clusters)) if "clusters" not in lacks else ():
+        pair = reference.clusters.get(address), version.clusters.get(address)
+        if pair[0] != pair[1]:
+            found["clusters"].append({"address": address, "reference": pair[0], "version": pair[1]})
     return {name: items for name, items in found.items() if items}
 
 
@@ -132,6 +221,12 @@ def compare_component(
     reference = results[reference_stage]
     if not reference.rows:
         raise ComparisonError(f"{component} {versions[0]['version']} found no CoinJoin, so there is nothing to compare")
+    inputs = {stage: result.record.get("input") for stage, result in results.items()}
+    if len({sha256_json(value) for value in inputs.values()}) > 1:
+        raise ComparisonError(
+            f"the {component} versions read different data, so a difference could come from it: "
+            + ", ".join(f"{stage}: {json.dumps(value)}" for stage, value in inputs.items())
+        )
     section: JsonObject = {"versions": [], "comparisons": []}
     details = {}
     for version in versions:
