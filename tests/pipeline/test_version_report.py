@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,6 +78,7 @@ def test_unpinned_registry_image_is_visible_in_both_reports(tmp_path, labels):
     pinned, tagged, local = report["components"]["coinjoin-analysis"]["versions"]
     assert pinned["notes"] == local["notes"] == []
     assert "Unpinned image docker://example/analysis:latest" in tagged["notes"][0]
+    assert tagged["notes"][0] in comparison.render_markdown(report)
     assert report["result"] == "identical"
 
 
@@ -97,6 +99,9 @@ def test_version_scoring_distinguishes_unknown_and_out_of_scope_from_negative(tm
     rounds = {item["txid"]: item for item in details["v2"]["rounds"]}
     assert rounds["b"]["is_coinjoin"] is False
     assert "is_coinjoin" not in rounds["c"] and "is_coinjoin" not in rounds["z"]
+    markdown = comparison.render_markdown(report)
+    assert "missed | out of scope |" in markdown
+    assert "| v2 | `image` | 4 | 1 | 1 | 0 | 1 |" in markdown
 
 
 def test_a_missing_round_and_another_classification_differ(tmp_path, labels):
@@ -113,6 +118,7 @@ def test_a_missing_round_and_another_classification_differ(tmp_path, labels):
         ("b", "reference", True),
         ("c", "version", False),
     }
+    assert "correct | wrong | missed" in comparison.render_markdown(report)
 
 
 def test_an_expected_kind_of_difference_passes(tmp_path, labels):
@@ -126,6 +132,19 @@ def test_a_reference_without_coinjoins_compares_nothing(tmp_path, labels):
         write_baseline(tmp_path, stage, {})
     with pytest.raises(comparison.ComparisonError, match="nothing to compare"):
         comparison.compare(tmp_path, plan("v1", "v2"))
+
+
+def test_the_command_writes_its_report_before_it_fails(tmp_path, labels):
+    write_baseline(tmp_path, "v1", {"a": transaction()})
+    write_baseline(tmp_path, "v2", {"b": transaction()})
+    (tmp_path / comparison.PLAN_FILE).parent.mkdir()
+    (tmp_path / comparison.PLAN_FILE).write_text(json.dumps(plan("v1", "v2")))
+    assert comparison.main(["--run-dir", str(tmp_path)]) == comparison.EXIT_DIFFERENT
+    directory = tmp_path / "versionComparison_data"
+    assert json.loads((directory / "version_comparison.json").read_text())["summary"][-1] == "result: different"
+    with gzip.open(directory / "v2-differences.jsonl.gz", "rt") as handle:
+        assert len(handle.readlines()) == 2
+    assert (directory / "version_comparison.md").is_file()
 
 
 def write_rows(run_dir: Path, stage: str, rows: dict[str, Row], data: str, height: int = 9) -> None:

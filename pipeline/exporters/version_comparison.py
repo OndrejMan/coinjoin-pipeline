@@ -1,7 +1,19 @@
-"""Compare analyzer versions on the same input and score detections against producer labels."""
+#!/usr/bin/env python3
+"""Compare the results several versions of an analyzer gave over the same data.
+
+The ``version-comparison`` PBS job runs this in the report image. It reads what each version's
+job left below ``versions/<stage>/`` and the plan the launch wrote (``comparison_plan.json``),
+compares every version with the first one of its component and writes the JSON and Markdown
+report. Over an emulation every version is also scored against the emulator's producer labels,
+which say which of two differing versions is right.
+
+Exit status 0: the versions agree, or differ only in the kinds the plan expects. 3: they differ.
+"""
 
 from __future__ import annotations
 
+import argparse
+import gzip
 import json
 import sys
 from collections.abc import Iterable, Mapping
@@ -15,10 +27,12 @@ from exporters.artifact_paths import (
     ANALYSIS_ARTIFACT_FILE,
     BASELINE_FILE,
     DUMPLINGS_FILE,
+    VERSION_COMPARISON_DIR,
+    VERSION_COMPARISON_FILE,
     VERSION_ROWS_DIR,
     VERSIONS_DIR,
 )
-from exporters.common import NOT_EXPOSED, JsonObject, digest_from_reference, load_json, sha256_json
+from exporters.common import NOT_EXPOSED, JsonObject, digest_from_reference, load_json, save_json, save_text, sha256_json
 from exporters.comparison import score_detections
 from exporters.emulator_data import build_emulator_data
 from exporters.report_builder import DUMPLINGS_PROTOCOLS
@@ -26,6 +40,8 @@ from exporters.verify_chain import SHA256_HEX
 from exporters.version_rows import BLOCKSCI_PROTOCOLS, ROWS_SUFFIX, SCANNER_FILES, Row, analysis_rows, coin_row, load_rows
 
 SCHEMA_VERSION = "1.0"
+EXIT_DIFFERENT = 3
+PLAN_FILE = VERSION_COMPARISON_DIR + "/comparison_plan.json"
 # A version's job description beside its mainnet rows (node.version_jobs).
 VERSION_RECORD = "version.json"
 #: The kinds of difference, in report order; versions.expected names those that do not fail the comparison.
@@ -388,3 +404,63 @@ def summary_lines(report: JsonObject) -> list[str]:
                 expected = ", expected" if kind["expected"] else ""
                 lines.append(f"  {kind['count']} {CATEGORIES[name]} (cause: {kind['cause']}{expected})")
     return [*lines, f"result: {report['result']}"]
+
+
+def render_markdown(report: JsonObject) -> str:
+    source = report["source"]
+    lines = [
+        f"# Version comparison {report['run_id']}",
+        "",
+        f"Result: **{report['result']}**. Source: {source['kind']} `{source.get('run_id') or source.get('uri')}`, "
+        f"CoinJoin type {report['coinjoin_type']}.",
+    ]
+    if source["kind"] == "emulation" and not report["labels"]["available"]:
+        lines += ["", f"The emulator's labels are unavailable: {report['labels']['reason']}"]
+    for component, section in report["components"].items():
+        lines += ["", f"## {component}", ""]
+        labelled = report["labels"]["available"]
+        extra = " correct | wrong | missed | out of scope |" if labelled else ""
+        lines += [f"| version | image or source | CoinJoins |{extra}", "| --- | --- | ---: |" + " ---: |" * (4 * labelled)]
+        for version in section["versions"]:
+            name = version["version"] + (" with the reference's data" if version.get("of") else "")
+            score = version.get("against_labels")
+            cells = (
+                f" {score['true_positives']} | {score['false_positives']} | {score['false_negatives']} |"
+                f" {score.get('out_of_scope_detected', '–')} |" if score else ""
+            )
+            lines.append(f"| {name} | `{version.get('source') or version['image']}` | {version['coinjoins']} |{cells}")
+        names = {version["stage"]: version["version"] for version in section["versions"]}
+        for item in section["comparisons"]:
+            lines += ["", f"### {names[item['reference']]} and {names[item['version']]}: {item['result']}", ""]
+            lines.append(f"{item['common']} CoinJoins in both.")
+            if item["not_compared"]:
+                lines += ["", f"Not compared, because one version lacks it: {', '.join(item['not_compared'])}."]
+            for name, kind in item["differences"].items():
+                expected = " (expected)" if kind["expected"] else ""
+                lines += ["", f"**{kind['count']} {CATEGORIES[name]}**{expected}, cause: {kind['cause']}", ""]
+                lines += [f"- {label}: {count}" for label, count in list(kind["by"].items())[:EXAMPLES]]
+        for version in section["versions"]:
+            lines += [f"\n{version['version']}: {note}" for note in version["notes"]]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+    run_dir = args.run_dir.resolve()
+    report, details = compare(run_dir, load_json(run_dir / PLAN_FILE))
+    report["summary"] = summary_lines(report)
+    save_json(run_dir / VERSION_COMPARISON_FILE, report)
+    save_text((run_dir / VERSION_COMPARISON_FILE).with_suffix(".md"), render_markdown(report))
+    for stage, found in details.items():
+        with gzip.open(run_dir / VERSION_COMPARISON_DIR / f"{stage}-differences.jsonl.gz", "wt", encoding="utf-8") as out:
+            for name, items in found.items():
+                for item in items:
+                    out.write(json.dumps({"kind": name, **item}, sort_keys=True) + "\n")
+    print("\n".join(report["summary"]))
+    return EXIT_DIFFERENT if report["result"] == "different" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
