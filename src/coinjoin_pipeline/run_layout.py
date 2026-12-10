@@ -13,7 +13,7 @@ import sys
 
 from exporters import artifact_paths as paths
 
-from .execution.stages import BASELINE_STAGE, BLOCKSCI_STAGE, EMULATION_STAGE, REPORT_STAGE
+from .execution.stages import BASELINE_STAGE, BLOCKSCI_STAGE, COMPARISON_STAGE, EMULATION_STAGE, REPORT_STAGE
 from .run_ids import RUN_ID_MAX_LENGTH, RUN_ID_RE
 
 # The mainnet job that writes the synchronization's logs; tests/unit/test_run_layout_json.py checks it is a job.
@@ -33,6 +33,7 @@ def run_layout() -> dict[str, object]:
             "scenario": paths.SCENARIO_FILE,
             "report": paths.REPORT_FILE,
             "postmix": paths.POSTMIX_SPENDS_FILE,
+            "versions": paths.VERSION_COMPARISON_FILE,
         },
         "artifacts": {
             "emulator": {"directories": [paths.EMULATOR_DIR], "stage": EMULATION_STAGE},
@@ -51,6 +52,8 @@ def run_layout() -> dict[str, object]:
                 "stage": BLOCKSCI_STAGE,
             },
             "report": {"directories": [paths.REPORT_DIR], "stage": REPORT_STAGE},
+            # A compare-versions run writes only this one; its versions' own results stay below versions/.
+            "versions": {"directories": [paths.VERSION_COMPARISON_DIR], "stage": COMPARISON_STAGE},
         },
     }
 

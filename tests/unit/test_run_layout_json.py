@@ -4,7 +4,7 @@ import json
 
 from coinjoin_pipeline import run_layout
 from coinjoin_pipeline.execution.mainnet_sync import SYNC_STAGES
-from coinjoin_pipeline.execution.stages import full_run_plan
+from coinjoin_pipeline.execution.stages import full_run_plan, version_comparison_plan
 from coinjoin_pipeline.run_ids import is_valid_run_id
 from coinjoin_pipeline.storage.s3 import stage_marker_uri, upload_marker_uri
 
@@ -17,7 +17,8 @@ def test_every_stage_of_the_layout_is_a_real_stage() -> None:
         blocksci_workflow="combined",
         blocksci_task="detect",
     )
-    stages = {stage.name for stage in plan.stages} | {f"mainnet-{stage}" for stage in SYNC_STAGES}
+    stages = {stage.name for stage in (*plan.stages, *version_comparison_plan([]).stages)}
+    stages |= {f"mainnet-{stage}" for stage in SYNC_STAGES}
     layout = run_layout.run_layout()
 
     assert {group["stage"] for group in layout["artifacts"].values()} <= stages

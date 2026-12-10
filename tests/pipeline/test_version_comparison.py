@@ -11,10 +11,13 @@ import yaml
 from coinjoin_pipeline.arguments import load_configuration
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import RunContext
+from coinjoin_pipeline.execution import version_comparison
+from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.version_rules import parse_version
 from coinjoin_pipeline.node.stage import Stage
 
 REPO = Path(__file__).resolve().parents[2]
+COMMIT = "a" * 40
 EMULATION = {
     "action": "compare-versions",
     "run_id": "compare-1",
@@ -29,6 +32,11 @@ MAINNET = {
     **{key: value for key, value in EMULATION.items() if key != "versions.source_run_id"},
     "dumplings_uri": "s3://bucket/mainnet/dumplings",
 }
+
+
+@pytest.fixture(autouse=True)
+def offline_github(monkeypatch):
+    monkeypatch.setattr(version_comparison, "github_commit", lambda repository, ref: COMMIT)
 
 
 def resolved(values: dict, tmp_path: Path) -> PipelineConfiguration:
@@ -232,6 +240,26 @@ def test_a_failed_version_still_reports_the_index_it_leaves(tmp_path, monkeypatc
     monkeypatch.setattr(stage.storage, "copy_text", lambda text, uri: reported.append(json.loads(text)["stage"]))
     stage.finalize(1)
     assert reported == ["blocksci-v2"] and tmp_path.is_dir()
+
+
+def test_the_comparison_waits_for_every_version(tmp_path, monkeypatch):
+    config = resolved(EMULATION, tmp_path)
+    runs = version_comparison.version_runs(config)
+    plan = version_comparison.version_comparison_plan(version_comparison.version_stages(config, runs))
+    last = plan.get("version-comparison")
+    assert last is not None and last.dependencies == ("coinjoin-analysis-v1", "coinjoin-analysis-v2")
+    assert [stage.name for stage in plan.dependents_of("coinjoin-analysis-v2")] == ["version-comparison"]
+
+
+def test_an_unreachable_github_stops_the_launch(monkeypatch):
+    monkeypatch.undo()
+
+    def refused(*_args, **_kwargs):
+        raise OSError("refused")
+
+    monkeypatch.setattr(version_comparison.urllib.request, "urlopen", refused)
+    with pytest.raises(PBSError, match="does not name a commit"):
+        version_comparison.github_commit("a/b", "main")
 
 
 @pytest.mark.parametrize("name", ["compare-versions-emulation", "compare-versions-mainnet", "compare-versions-mainnet-all"])

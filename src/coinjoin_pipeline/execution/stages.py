@@ -7,7 +7,7 @@ orchestrator its wait order and cancellation policy, and ``--dry-run`` prints it
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal
@@ -18,6 +18,7 @@ EMULATION_STAGE = "kubernetes-emulation"
 BASELINE_STAGE = "coinjoin-analysis"
 BLOCKSCI_STAGE = "blocksci"
 REPORT_STAGE = "unified-report"
+COMPARISON_STAGE = "version-comparison"
 DUMPLINGS_STAGE = "dumplings"
 # The configuration takes this from here, so the dependency graph imports nothing of the package.
 BlockSciWorkflow = Literal["combined", "reusable", "cached"]
@@ -41,6 +42,12 @@ class StageKind(Enum):
     BLOCKSCI_UPDATE = "blocksci-update"
     BLOCKSCI_WORK = "blocksci-work"
     REPORT = "report"
+    VERSION_ANALYSIS = "version-analysis"
+    VERSION_BLOCKSCI = "version-blocksci"
+    VERSION_DUMPLINGS = "version-dumplings"
+    VERSION_PARSE = "version-parse"
+    VERSION_SCAN = "version-scan"
+    VERSION_COMPARISON = "version-comparison"
 
 
 #: Several stage names share one PBS budget: every BlockSci job is budgeted
@@ -53,6 +60,12 @@ RESOURCE_GROUPS: dict[StageKind, str] = {
     StageKind.BLOCKSCI_UPDATE: "blocksci",
     StageKind.BLOCKSCI_WORK: "blocksci",
     StageKind.REPORT: "unified_report",
+    StageKind.VERSION_ANALYSIS: "analysis",
+    StageKind.VERSION_BLOCKSCI: "blocksci",
+    StageKind.VERSION_DUMPLINGS: "dumplings",
+    StageKind.VERSION_PARSE: "blocksci_parse",
+    StageKind.VERSION_SCAN: "chain_scan",
+    StageKind.VERSION_COMPARISON: "unified_report",
 }
 
 
@@ -292,3 +305,9 @@ def full_run_plan(
     ):
         stages.append(_report_stage("pbs", baseline, work, mappings, dumplings))
     return StageGraph(tuple(stages))
+
+
+def version_comparison_plan(versions: Sequence[StagePlan]) -> StageGraph:
+    """The jobs of every version of an analyzer, and the comparison after the last of them."""
+    comparison = StagePlan(COMPARISON_STAGE, StageKind.VERSION_COMPARISON, "pbs", tuple(stage.name for stage in versions))
+    return StageGraph((*versions, comparison))
