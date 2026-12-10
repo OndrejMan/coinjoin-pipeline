@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from exporters import version_comparison as comparison
 from exporters.version_rows import Row, analysis_rows, load_rows, save_rows
 from exporters.version_rows import main as version_rows_main
 
@@ -17,6 +19,123 @@ def coin(value: int, event: str, wallet: str = "w") -> dict:
 
 def transaction(event: str = "MIX_ENTER") -> dict:
     return {"inputs": {"0": coin(5, event)}, "outputs": {"0": coin(4, "MIX_LEAVE"), "10": coin(1, "MIX_STAY")}}
+
+
+def write_baseline(run_dir: Path, stage: str, coinjoins: dict) -> None:
+    path = run_dir / "versions" / stage / "coinjoin-analysis_data" / "coinjoin_tx_info.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"coinjoins": coinjoins}))
+
+
+def plan(*stages: str, component: str = "coinjoin-analysis", kind: str = "emulation", expected=()) -> dict:
+    versions = [
+        {"stage": stage, "version": stage, "image": "image", "source": None, "data_from": None, "of": None}
+        for stage in stages
+    ]
+    for version in versions:
+        if version["stage"].endswith("-data-v1"):
+            version["of"] = version["stage"][: -len("-data-v1")]
+    return {
+        "run_id": "compare-1",
+        "source": {"kind": kind, "run_id": "stored-1"},
+        "coinjoin_type": "wasabi2",
+        "expected": list(expected),
+        "components": {component: versions},
+    }
+
+
+@pytest.fixture
+def labels(monkeypatch):
+    monkeypatch.setattr(comparison, "producer_labels", lambda *_: ({"a": True, "b": True, "c": False}, None))
+
+
+def test_equal_versions_are_identical(tmp_path, labels):
+    for stage in ("v1", "v2"):
+        write_baseline(tmp_path, stage, {"a": transaction()})
+    report, _ = comparison.compare(tmp_path, plan("v1", "v2"))
+    assert report["result"] == "identical"
+    assert comparison.summary_lines(report)[0] == "coinjoin-analysis: v1 and v2 agree on all 1 CoinJoins"
+    assert report["components"]["coinjoin-analysis"]["versions"][0]["against_labels"] == {
+        "true_positives": 1,
+        "false_positives": 0,
+        "false_negatives": 1,
+        "out_of_scope_detected": 0,
+        "out_of_scope_detected_txids": [],
+    }
+
+
+def test_unpinned_registry_image_is_visible_in_both_reports(tmp_path, labels):
+    settings = plan("v1", "v2", "v3")
+    versions = settings["components"]["coinjoin-analysis"]
+    versions[0]["image"] = "docker://example/analysis@sha256:" + "a" * 64
+    versions[1]["image"] = "docker://example/analysis:latest"
+    versions[2]["image"] = "/path/to/analysis.sif"
+    for version in versions:
+        write_baseline(tmp_path, version["stage"], {"a": transaction()})
+    report, _ = comparison.compare(tmp_path, settings)
+    pinned, tagged, local = report["components"]["coinjoin-analysis"]["versions"]
+    assert pinned["notes"] == local["notes"] == []
+    assert "Unpinned image docker://example/analysis:latest" in tagged["notes"][0]
+    assert report["result"] == "identical"
+
+
+def test_version_scoring_distinguishes_unknown_and_out_of_scope_from_negative(tmp_path, monkeypatch):
+    labels = {"a": True, "b": False, "c": None}
+    monkeypatch.setattr(comparison, "producer_labels", lambda *_: (labels, None))
+    write_baseline(tmp_path, "v1", {"a": transaction()})
+    write_baseline(tmp_path, "v2", {txid: transaction() for txid in ("a", "b", "c", "z")})
+    report, details = comparison.compare(tmp_path, plan("v1", "v2"))
+    score = report["components"]["coinjoin-analysis"]["versions"][1]["against_labels"]
+    assert score == {
+        "true_positives": 1,
+        "false_positives": 1,
+        "false_negatives": 0,
+        "out_of_scope_detected": 1,
+        "out_of_scope_detected_txids": ["z"],
+    }
+    rounds = {item["txid"]: item for item in details["v2"]["rounds"]}
+    assert rounds["b"]["is_coinjoin"] is False
+    assert "is_coinjoin" not in rounds["c"] and "is_coinjoin" not in rounds["z"]
+
+
+def test_a_missing_round_and_another_classification_differ(tmp_path, labels):
+    write_baseline(tmp_path, "v1", {"a": transaction(), "b": transaction()})
+    write_baseline(tmp_path, "v2", {"a": transaction("MIX_REMIX"), "c": transaction()})
+    report, details = comparison.compare(tmp_path, plan("v1", "v2"))
+    item = report["components"]["coinjoin-analysis"]["comparisons"][0]
+    assert report["result"] == "different"
+    assert item["differences"]["rounds"]["count"] == 2
+    assert item["differences"]["coins"]["count"] == 1
+    assert item["differences"]["coins"]["cause"] == "code"
+    # The emulator's label says which version is right about each round.
+    assert {(row["txid"], row["only_in"], row["is_coinjoin"]) for row in details["v2"]["rounds"]} == {
+        ("b", "reference", True),
+        ("c", "version", False),
+    }
+
+
+def test_an_expected_kind_of_difference_passes(tmp_path, labels):
+    write_baseline(tmp_path, "v1", {"a": transaction()})
+    write_baseline(tmp_path, "v2", {"a": transaction("MIX_REMIX")})
+    assert comparison.compare(tmp_path, plan("v1", "v2", expected=["coins"]))[0]["result"] == "expected-differences"
+
+
+def test_a_reference_without_coinjoins_compares_nothing(tmp_path, labels):
+    for stage in ("v1", "v2"):
+        write_baseline(tmp_path, stage, {})
+    with pytest.raises(comparison.ComparisonError, match="nothing to compare"):
+        comparison.compare(tmp_path, plan("v1", "v2"))
+
+
+def test_a_round_dumplings_gives_another_protocol_is_a_difference(tmp_path, labels):
+    for stage, protocol in (("v1", "wasabi2"), ("v2", "other")):
+        path = tmp_path / "versions" / stage / "dumplings_data" / "dumplings_detection.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"coinjoins": {"a": protocol}}))
+    report, _ = comparison.compare(tmp_path, plan("v1", "v2", component="dumplings"))
+    section = report["components"]["dumplings"]
+    assert section["comparisons"][0]["differences"]["rounds"]["count"] == 2
+    assert [version["against_labels"]["true_positives"] for version in section["versions"]] == [1, 0]
 
 
 def test_a_scanner_gives_the_rounds_outside_the_blocks_after_the_compared_one(tmp_path):

@@ -66,7 +66,10 @@ not silently discarded or classified as false positives because the producer
 label set contains no observation for them. Unknown emulator labels are counted
 in `unknown` and excluded from TP/FP/TN/FN rate denominators.
 
-Detection and pairwise clustering both
+The unified report and `compare-versions` use the same scoring function.
+Each version's `against_labels` includes `out_of_scope_detected` and the sorted
+`out_of_scope_detected_txids`. A difference carries `is_coinjoin` only when
+the producer supplied a known label. Detection and pairwise clustering both
 compute F1 as `2 TP / (2 TP + FP + FN)` before rounding. F1 is zero if all
 positives were missed or wrong, and null if TP, FP and FN are all zero.
 
