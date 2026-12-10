@@ -8,6 +8,7 @@
 #
 # After the plain run come the control cases of support/s3-conductor-cases.sh
 # (detach, cancel and resume, a retried emulation, stop); E2E_CONDUCTOR_CASES=0 skips them.
+# Before them, compare-versions compares the analyzers with themselves over the run.
 # E2E_LAB_SCRIPT adds the Scenario Lab's test over the same rig, E2E_LAB_ONLY=1 runs only that.
 set -euo pipefail
 
@@ -759,6 +760,46 @@ LIQUIDITY_CHECKS=()
 [[ -n "${PBS_BLOCKSCI_LOCAL_IMAGE}" ]] && LIQUIDITY_CHECKS+=(--require-blocksci)
 [[ -n "${PBS_COINJOIN_ANALYSIS_LOCAL_IMAGE}" ]] && LIQUIDITY_CHECKS+=(--exact-baseline)
 python3 "${SCRIPT_DIR}/support/check_liquidity.py" "${WORK_ROOT}/results" "${LIQUIDITY_CHECKS[@]}"
+
+# Compare versions of the analyzers over the run just made. The second version is the same
+# image under another name, so every difference would be the comparison's own.
+compare_versions() {
+  local id="compare-${RUN_ID}" setting key reference versions=() plain=()
+  for setting in "${PBS_IMAGE_ARGS[@]}"; do
+    key="${setting%%=*}" reference="${setting#*=}"
+    case "${key}" in
+      images.coinjoin_analysis|images.blocksci|dumplings.image)
+        ln -f "${reference#docker-archive:}" "${reference#docker-archive:}.second.tar"
+        key="${key#images.}" key="${key%.image}"
+        versions+=("versions.${key}=[\"${reference}\", \"${reference}.second.tar\"]") ;;
+      images.*|dumplings.core_image) plain+=("${setting}") ;;
+    esac
+  done
+  (( ${#versions[@]} )) || { echo "SKIP: no local analyzer image to compare versions with"; return; }
+  # The two archives are one file, so the report image stays the only further setting.
+  python3 "${PROJECT_DIR}/tests/support/experiment.py" "${WORK_ROOT}/compare.yaml" \
+    action=compare-versions "run_id=${id}" "engine=${ENGINE}" "coinjoin_type=${EXPECTED_COINJOIN_TYPE}" \
+    "versions.source_run_id=${RUN_ID}" "${versions[@]}" "${plain[@]}" min_input_count=15 \
+    "artifacts.uri=${ARTIFACT_URI}" "artifacts.endpoint_url=${S3_ENDPOINT_URL}" \
+    "artifacts.credentials_file=${CREDENTIALS_FILE}" "artifacts.profile=${S3_PROFILE}" \
+    pbs.ncpus=2 pbs.mem=4gb pbs.scratch=2gb pbs.walltime=00:30:00
+  CJP_TIMEOUT=7200 cjp run "${WORK_ROOT}/compare.yaml"
+  s5 cat "${ARTIFACT_URI}/${id}/versionComparison_data/version_comparison.json" >"${WORK_ROOT}/version_comparison.json"
+  python3 - "${WORK_ROOT}/version_comparison.json" "${#versions[@]}" <<'PY_COMPARE'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["result"] == "identical", report["summary"]
+assert len(report["components"]) == int(sys.argv[2]), sorted(report["components"])
+assert report["labels"]["available"], report["labels"]
+for name, section in report["components"].items():
+    for version in section["versions"]:
+        assert version["coinjoins"] > 0, (name, version)
+        assert version["against_labels"]["true_positives"] > 0, (name, version)
+print("PASS: compare-versions over the run: " + "; ".join(report["summary"]))
+PY_COMPARE
+}
+echo "Comparing analyzer versions over the run..."
+compare_versions
 
 if [[ "${E2E_CONDUCTOR_CASES:-1}" != 0 ]]; then
   echo "Running the control cases of the driving job..."
