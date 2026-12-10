@@ -184,6 +184,27 @@ class VersionRowsSettings(TypedDict):
     data_source: list[str] | None
 
 
+class ScannedVersion(TypedDict):
+    """One Dumplings version of a chain scan; without an image it is the published copy."""
+
+    stage: str
+    image: str | None
+
+
+class VersionScanSettings(TypedDict):
+    """Every Dumplings version over the whole chain of one Bitcoin Core on the job's scratch."""
+
+    network: str
+    core_image: str
+    core_backup_uri: str
+    blocks_uri: str
+    dumplings_uri: str
+    versions: list[ScannedVersion]
+    # Regtest only: the smallest Wasabi 2 round Dumplings accepts.
+    min_ww2_inputs: int | None
+    mem: str
+
+
 class VersionComparisonSettings(CommandSettings):
     """The comparison of every version's results."""
 

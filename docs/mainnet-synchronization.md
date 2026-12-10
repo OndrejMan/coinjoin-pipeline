@@ -195,8 +195,10 @@ so notebooks can keep reading the index and a manual index job cannot change it.
 3. It mirrors the Scanner incrementally, Tx0Candidates included, to
    `<dumplings_uri>/Scanner/` (`s5cmd sync --delete`, only changed files are transferred),
    compares the object sizes with the local files and finally writes
-   `<dumplings_uri>/manifest.json` with the height and sizes. A new copy deletes the
-   manifest first, so the baseline never reads a half-replaced Scanner.
+   `<dumplings_uri>/manifest.json` with the height, sizes and local SHA-256 digests of
+   the CoinJoin lists (`list_sha256`). A new copy removes the manifest before replacing
+   files. The `published` comparison verifies the digests after download and checks
+   that the manifest stayed the same.
 4. It starts Core offline with `dbcache` of at most 1024 MB, checks H and its hash, runs
    `--prune-only` and shuts Core down cleanly.
 5. Only then does it back up Core's resulting state. During the copy it holds the POSIX

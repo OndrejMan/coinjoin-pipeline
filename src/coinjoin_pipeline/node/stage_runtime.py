@@ -63,6 +63,7 @@ JOBS: dict[str, Callable[[Stage], None]] = {
     "version-rows": version_job("version_jobs", "version_rows"),
     "version-blocksci-rows": version_job("version_jobs", "blocksci_rows"),
     "version-comparison": version_job("version_jobs", "version_comparison"),
+    "version-scan": version_job("version_scan", "chain_scan"),
 }
 
 

@@ -16,6 +16,7 @@ from coinjoin_pipeline.execution.pbs.renderers import (
     FIN_WINDOWS,
     NOTEBOOK_SERVER,
     VERSION_JOBS,
+    VERSION_SCAN,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -27,6 +28,7 @@ SHIPPED = (
     FIN_WINDOWS,
     DUMPLINGS_JOBS,
     VERSION_JOBS,
+    *VERSION_SCAN,
     *MAINNET_RUNTIME_MODULES,
 )
 # What a node module may import besides the standard library. The notebook server runs

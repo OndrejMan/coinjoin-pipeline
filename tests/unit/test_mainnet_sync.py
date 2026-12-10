@@ -868,6 +868,68 @@ def test_a_dumplings_size_mismatch_publishes_no_manifest(worker, tmp_path, monke
     assert not (tmp_path / "s3/local/dumps/manifest.json").exists()
 
 
+@pytest.mark.parametrize(
+    "case, message",
+    [
+        ("valid", None),
+        ("size-only", None),
+        ("truncated", "Wasabi2CoinJoins.txt does not match"),
+        ("replaced", "checksums"),
+        ("missing-size", "valid size"),
+        ("new-publication", "changed during download"),
+        ("other-run", "different synchronizations"),
+        ("other-chain", "chain anchor"),
+        ("other-height", "ends at 500"),
+    ],
+)
+def test_published_comparison_checks_the_scanner_against_core(worker, tmp_path, monkeypatch, case, message):
+    from coinjoin_pipeline.node.stage import Stage, StageFailure
+    from coinjoin_pipeline.node.version_scan import published_copy
+    from exporters.version_rows import SCANNER_FILES
+
+    scanner = scanner_fixture(worker, 500)
+    for name, _ in SCANNER_FILES:
+        (scanner / name).write_bytes(b"")
+    (scanner / "Wasabi2CoinJoins.txt").write_bytes(b"a:::block:::1\nb:::block:::2\n")
+    worker.publish_dumplings(500)
+    remote = tmp_path / "s3/local/dumps"
+    manifest_path = remote / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    target = remote / "Scanner/Wasabi2CoinJoins.txt"
+    chain = {"height": 500, "hash": "a" * 64, "run_id": worker.run_id}
+    stage = Stage({**worker.c, "stage": "dumplings-scan", "run_prefix": "s3://local/comparison"}, tmp_path)
+    if case == "size-only":
+        del manifest["list_sha256"]
+        atomic_json(manifest_path, manifest)
+    elif case == "truncated":
+        target.write_bytes(b"a:::block:::1\n")
+    elif case == "replaced":
+        target.write_bytes(target.read_bytes().replace(b"b:::", b"c:::"))
+    elif case == "missing-size":
+        del manifest["files"][target.name]
+        atomic_json(manifest_path, manifest)
+    elif case == "new-publication":
+        copy = stage.storage.copy
+
+        def copy_during_sync(source, destination):
+            copy(source, destination)
+            atomic_json(manifest_path, {**manifest, "uploaded_at": "later"})
+
+        monkeypatch.setattr(stage.storage, "copy", copy_during_sync)
+    elif case == "other-run":
+        chain["run_id"] = "another-sync"
+    elif case == "other-chain":
+        chain["hash"] = "b" * 64
+    elif case == "other-height":
+        chain["height"] = 501
+    if message:
+        with pytest.raises(StageFailure, match=message):
+            published_copy(stage, worker.c, chain)
+    else:
+        downloaded = published_copy(stage, worker.c, chain)
+        assert all((downloaded / name).read_bytes() == (scanner / name).read_bytes() for name, _ in SCANNER_FILES)
+
+
 @pytest.mark.skipif(shutil.which("zstd") is None, reason="requires zstd")
 def test_restore_still_checks_stream_checksum(worker, tmp_path):
     source = tmp_path / "source"

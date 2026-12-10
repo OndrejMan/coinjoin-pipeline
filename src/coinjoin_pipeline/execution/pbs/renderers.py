@@ -81,6 +81,7 @@ from coinjoin_pipeline.node.stage_settings import (
     UnifiedReportSettings,
     VersionComparisonSettings,
     VersionRowsSettings,
+    VersionScanSettings,
 )
 from coinjoin_pipeline.execution.pbs.validation import (
     PBSError,
@@ -99,6 +100,8 @@ EXPLORER_OUTPUT = NODE / "explorer_output.py"
 FIN_WINDOWS = NODE / "fin_windows.py"
 DUMPLINGS_JOBS = NODE / "dumplings_jobs.py"
 VERSION_JOBS = NODE / "version_jobs.py"
+# A chain scan runs Core and Dumplings as the mainnet synchronization's worker does.
+VERSION_SCAN = tuple(NODE / f"{name}.py" for name in ("version_scan", "mainnet_worker", "mainnet_jobs"))
 BLOCKSCI = DEFAULT_RESOURCES["blocksci"]
 # The fields one job adds to the common StageSettings; its job function reads them.
 JobSettings = Union[
@@ -114,6 +117,7 @@ JobSettings = Union[
     BlocksciAnalysisSettings,
     PersistentJobSettings,
     VersionRowsSettings,
+    VersionScanSettings,
     VersionComparisonSettings,
 ]
 

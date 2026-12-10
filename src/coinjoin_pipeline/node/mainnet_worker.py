@@ -34,7 +34,7 @@ from coinjoin_pipeline.node.index_store import MEMBERS as INDEX_MEMBERS
 from coinjoin_pipeline.node.index_store import PBS_JOB_ID, pbs_job_ended
 from coinjoin_pipeline.node.index_store import inventory as index_inventory
 from coinjoin_pipeline.node.index_store import multijob_home, usage_report, utc_now
-from coinjoin_pipeline.node.s5client import SHA256, S5Client, S5Error, new_staging
+from coinjoin_pipeline.node.s5client import SHA256, S5Client, S5Error, new_staging, stream_sha256
 
 # Core spans methods; cleanup below owns its lifetime rather than a single local with block.
 # pylint: disable=consider-using-with
@@ -93,6 +93,8 @@ class Settings(TypedDict, total=False):
 
 
 CHUNK = 8 * 1024 * 1024
+# The lists compared by a Dumplings version (exporters.version_rows.SCANNER_FILES).
+SCANNER_LISTS = ("Wasabi2CoinJoins.txt", "WasabiCoinJoins.txt", "SamouraiCoinJoins.txt", "OtherCoinJoins.txt")
 
 
 # The parser's resume point; its bytes tie an index to one Core block directory.
@@ -115,6 +117,17 @@ def is_sha256(value: object) -> bool:
 def file_sizes(root: Path) -> dict[str, int]:
     """Relative path -> size of every regular file below root."""
     return {str(path.relative_to(root)): path.stat().st_size for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def scanner_hashes(scanner: Path) -> dict[str, str]:
+    """Fingerprint the detection lists so a reader can check even equal-sized replacements."""
+    hashes = {}
+    for name in SCANNER_LISTS:
+        path = scanner / name
+        if path.is_file():
+            with path.open("rb") as stream:
+                hashes[name] = stream_sha256(stream)
+    return hashes
 
 
 def megabytes_per_second(size: int, seconds: float) -> float:
@@ -775,6 +788,7 @@ class Worker:
             "run_id": self.run_id,
             "last_processed_height": height,
             "files": files,
+            "list_sha256": scanner_hashes(scanner),
             "upload_validation": "size-only",
             "uploaded_at": utc_now(),
         }

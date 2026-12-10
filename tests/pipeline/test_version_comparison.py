@@ -105,3 +105,16 @@ def test_only_the_emulation_comes_from_the_stored_run(tmp_path):
     assert stage.source("coinjoin_emulator_data/data/btc-node") == "s3://b/stored-1/coinjoin_emulator_data/data/btc-node"
     assert stage.source(".pipeline/exporters") == "s3://b/compare/.pipeline/exporters"
     assert stage.source("versions/blocksci-v1/blocksci-analysis_data").startswith("s3://b/compare/")
+
+
+def test_dumplings_counts_missed_tx0_records_by_reason(tmp_path):
+    from coinjoin_pipeline.node.version_scan import tx0_notes
+
+    misses = tmp_path / "Tx0CandidateMisses.txt"
+    assert tx0_notes(tmp_path) == []
+    misses.write_text("")
+    assert tx0_notes(tmp_path) == []
+    misses.write_text(f"123 {'a' * 64} unresolved\n")
+    assert tx0_notes(tmp_path) == ["Tx0 candidates (unresolved): 1"]
+    misses.write_text(f"123 {'a' * 64} unresolved\n\n124 {'b' * 64} not-candidate\n124 {'c' * 64} unresolved\n")
+    assert tx0_notes(tmp_path) == ["Tx0 candidates (not-candidate): 1", "Tx0 candidates (unresolved): 2"]
