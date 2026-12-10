@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from exporters import version_comparison as comparison
+from exporters.common import sha256_json
 from exporters.version_rows import Row, analysis_rows, load_rows, save_rows
 from exporters.version_rows import main as version_rows_main
 
@@ -125,6 +126,73 @@ def test_a_reference_without_coinjoins_compares_nothing(tmp_path, labels):
         write_baseline(tmp_path, stage, {})
     with pytest.raises(comparison.ComparisonError, match="nothing to compare"):
         comparison.compare(tmp_path, plan("v1", "v2"))
+
+
+def write_rows(run_dir: Path, stage: str, rows: dict[str, Row], data: str, height: int = 9) -> None:
+    directory = run_dir / "versions" / stage / "version-rows_data"
+    save_rows(rows, directory / "wasabi2.tsv.gz")
+    record = {
+        "input": {"last_processed_height": height, "scanner_sha256": {"Wasabi2CoinJoins.txt": "a" * 64}},
+        "protocols": ["wasabi2"],
+        "data": {"wasabi2/false_cjtxs.json": sha256_json(data)},
+    }
+    (directory / "version.json").write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize("missing", ["scanner_sha256", "wasabi2.tsv.gz"])
+def test_missing_scanner_fingerprints_or_outputs_stop_comparison(tmp_path, missing):
+    for stage in ("v1", "v2"):
+        write_rows(tmp_path, stage, {"a": Row("x")}, "one")
+        directory = tmp_path / "versions" / stage / "version-rows_data"
+        if missing == "scanner_sha256":
+            (directory / "version.json").write_text('{"input": {}}')
+        else:
+            (directory / missing).unlink()
+    with pytest.raises(comparison.ComparisonError, match="missing"):
+        comparison.compare(tmp_path, plan("v1", "v2", kind="mainnet"))
+
+
+def test_the_run_with_the_references_data_tells_code_from_data(tmp_path):
+    write_rows(tmp_path, "v1", {"a": Row("x"), "b": Row("x")}, "one")
+    # The code changes a's coins and b's coordinator; the newer lists reject b.
+    write_rows(tmp_path, "v2", {"a": Row("y"), "b": Row("x", "", True, "kruw")}, "two")
+    write_rows(tmp_path, "v2-data-v1", {"a": Row("y"), "b": Row("x", "", False, "kruw")}, "one")
+    report, _ = comparison.compare(tmp_path, plan("v1", "v2", "v2-data-v1", kind="mainnet"))
+    section = report["components"]["coinjoin-analysis"]
+    assert len(section["comparisons"]) == 1
+    differences = section["comparisons"][0]["differences"]
+    assert {name: kind["cause"] for name, kind in differences.items()} == {
+        "coins": "code",
+        "false-positives": "data",
+        "coordinators": "code",
+    }
+    assert differences["coordinators"]["by"] == {"wasabi2, unassigned → kruw": 1}
+    assert section["comparisons"][0]["data_files_differ"] is True
+
+
+@pytest.mark.parametrize("stage", ["v1", "v2-data-v1"])
+@pytest.mark.parametrize("replacement", [
+    None, {}, {"file": "bad digest"}, {"file": "b" * 64}, {"wasabi2/false_cjtxs.json": "b" * 64},
+])
+def test_control_must_use_the_references_curated_files(tmp_path, stage, replacement):
+    for name in ("v1", "v2", "v2-data-v1"):
+        write_rows(tmp_path, name, {"a": Row("x")}, "new" if name == "v2" else "reference")
+    path = tmp_path / "versions" / stage / "version-rows_data/version.json"
+    record = json.loads(path.read_text())
+    if replacement is None:
+        del record["data"]
+    else:
+        record["data"] = replacement
+    path.write_text(json.dumps(record))
+    with pytest.raises(comparison.ComparisonError, match="curated data"):
+        comparison.compare(tmp_path, plan("v1", "v2", "v2-data-v1", kind="mainnet"))
+
+
+def test_versions_over_different_data_are_refused(tmp_path):
+    write_rows(tmp_path, "v1", {"a": Row("x")}, "one", height=9)
+    write_rows(tmp_path, "v2", {"a": Row("x")}, "one", height=10)
+    with pytest.raises(comparison.ComparisonError, match="read different data"):
+        comparison.compare(tmp_path, plan("v1", "v2", kind="mainnet"))
 
 
 def write_blocksci(root: Path, stage: str, **overrides) -> None:
@@ -468,6 +536,14 @@ def test_classifier_error_cannot_be_mistaken_for_an_unsupported_detector():
 
     with pytest.raises(ValueError, match="unknown protocol"):
         protocol_rows(Chain(), "wasabi2", None)
+
+
+@pytest.mark.parametrize("component", ["blocksci", "dumplings"])
+def test_comparison_refuses_two_equally_incomplete_scans(tmp_path, component):
+    for stage in ("v1", "v2"):
+        write_rows(tmp_path, stage, {"a": Row("x")}, "one")
+    with pytest.raises(comparison.ComparisonError, match="wasabi1.tsv.gz"):
+        comparison.compare(tmp_path, plan("v1", "v2", component=component, kind="mainnet", expected=["rounds"]))
 
 
 def test_rows_survive_their_file(tmp_path):

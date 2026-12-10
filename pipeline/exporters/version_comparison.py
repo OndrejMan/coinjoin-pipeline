@@ -15,15 +15,19 @@ from exporters.artifact_paths import (
     ANALYSIS_ARTIFACT_FILE,
     BASELINE_FILE,
     DUMPLINGS_FILE,
+    VERSION_ROWS_DIR,
     VERSIONS_DIR,
 )
 from exporters.common import NOT_EXPOSED, JsonObject, digest_from_reference, load_json, sha256_json
 from exporters.comparison import score_detections
 from exporters.emulator_data import build_emulator_data
 from exporters.report_builder import DUMPLINGS_PROTOCOLS
-from exporters.version_rows import Row, analysis_rows, coin_row
+from exporters.verify_chain import SHA256_HEX
+from exporters.version_rows import BLOCKSCI_PROTOCOLS, ROWS_SUFFIX, SCANNER_FILES, Row, analysis_rows, coin_row, load_rows
 
 SCHEMA_VERSION = "1.0"
+# A version's job description beside its mainnet rows (node.version_jobs).
+VERSION_RECORD = "version.json"
 #: The kinds of difference, in report order; versions.expected names those that do not fail the comparison.
 CATEGORIES = {
     "rounds": "CoinJoins only one version found",
@@ -73,8 +77,43 @@ def blocksci_row(record: JsonObject, events: JsonObject | None) -> Row:
     return coin_row({side: coins(side) for side in ("inputs", "outputs")})
 
 
+def rows_result(rows_dir: Path, component: str) -> Result:
+    """What any version left over mainnet: a file of lines per protocol and the record of what it read."""
+    paths = sorted(rows_dir.glob(f"*{ROWS_SUFFIX}"))
+    record = load_json(rows_dir / VERSION_RECORD)
+    if component == "coinjoin-analysis":
+        if not (record.get("input") or {}).get("scanner_sha256"):
+            raise ComparisonError(f"{rows_dir}: missing Scanner input checksums")
+        if not isinstance(record.get("protocols"), list):
+            raise ComparisonError(f"{rows_dir}: missing Scanner protocols")
+        data = record.get("data")
+        if not isinstance(data, dict) or not data or not all(
+            isinstance(digest, str) and SHA256_HEX.fullmatch(digest) for digest in data.values()
+        ):
+            raise ComparisonError(f"{rows_dir}: missing or invalid curated data checksums")
+    # Even an empty scan produces a file. Only coinjoin-analysis skips protocols without input.
+    required = {
+        "coinjoin-analysis": record.get("protocols", ()),
+        "blocksci": BLOCKSCI_PROTOCOLS,
+        "dumplings": tuple(protocol for _, protocol in SCANNER_FILES),
+    }
+    missing = {name + ROWS_SUFFIX for name in required.get(component, ())} - {path.name for path in paths}
+    if missing:
+        raise ComparisonError(f"{rows_dir} is missing results for {', '.join(sorted(missing))}")
+    rows = {
+        (path.name[: -len(ROWS_SUFFIX)], txid): row
+        for path in paths
+        for txid, row in load_rows(path).items()
+    }
+    return Result(
+        rows, notes=list(record.get("notes") or []), lacks=set(record.get("lacks") or []), record=record
+    )
+
+
 def version_result(component: str, directory: Path, plan: JsonObject) -> Result:
     source = plan["source"]
+    if source["kind"] == "mainnet":
+        return rows_result(directory / VERSION_ROWS_DIR, component)
     coinjoin_type = plan["coinjoin_type"]
     if component == "blocksci":
         return blocksci_result(directory, coinjoin_type, source["run_id"])
@@ -188,6 +227,17 @@ def tally(items: list[JsonObject]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda entry: -entry[1]))
 
 
+def cause(name: str, code: dict | None, data: dict | None, same_data: bool | None) -> str:
+    """What makes a kind of difference: the version's code, the curated lists it ships, or both.
+
+    code and data are the differences of the version run with the reference's lists from the
+    reference, and of the version from that run; None when that run was not made.
+    """
+    if code is not None and data is not None:
+        return " and ".join(label for label, part in (("code", code), ("data", data)) if name in part) or "code and data"
+    return "code or data" if same_data is False else "code"
+
+
 def confusion(rows: Iterable[tuple[str, str]], labels: Mapping[str, bool | None]) -> JsonObject:
     """One version's CoinJoins against the emulator's producer labels."""
     score = score_detections(labels, {txid for _, txid in rows})
@@ -227,6 +277,8 @@ def compare_component(
             f"the {component} versions read different data, so a difference could come from it: "
             + ", ".join(f"{stage}: {json.dumps(value)}" for stage, value in inputs.items())
         )
+    # A version that also ran with the reference's curated data, by the stage of the version proper.
+    crossed = {version["of"]: version["stage"] for version in versions if version.get("of")}
     section: JsonObject = {"versions": [], "comparisons": []}
     details = {}
     for version in versions:
@@ -249,6 +301,15 @@ def compare_component(
         if version.get("of"):
             continue
         found = differences(reference, results[stage])
+        code = data = None
+        if stage in crossed:
+            control = results[crossed[stage]]
+            if control.record["data"] != reference.record["data"]:
+                raise ComparisonError(f"{crossed[stage]} did not use the curated data of {reference_stage}")
+            code = differences(reference, control)
+            data = differences(control, results[stage])
+        files = reference.record.get("data"), results[stage].record.get("data")
+        same_data = None if files[0] is None else files[0] == files[1]
         kinds = {}
         for name, items in found.items():
             if labels is not None and name == "rounds":
@@ -258,7 +319,7 @@ def compare_component(
             kinds[name] = {
                 "count": len(items),
                 "expected": name in plan["expected"],
-                "cause": "code",
+                "cause": cause(name, code, data, same_data),
                 "by": tally(items),
                 "examples": items[:EXAMPLES],
             }
@@ -271,6 +332,7 @@ def compare_component(
                 "result": "different" if failed else "expected-differences" if kinds else "identical",
                 "differences": kinds,
                 "not_compared": [name for name in CATEGORIES if name in reference.lacks | results[stage].lacks],
+                "data_files_differ": None if same_data is None else not same_data,
             }
         )
         details[stage] = found
