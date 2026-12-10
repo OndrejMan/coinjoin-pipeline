@@ -174,8 +174,10 @@ reports carry a `wasabi_production_threshold_zero_detections` warning.
   its result only as the `blocksci_subset_matching` comparison; the
   `--joinmarket-*` options configure that comparison alone.
 
-The exporter fails with a rebuild instruction when the installed BlockSci
-module lacks the raw binding; it never silently substitutes the linked subset.
+When the installed BlockSci module lacks the raw binding, the exporter uses
+the per-transaction protocol detectors. Mainnet `compare-versions` checks all
+protocols in a single traversal on these builds. Both paths include isolated
+rounds.
 
 On every path (Docker and PBS, serial and parallel), these detector results and
 the associated integration diagnostics and clustering assignments are persisted

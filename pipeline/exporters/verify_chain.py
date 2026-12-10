@@ -17,11 +17,10 @@ def is_block_hash(value: object) -> bool:
     return isinstance(value, str) and SHA256_HEX.fullmatch(value) is not None
 
 
-def verify_chain(chain, maximum, network, expected_hash=None, source_manifest=None):
+def verify_tip(chain, maximum, expected_hash):
+    """Return the hash of the selected tip after checking height and any requested checkpoint."""
     if maximum < 0:
         raise ValueError("The requested block height must not be negative")
-    if network == "bitcoin" and expected_hash is None:
-        raise ValueError("Mainnet block-archive verification requires an expected block hash")
     if expected_hash is not None and not is_block_hash(expected_hash):
         raise ValueError("Expected block hash must be 64 lowercase hexadecimal characters")
     actual_count = len(chain)
@@ -33,6 +32,13 @@ def verify_chain(chain, maximum, network, expected_hash=None, source_manifest=No
         raise ValueError("Parsed chain has an invalid tip height or hash")
     if expected_hash is not None and actual_hash != expected_hash:
         raise ValueError(f"Parsed block {maximum} hash {actual_hash} does not match checkpoint {expected_hash}")
+    return actual_hash
+
+
+def verify_chain(chain, maximum, network, expected_hash=None, source_manifest=None):
+    if network == "bitcoin" and expected_hash is None:
+        raise ValueError("Mainnet block-archive verification requires an expected block hash")
+    actual_hash = verify_tip(chain, maximum, expected_hash)
     if source_manifest is not None:
         source_height = source_manifest.get("exported_max_block")
         source_hash = source_manifest.get("exported_block_hash")
@@ -45,7 +51,7 @@ def verify_chain(chain, maximum, network, expected_hash=None, source_manifest=No
             raise ValueError("Source cache lacks a verified height/hash; parse it again with this pipeline")
         if str(chain[source_height].hash) != source_hash:
             raise ValueError(f"Updated chain does not preserve source cache block {source_height}")
-    return {"exported_max_block": tip.height, "exported_block_hash": actual_hash}
+    return {"exported_max_block": maximum, "exported_block_hash": actual_hash}
 
 
 def main(argv=None):
