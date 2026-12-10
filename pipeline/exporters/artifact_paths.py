@@ -23,6 +23,12 @@ EMULATOR_DIR = "coinjoin_emulator_data"
 MAPPINGS_DIR = "coinjoin-mappings_data"
 #: The Dumplings scanner over the emulation's exported regtest chain, a second chain-only detector.
 DUMPLINGS_DIR = "dumplings_data"
+#: compare-versions only: <stage>/ holds what one version of an analyzer left, under the usual directory names.
+VERSIONS_DIR = "versions"
+#: compare-versions over mainnet: one line per CoinJoin of a version, in place of its gigabytes of JSON.
+VERSION_ROWS_DIR = "version-rows_data"
+VERSION_COMPARISON_DIR = "versionComparison_data"
+VERSION_COMPARISON_FILE = VERSION_COMPARISON_DIR + "/version_comparison.json"
 #: S3 runs only: the emulator's Bitcoin datadir, which the BlockSci parse reads.
 BITCOIN_DATA_DIR = "bitcoin_data"
 #: S3 runs only: the exporters staged into the run prefix for the BlockSci and report jobs.
