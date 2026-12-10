@@ -70,6 +70,7 @@ from coinjoin_pipeline.node.stage_settings import (
     CommandSettings,
     DumplingsBaselineSettings,
     DumplingsSettings,
+    JobPlace,
     MappingsSettings,
     PbsResourceSettings,
     PersistentJobSettings,
@@ -77,6 +78,8 @@ from coinjoin_pipeline.node.stage_settings import (
     SourceSettings,
     StageSettings,
     UnifiedReportSettings,
+    VersionComparisonSettings,
+    VersionRowsSettings,
 )
 from coinjoin_pipeline.execution.pbs.validation import (
     PBSError,
@@ -94,6 +97,7 @@ NOTEBOOK_SERVER = NODE / "blocksci_notebook.py"
 EXPLORER_OUTPUT = NODE / "explorer_output.py"
 FIN_WINDOWS = NODE / "fin_windows.py"
 DUMPLINGS_JOBS = NODE / "dumplings_jobs.py"
+VERSION_JOBS = NODE / "version_jobs.py"
 BLOCKSCI = DEFAULT_RESOURCES["blocksci"]
 # The fields one job adds to the common StageSettings; its job function reads them.
 JobSettings = Union[
@@ -108,6 +112,8 @@ JobSettings = Union[
     BlocksciUpdateSettings,
     BlocksciAnalysisSettings,
     PersistentJobSettings,
+    VersionRowsSettings,
+    VersionComparisonSettings,
 ]
 
 
@@ -544,8 +550,12 @@ def render_python_stage(
     vnode: str | None = None,
     extra_files: tuple[Path, ...] = (),
     named_files: dict[str, str] | None = None,
+    place: JobPlace | None = None,
 ) -> str:
     """The job script: write the worker's modules and settings.json to scratch and run ``stage_runtime``.
+
+    ``place`` replaces common settings of a job that reads one run and writes to another, as a
+    version comparison's do.
 
     The worker publishes the job's terminal marker; only an absent SCRATCHDIR or python3
     ends the job before it can.
@@ -572,7 +582,7 @@ def render_python_stage(
         image_settings = {"image": pinned_reference(image), "image_name": image}
     files = {
         # One flat object: the worker reads it as StageSettings and as the job's own type.
-        "settings.json": json.dumps({**common, **settings, **image_settings}, indent=2),
+        "settings.json": json.dumps({**common, **(place or {}), **settings, **image_settings}, indent=2),
         "run.py": launcher("coinjoin_pipeline.node.stage_runtime"),
         **package_files(*STAGE_RUNTIME_MODULES, *extra_files),
         **(named_files or {}),

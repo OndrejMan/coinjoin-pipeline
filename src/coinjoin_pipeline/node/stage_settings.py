@@ -169,6 +169,25 @@ class DumplingsBaselineSettings(CommandSettings):
     explorer_page: bool
 
 
+class VersionRowsSettings(TypedDict):
+    """One coinjoin-analysis version over the mainnet Dumplings copy."""
+
+    dumplings_uri: str
+    # The version whose curated data/ the job uses; null for the one its own image or source ships.
+    data_image: str | None
+    data_source: list[str] | None
+
+
+class VersionComparisonSettings(CommandSettings):
+    """The comparison of every version's results."""
+
+    # What was compared, written to comparison_plan.json for the report (exporters.version_comparison).
+    plan: dict[str, object]
+    # Run directories the comparison reads, and those some versions lack.
+    downloads: list[str]
+    emulation: bool
+
+
 class MappingsSettings(TypedDict):
     """The enumerator and Sake shell of the mappings job, and its images."""
 

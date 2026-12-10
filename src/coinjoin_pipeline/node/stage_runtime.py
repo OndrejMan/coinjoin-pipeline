@@ -13,6 +13,7 @@ upload turns success into that upload's status.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -37,6 +38,15 @@ def dumplings(stage: Stage) -> None:
     dumplings_jobs.dumplings(stage)
 
 
+def version_job(module: str, name: str) -> Callable[[Stage], None]:
+    """A job of a version comparison; only they ship these modules (renderers.VERSION_JOBS, VERSION_SCAN)."""
+
+    def run_version_job(stage: Stage) -> None:
+        getattr(importlib.import_module(f"coinjoin_pipeline.node.{module}"), name)(stage)
+
+    return run_version_job
+
+
 JOBS: dict[str, Callable[[Stage], None]] = {
     "blocksci-parse": blocksci_jobs.blocksci_parse,
     "blocksci-update": blocksci_jobs.blocksci_update,
@@ -49,6 +59,9 @@ JOBS: dict[str, Callable[[Stage], None]] = {
     "coinjoin-analysis": analyzer_jobs.coinjoin_analysis,
     "coinjoin-tools": analyzer_jobs.coinjoin_tools,
     "dumplings-baseline": analyzer_jobs.dumplings_baseline,
+    "version-coinjoin-analysis": version_job("version_jobs", "coinjoin_analysis"),
+    "version-rows": version_job("version_jobs", "version_rows"),
+    "version-comparison": version_job("version_jobs", "version_comparison"),
 }
 
 

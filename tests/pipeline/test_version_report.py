@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -212,6 +213,58 @@ def test_versions_over_different_data_are_refused(tmp_path):
     write_rows(tmp_path, "v2", {"a": Row("x")}, "one", height=10)
     with pytest.raises(comparison.ComparisonError, match="read different data"):
         comparison.compare(tmp_path, plan("v1", "v2", kind="mainnet"))
+
+
+@pytest.mark.parametrize("change", ["detection", "manifest", "legacy", "postmix"])
+def test_scanner_inputs_are_checked_before_attributing_differences(tmp_path, monkeypatch, change):
+    from unittest.mock import Mock
+
+    from coinjoin_pipeline.node import version_jobs
+    from coinjoin_pipeline.node.stage import StageFailure
+
+    name = "Wasabi2CoinJoins.txt"
+    postmix = "Wasabi2PostMixTxs.txt"
+    manifest = {"run_id": "sync", "last_processed_height": 123, "files": {name: 1, postmix: 1}}
+    if change != "legacy":
+        manifest["list_sha256"] = {name: hashlib.sha256(b"a").hexdigest()}
+
+    def curated(_stage, work, _settings):
+        root = work / "curated"
+        (root / "wasabi2").mkdir(parents=True)
+        (root / "wasabi2/txid_coord.json").write_text("{}")
+        return root
+
+    monkeypatch.setattr(version_jobs, "copy_curated", curated)
+    monkeypatch.setattr(version_jobs.analyzer_jobs, "parse_protocols", Mock())
+
+    def run(version):
+        stage = Mock(work=tmp_path / "versions" / version, scratch=tmp_path / version)
+        stage.work.mkdir(parents=True)
+        stage.settings = {"dumplings_uri": "s3://bucket/scanner"}
+        stage.image_binds = []
+
+        def download(source, destination, **_kwargs):
+            if source.endswith("manifest.json"):
+                Path(destination).write_text(json.dumps(manifest))
+            else:
+                different = version == "v2"
+                (Path(destination) / name).write_bytes(b"b" if different and change in ("detection", "legacy") else b"a")
+                (Path(destination) / postmix).write_bytes(b"y" if different and change == "postmix" else b"x")
+
+        stage.storage.copy.side_effect = download
+        stage.storage.cat_json.return_value = {} if change == "manifest" and version == "v2" else manifest
+        output = stage.scratch / "dumplings-work/rows/wasabi2.tsv.gz"
+        stage.singularity.side_effect = lambda *a, **kw: save_rows({"a": Row("x")}, output)
+        version_jobs.version_rows(stage)
+
+    run("v1")
+    if change in ("detection", "manifest"):
+        with pytest.raises(StageFailure, match="checksums" if change == "detection" else "changed during download"):
+            run("v2")
+    else:
+        run("v2")
+        with pytest.raises(comparison.ComparisonError, match="read different data"):
+            comparison.compare(tmp_path, plan("v1", "v2", kind="mainnet"))
 
 
 def write_blocksci(root: Path, stage: str, **overrides) -> None:
