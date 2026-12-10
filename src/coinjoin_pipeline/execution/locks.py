@@ -64,7 +64,7 @@ def pbs_submit_lock_path(logs_root: Path, run_id: str) -> Path:
 
 def command_lock_path(args: PipelineConfiguration, logs_root: Path) -> Path:
     """Return the local/shared advisory lock that protects this command."""
-    if args.action in {"pbs-from-s3", "mainnet-sync"}:
+    if args.action in {"pbs-from-s3", "compare-versions", "mainnet-sync"}:
         return pbs_submit_lock_path(logs_root, required(args.run_id, "run_id"))
     # The bucket prefix, Kubernetes Job and emulator pods are all keyed by the
     # run ID, so runs with different IDs can proceed side by side.

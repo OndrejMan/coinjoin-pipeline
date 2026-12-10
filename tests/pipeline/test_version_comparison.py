@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,11 @@ from coinjoin_pipeline.arguments import load_configuration
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.execution import version_comparison
+from coinjoin_pipeline.execution.markers import RunFailedError
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.version_rules import parse_version
 from coinjoin_pipeline.node.stage import Stage
+from job_scripts import embedded_file
 
 REPO = Path(__file__).resolve().parents[2]
 COMMIT = "a" * 40
@@ -160,6 +163,133 @@ def test_what_a_version_names():
     assert (version.image, version.repository, version.ref) == (None, "crocs-muni/coinjoin-analysis", "feature/x")
 
 
+# ---------------------------------------------------------------- jobs
+
+
+def rendered(values: dict, tmp_path: Path, monkeypatch) -> dict[str, tuple[dict, tuple[str, ...]]]:
+    """Stage name -> its settings.json and the jobs it waits for."""
+    from coinjoin_pipeline.execution import stage_submission
+
+    jobs = {}
+
+    def record(job, _dry_run):
+        jobs[job.stage] = json.loads(embedded_file(job.script, "settings.json"))
+
+    monkeypatch.setattr(stage_submission, "submit_pbs_job", record)
+    version_comparison.compare_versions(resolved({**values, "dry_run": True}, tmp_path))
+    return jobs
+
+
+def test_every_version_reads_the_stored_run_and_writes_below_its_own(tmp_path, monkeypatch):
+    values = {**EMULATION, "versions.blocksci": ["old", "new"], "versions.dumplings": ["old", "new"]}
+    jobs = rendered(values, tmp_path, monkeypatch)
+    assert list(jobs) == [
+        "coinjoin-analysis-v1",
+        "coinjoin-analysis-v2",
+        "blocksci-v1",
+        "blocksci-v2",
+        "dumplings-v1",
+        "dumplings-v2",
+        "version-comparison",
+    ]
+    for stage, settings in list(jobs.items())[:-1]:
+        assert settings["run_prefix"] == "s3://bucket/runs/compare-1"
+        assert settings["run_id"] == "stored-1"
+        assert settings["input_prefix"] == "s3://bucket/runs/stored-1"
+        assert settings["output_prefix"] == f"s3://bucket/runs/compare-1/versions/{stage}"
+        # The markers of every job lie in the comparison's prefix under its own name.
+        assert settings["stage"] == stage
+    assert jobs["coinjoin-analysis-v2"]["image_source"] == ["crocs-muni/coinjoin-analysis", COMMIT]
+    assert "image_source" not in jobs["coinjoin-analysis-v1"]
+    assert jobs["blocksci-v2"]["image"] == "docker://ghcr.io/ondrejman/blocksci-complete:new"
+    assert "blocksci-complete:new" in jobs["blocksci-v2"]["command"]
+    assert jobs["dumplings-v2"]["dumplings_image"] == "docker://ghcr.io/ondrejman/dumplings:new"
+    last = jobs["version-comparison"]
+    assert last["run_id"] == "compare-1"
+    assert last["downloads"][0] == "versions/coinjoin-analysis-v1/coinjoin-analysis_data"
+    assert set(last["plan"]["components"]) == {"coinjoin-analysis", "blocksci", "dumplings"}
+
+
+def test_mainnet_runs_a_later_version_also_with_the_references_data(tmp_path, monkeypatch):
+    jobs = rendered(MAINNET, tmp_path, monkeypatch)
+    assert list(jobs) == [
+        "coinjoin-analysis-v1",
+        "coinjoin-analysis-v2",
+        "coinjoin-analysis-v2-data-v1",
+        "version-comparison",
+    ]
+    crossed = jobs["coinjoin-analysis-v2-data-v1"]
+    assert crossed["job"] == "version-rows"
+    assert crossed["data_image"] == jobs["coinjoin-analysis-v1"]["image"]
+    assert crossed["image_source"] == ["crocs-muni/coinjoin-analysis", COMMIT]
+    assert jobs["coinjoin-analysis-v2"]["data_image"] is None
+    single = rendered({**MAINNET, "versions.separate_data": False}, tmp_path, monkeypatch)
+    assert "coinjoin-analysis-v2-data-v1" not in single
+
+
+def test_mainnet_blocksci_versions_read_the_kept_index(tmp_path, monkeypatch):
+    jobs = rendered(MAINNET_ALL, tmp_path, monkeypatch)
+    assert "blocksci-v2-parse" not in jobs
+    for stage in ("blocksci-v1", "blocksci-v2"):
+        settings = jobs[stage]
+        assert settings["job"] == "version-blocksci-rows"
+        assert settings["persistent"]["index_dir"] == "/scratch/multijob-brno/user/blocksci-mainnet"
+        # The index was written by the image of the synchronization, not of the version.
+        assert settings["any_index_image"] is True
+        assert "discard_index" not in settings
+    assert jobs["blocksci-v2"]["image"].endswith("blocksci-complete:new")
+
+
+def test_shared_index_receives_the_requested_hash_for_every_version(tmp_path, monkeypatch):
+    pin = {"blocksci.max_block": 7, "blocksci.expected_block_hash": "a" * 64}
+    jobs = rendered({**MAINNET_ALL, **pin}, tmp_path, monkeypatch)
+    for name in ("blocksci-v1", "blocksci-v2"):
+        assert "--max-block 7 --expected-block-hash " + "a" * 64 in jobs[name]["command"]
+
+
+def test_a_mainnet_version_with_its_own_index_parses_reads_and_deletes_it(tmp_path, monkeypatch):
+    report = {"blocksci.storage_report_uri": "s3://bucket/mainnet/sync/multijob-storage.json"}
+    jobs = rendered({**MAINNET_ALL, **OWN_INDEX, **report}, tmp_path, monkeypatch)
+    # Only the jobs that fill the multijob or free it report what it holds.
+    assert {name: job["persistent"]["storage_report_uri"] for name, job in jobs.items() if job.get("persistent")} == {
+        "blocksci-v1": None,
+        "blocksci-v2-parse": report["blocksci.storage_report_uri"],
+        "blocksci-v2": report["blocksci.storage_report_uri"],
+    }
+    own = "/scratch/multijob-plzen/user/compare/compare-1/blocksci-v2"
+    parse = jobs["blocksci-v2-parse"]
+    assert (parse["job"], parse["persistent"]["index_dir"]) == ("blocksci-parse", own)
+    assert (parse["source"]["max_block"], parse["source"]["expected_hash"]) == (978660, "b" * 64)
+    assert "--max-block 978661" in parse["command"]
+    assert jobs["blocksci-v2"]["discard_index"] == own
+    # The reference keeps reading the production index, at the same height, and never deletes it.
+    assert "blocksci-v1-parse" not in jobs
+    assert "discard_index" not in jobs["blocksci-v1"]
+    for stage in ("blocksci-v1", "blocksci-v2"):
+        assert "--max-block 978660" in jobs[stage]["command"]
+        assert "--expected-block-hash " + "b" * 64 in jobs[stage]["command"]
+    config = resolved({**MAINNET_ALL, **OWN_INDEX}, tmp_path)
+    planned = version_comparison.version_stages(config, version_comparison.version_runs(config))
+    stages = {stage.name: stage.dependencies for stage in planned}
+    assert stages["blocksci-v2"] == ("blocksci-v2-parse",)
+    assert stages["blocksci-v1"] == ()
+
+
+def test_one_job_scans_mainnet_with_every_dumplings_version(tmp_path, monkeypatch):
+    jobs = rendered(MAINNET_ALL, tmp_path, monkeypatch)
+    assert not {"dumplings-v1", "dumplings-v2"} & set(jobs)
+    scan = jobs["dumplings-scan"]
+    assert scan["versions"] == [
+        {"stage": "dumplings-v1", "image": None},
+        {"stage": "dumplings-v2", "image": "docker://ghcr.io/ondrejman/dumplings:new"},
+    ]
+    assert scan["output_prefix"] == "s3://bucket/runs/compare-1/versions"
+    assert scan["core_backup_uri"] == "s3://bucket/mainnet/core"
+    downloads = jobs["version-comparison"]["downloads"]
+    assert "versions/dumplings-v1/version-rows_data" in downloads
+    assert all(name.endswith("version-rows_data") for name in downloads)
+
+
 @pytest.mark.parametrize(
     "case", ["ok", "missing-record", "missing-rows", "short-rows", "sync-error", "unlock-error", "body-error"]
 )
@@ -249,6 +379,37 @@ def test_the_comparison_waits_for_every_version(tmp_path, monkeypatch):
     last = plan.get("version-comparison")
     assert last is not None and last.dependencies == ("coinjoin-analysis-v1", "coinjoin-analysis-v2")
     assert [stage.name for stage in plan.dependents_of("coinjoin-analysis-v2")] == ["version-comparison"]
+
+
+def test_detached_comparison_points_at_its_pbs_jobs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(version_comparison, "submit_comparison", lambda *_: {})
+    config = resolved({**EMULATION, "detach": True}, tmp_path / "my runs")
+    version_comparison.compare_versions(config)
+    command = capsys.readouterr().out.split("Follow the jobs with `")[1].split("`")[0]
+    from coinjoin_pipeline import cli, watch
+
+    marker = config.runs_path / "compare-1/.pbs/version-comparison.jobid"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("123.server")
+    monkeypatch.setattr(watch, "_kubernetes_sources", lambda *_: pytest.fail("unexpected Kubernetes watch"))
+    monkeypatch.setattr(watch, "job_details", lambda _: {"Output_Path": "node:/logs/job"})
+    jobs = {}
+    monkeypatch.setattr(watch, "stream_sources", lambda *_, **kw: jobs.update(kw["pbs_jobs"]) or 0)
+    assert cli.main(shlex.split(command)[1:]) == 0
+    assert jobs["pbs:version-comparison"].job_id == "123.server"
+
+
+def test_a_difference_fails_the_command_after_its_result_is_printed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(version_comparison, "submit_comparison", lambda *_: {})
+
+    def wait(*_):
+        raise RunFailedError("version-comparison")
+
+    monkeypatch.setattr(version_comparison, "wait_for_pbs_graph", wait)
+    monkeypatch.setattr(version_comparison, "s3_json", lambda *_: {"summary": ["result: different"]})
+    with pytest.raises(RunFailedError):
+        version_comparison.compare_versions(resolved(EMULATION, tmp_path))
+    assert "[compare-versions] result: different" in capsys.readouterr().out
 
 
 def test_an_unreachable_github_stops_the_launch(monkeypatch):

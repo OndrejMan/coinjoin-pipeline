@@ -1,7 +1,7 @@
 """Dispatch a resolved configuration: the Kubernetes → S3 → PBS path.
 
 ``full-run`` and ``emulate``, ``pbs-from-s3`` (re-analyses and
-notebooks over stored runs) and ``mainnet-sync``. The local Docker, Podman and
+notebooks over stored runs), ``compare-versions`` and ``mainnet-sync``. The local Docker, Podman and
 shared-storage paths were removed on 2026-12-05.
 """
 
@@ -49,6 +49,11 @@ def _dispatch(args: PipelineConfiguration) -> None:
         submit_sync(args)
     elif args.action == "pbs-from-s3":
         submit_pbs_graph(args)
+    elif args.action == "compare-versions":
+        from coinjoin_pipeline.execution.version_comparison import compare_versions
+
+        with nullcontext() if args.detach else _pbs_credentials(args):
+            compare_versions(args)
     elif args.action == "emulate":
         if not args.dry_run:
             stage_kubernetes_run(args)
