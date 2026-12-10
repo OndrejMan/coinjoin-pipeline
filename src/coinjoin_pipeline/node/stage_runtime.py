@@ -61,6 +61,7 @@ JOBS: dict[str, Callable[[Stage], None]] = {
     "dumplings-baseline": analyzer_jobs.dumplings_baseline,
     "version-coinjoin-analysis": version_job("version_jobs", "coinjoin_analysis"),
     "version-rows": version_job("version_jobs", "version_rows"),
+    "version-blocksci-rows": version_job("version_jobs", "blocksci_rows"),
     "version-comparison": version_job("version_jobs", "version_comparison"),
 }
 

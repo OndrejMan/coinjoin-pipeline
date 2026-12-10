@@ -22,6 +22,7 @@ from exporters.artifact_paths import (
     EMULATOR_DIR,
     MAPPINGS_DIR,
     STAGED_EXPORTERS_DIR,
+    VERSION_ROWS_DIR,
 )
 
 from coinjoin_pipeline.configuration import (
@@ -420,6 +421,8 @@ def render_blocksci_parse_pbs(
     *,
     blocksci: BlockSciConfiguration = BlockSciConfiguration(),
     multijob: str | None = None,
+    stage: str = "blocksci-parse",
+    place: JobPlace | None = None,
 ) -> str:
     """Render a parser-only job that publishes a checksummed reusable index.
 
@@ -427,7 +430,7 @@ def render_blocksci_parse_pbs(
     recorded there instead of being archived to S3.
     """
     return render_python_stage(
-        "blocksci-parse",
+        stage,
         target,
         resources,
         image,
@@ -437,8 +440,45 @@ def render_blocksci_parse_pbs(
             "persistent": _persistent_settings(blocksci, resources.walltime),
             **_index_job_settings(resources),
         },
+        job="blocksci-parse",
         multijob=multijob,
         extra_files=(BLOCK_ARCHIVE,) if blocksci.bitcoin_blocks_uri else (),
+        place=place,
+    )
+
+
+def render_blocksci_rows_pbs(
+    target: S3Target,
+    image: str,
+    command: str,
+    resources: PBSResources,
+    *,
+    stage: str,
+    blocksci: BlockSciConfiguration,
+    multijob: str | None,
+    place: JobPlace,
+) -> str:
+    """Render one version of a comparison reading a persistent mainnet index."""
+    record = f"{VERSION_ROWS_DIR}/version.json"
+    settings: BlocksciAnalysisSettings = {
+        "command": command,
+        "output": {"relative": VERSION_ROWS_DIR},
+        "inputs": [{"run": STAGED_EXPORTERS_DIR}],
+        "output_check": [record, f"This BlockSci version left no {record}"],
+        "source_run_id": None,
+        "artifact_uri": validate_artifact_uri(target.artifact_uri),
+        "persistent": _persistent_settings(blocksci, resources.walltime),
+    }
+    return render_python_stage(
+        stage,
+        target,
+        resources,
+        image,
+        settings,
+        job="version-blocksci-rows",
+        multijob=multijob,
+        extra_files=(VERSION_JOBS,),
+        place={**place, "any_index_image": True},
     )
 
 

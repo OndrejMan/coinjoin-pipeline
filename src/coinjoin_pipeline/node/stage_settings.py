@@ -115,6 +115,10 @@ class JobPlace(TypedDict, total=False):
     output_prefix: str
     # The GitHub source (owner/repository, full commit) that replaces the one in the image.
     image_source: list[str]
+    # The index may have been written by another BlockSci image: comparing images over it is the point.
+    any_index_image: bool
+    # An index the comparison parsed for itself, deleted once its rows are in S3.
+    discard_index: str
 
 
 class StageSettings(_CommonSettings, total=False):
@@ -132,6 +136,8 @@ class StageSettings(_CommonSettings, total=False):
     input_prefix: str
     output_prefix: str
     image_source: list[str]
+    any_index_image: bool
+    discard_index: str
 
 
 class CommandSettings(TypedDict):

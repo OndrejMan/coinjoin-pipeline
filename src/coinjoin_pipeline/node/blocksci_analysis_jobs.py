@@ -106,7 +106,8 @@ def read_index(stage: Stage, settings: PersistentSettings) -> IndexStore:
         raise StageFailure(
             f"[index] working copy {index.path} is incomplete; a persistent update restores it from the S3 backup"
         )
-    check_manifest(index.manifest(), "Persistent BlockSci index", stage.settings["image_name"])
+    image_name = None if stage.settings.get("any_index_image") else stage.settings["image_name"]
+    check_manifest(index.manifest(), "Persistent BlockSci index", image_name)
     index.link_into_run(stage.work)
     shutil.copyfile(index.path / "config.json", stage.work / BLOCKSCI_CONFIG_FILE)
     canonicalize_index(stage)

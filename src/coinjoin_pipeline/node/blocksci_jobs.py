@@ -40,6 +40,7 @@ from coinjoin_pipeline.node.blocksci_index import (
     container_run,
     edit_config,
     open_index,
+    report_storage_at_end,
     require_tools,
     restore_index,
     run_index,
@@ -179,7 +180,7 @@ class WrittenIndex:
             return
         stage.log(f"recording persistent index at height {max_block}")
         self.store.publish(config, manifest)
-        stage.storage.copy(self.store.path / "manifest.json", f"{stage.run_prefix}/{INDEX_MANIFEST_COPY}")
+        stage.storage.copy(self.store.path / "manifest.json", f"{stage.output_prefix}/{INDEX_MANIFEST_COPY}")
         self.store.unlock()
 
 
@@ -378,6 +379,7 @@ def parse_source(stage: Stage, source: SourceSettings) -> tuple[Path | None, int
 def blocksci_parse(stage: Stage) -> None:
     """Parse once and publish a checksummed reusable index, or record it in a persistent directory."""
     settings = cast(BlocksciParseSettings, stage.settings)
+    report_storage_at_end(stage, settings["persistent"])
     index = WrittenIndex(stage, settings["persistent"])
     stage.download(STAGED_EXPORTERS_DIR)
     source = settings["source"]

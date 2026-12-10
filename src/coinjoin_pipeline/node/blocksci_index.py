@@ -45,6 +45,14 @@ def report_storage(stage: Stage, name: str, roots: Iterable[Path], index_dir: Pa
         stage.log(f"[index] what the multijob holds was not reported: {error}")
 
 
+def report_storage_at_end(stage: Stage, persistent: PersistentSettings | None) -> None:
+    """Report it when the job ends, failed or not."""
+    uri = persistent.get("storage_report_uri") if persistent else None
+    if persistent and uri:
+        index_dir = Path(persistent["index_dir"])
+        stage.finalizers.append(lambda: report_storage(stage, stage.name, (), index_dir, uri))
+
+
 def edit_config(stage: Stage, section: str, key: str, value: object) -> None:
     """Set one existing key of the run's BlockSci config.json, such as parser.maxBlockNum."""
     config = stage.work / BLOCKSCI_CONFIG_FILE
@@ -72,13 +80,13 @@ def canonicalize_index(stage: Stage) -> None:
     edit_config(stage, "chainConfig", "dataDirectory", f"{container_run(stage)}/{BLOCKSCI_DIR}/parsed")
 
 
-def check_manifest(manifest: dict, label: str, image_name: str, run_id: str | None = None) -> None:
-    """Reject a cache or index manifest of another schema, run or BlockSci image."""
+def check_manifest(manifest: dict, label: str, image_name: str | None, run_id: str | None = None) -> None:
+    """Reject a cache or index manifest of another schema, run or BlockSci image; None takes any image."""
     if manifest.get("schema_version") != MANIFEST_SCHEMA:
         raise StageFailure(f"{label} manifest has an unsupported schema")
     if run_id is not None and manifest.get("run_id") != run_id:
         raise StageFailure(f"{label} run ID does not match {run_id}")
-    if manifest.get("blocksci_image") != image_name:
+    if image_name is not None and manifest.get("blocksci_image") != image_name:
         raise StageFailure(f"{label} was produced by a different BlockSci image")
 
 

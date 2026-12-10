@@ -58,6 +58,8 @@ class Stage:
         self.storage = S5Client(settings["endpoint"], settings["credentials"], settings["profile"])
         # Uploads that run after the job body whatever its outcome, before the markers.
         self.finalizers: list[Callable[[], None]] = []
+        # Destructive cleanup must see failures from the body and every preceding finalizer.
+        self.finalization_status: int | None = None
 
     def log(self, message: str) -> None:
         print(f"[{self.name}] {message}", flush=True)
@@ -138,13 +140,14 @@ class Stage:
 
     def finalize(self, status: int) -> int:
         """Run every finalizer; a failing one fails a job that had succeeded."""
+        self.finalization_status = status
         for finalizer in self.finalizers:
             try:
                 finalizer()
             except Exception as error:
                 print(f"[{self.name}] finalization failed: {error}", file=sys.stderr)
-                status = status or failure_status(error)
-        return status
+                self.finalization_status = self.finalization_status or failure_status(error)
+        return self.finalization_status
 
     def publish_marker(self, outcome: str) -> None:
         marker = self.work / pbs_marker(self.name, outcome)

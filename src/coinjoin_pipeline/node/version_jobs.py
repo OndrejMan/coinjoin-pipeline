@@ -20,11 +20,12 @@ from typing import cast
 
 from exporters.artifact_paths import EMULATOR_DIR, STAGED_EXPORTERS_DIR, VERSION_COMPARISON_DIR, VERSION_ROWS_DIR
 
-from coinjoin_pipeline.node import analyzer_jobs
+from coinjoin_pipeline.node import analyzer_jobs, blocksci_analysis_jobs
 from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, exec_command, find_runtime
+from coinjoin_pipeline.node.blocksci_index import report_storage_at_end
 from coinjoin_pipeline.node.s5client import stream_sha256
 from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
-from coinjoin_pipeline.node.stage_settings import VersionComparisonSettings, VersionRowsSettings
+from coinjoin_pipeline.node.stage_settings import BlocksciAnalysisSettings, VersionComparisonSettings, VersionRowsSettings
 
 #: Where the coinjoin-analysis image holds its source and its curated data/.
 IMAGE_SOURCE = "/opt/coinjoin-analysis"
@@ -141,6 +142,40 @@ def version_rows(stage: Stage) -> None:
         },
     }
     (output / "version.json").write_text(json.dumps(record, indent=2) + "\n")
+
+
+def blocksci_rows(stage: Stage) -> None:
+    """One BlockSci version over a mainnet index: one line per CoinJoin it detects there."""
+    try:
+        blocksci_analysis_jobs.blocksci_analysis(stage)
+        discard_index(stage)
+    finally:
+        # After the deletion of the index, or after a failure, which leaves it there.
+        report_storage_at_end(stage, cast(BlocksciAnalysisSettings, stage.settings)["persistent"])
+
+
+def discard_index(stage: Stage) -> None:
+    """Delete at the end of the job the index this version parsed for itself, if it did."""
+    directory = stage.settings.get("discard_index")
+    if directory is None:
+        return
+    prefix = f"{stage.output_prefix}/{VERSION_ROWS_DIR}/"
+
+    def discard() -> None:
+        # Upload and unlock run first. A failed sync can still leave version.json in S3.
+        if stage.finalization_status != 0:
+            stage.log(f"keeping the index in {directory} after a failure")
+            return
+        files = blocksci_analysis_jobs.directory_state(stage.work / VERSION_ROWS_DIR)
+        expected = {name: size for name, (size, _) in files.items()}
+        if "version.json" not in files or not any(name.endswith(".tsv.gz") for name in files):
+            raise StageFailure(f"missing local version rows, so the index in {directory} stays")
+        if stage.storage.sizes(prefix) != expected:
+            raise StageFailure(f"incomplete upload to {prefix}, so the index in {directory} stays")
+        shutil.rmtree(directory)
+        stage.log(f"deleted the index of this comparison in {directory}")
+
+    stage.finalizers.append(discard)
 
 
 def version_comparison(stage: Stage) -> None:
