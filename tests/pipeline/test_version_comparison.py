@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -273,6 +275,24 @@ def test_a_mainnet_version_with_its_own_index_parses_reads_and_deletes_it(tmp_pa
     stages = {stage.name: stage.dependencies for stage in planned}
     assert stages["blocksci-v2"] == ("blocksci-v2-parse",)
     assert stages["blocksci-v1"] == ()
+
+
+@pytest.mark.parametrize("marker", ["done", "failed", "missing"])
+def test_custom_local_comparison_needs_success_even_when_the_report_exists(tmp_path, marker):
+    uv = tmp_path / "uv"
+    uv.write_text("""#!/bin/bash
+set -eu
+run="$FAKE_S3/bucket/runs/custom-1"
+mkdir -p "$run/.pbs" "$run/versionComparison_data"
+echo report > "$run/versionComparison_data/version_comparison.md"
+if [ "$MARKER" != missing ]; then touch "$run/.pbs/version-comparison.$MARKER"; fi
+""")
+    uv.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", TMPDIR=str(tmp_path), MARKER=marker,
+               COMPARE_RUN=str(tmp_path / "stored"), COMPARE_VERSIONS="  blocksci: [old, new]")
+    run = subprocess.run(["bash", REPO / "tests/test-compare-versions-local.sh"], env=env, capture_output=True, text=True)
+    assert "report" in run.stdout.splitlines()
+    assert (run.returncode == 0) == (marker == "done"), run.stdout + run.stderr
 
 
 def test_one_job_scans_mainnet_with_every_dumplings_version(tmp_path, monkeypatch):

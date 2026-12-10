@@ -104,6 +104,8 @@ PY
     sync)
         delete=0
         [ "$1" = --delete ] && { delete=1; shift; }
+        # What an upload leaves out does not matter here.
+        while [ "$1" = --exclude ]; do shift 2; done
         source=$1
         if [ "$delete" = 1 ] && [ -d "$(local_path "${source%/}")" ]; then
             # Mirror a directory: objects without a source file go, as with s5cmd sync --delete.

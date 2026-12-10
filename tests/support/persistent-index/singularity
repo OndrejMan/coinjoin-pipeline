@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # Stand-in for `singularity exec` on a host with Docker: same binds, environment and
-# command, run in $FAKE_SINGULARITY_IMAGE as the calling user.
+# command, run in $FAKE_SINGULARITY_IMAGE (default: the image the job names) as the calling user.
 set -euo pipefail
 
 [ "${1:-}" = exec ] || { echo "fake singularity supports only exec" >&2; exit 2; }
 shift
 # singularity exec ignores the image's entrypoint, so the stand-in does too.
-docker_args=(run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -w /tmp --entrypoint "")
+# It shares the host's network too.
+docker_args=(run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -w /tmp --entrypoint "")
 while [ $# -gt 0 ]; do
     case "$1" in
         --cleanenv) shift ;;
         --bind) docker_args+=(-v "$2"); shift 2 ;;
+        --pwd) docker_args+=(-w "$2"); shift 2 ;;
         --env) docker_args+=(-e "$2"); shift 2 ;;
         -*) echo "fake singularity: unsupported option $1" >&2; exit 2 ;;
         *) break ;;
     esac
 done
-shift # the image reference; the job names a registry image we replace locally
-exec docker "${docker_args[@]}" "${FAKE_SINGULARITY_IMAGE:?}" "$@"
+# The job names a registry image, which a test may replace by a local one.
+image=${FAKE_SINGULARITY_IMAGE:-${1#docker://}}
+shift
+exec docker "${docker_args[@]}" "$image" "$@"
