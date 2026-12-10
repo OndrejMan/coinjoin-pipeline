@@ -26,6 +26,7 @@ cjp run FILE.yaml [options]   |   cjp <utility> ...
   → execution.orchestrator (same process)
        ├─ Kubernetes → S3 → PBS stage graph            (orchestrator.py, s3_*.py)
        │    full-run, emulate, pbs-from-s3
+       ├─ compare-versions: one PBS job per version    (version_comparison.py)
        └─ mainnet-sync: up to seven chained PBS jobs     (mainnet_sync.py)
 ```
 
@@ -118,7 +119,7 @@ Orchestration of the Kubernetes → S3 → PBS path:
 
 | Responsibility | Owner |
 |---|---|
-| Action dispatch and the S3 `emulate`/`full-run`/`pbs-from-s3` and `mainnet-sync` branches | `execution/orchestrator.py` |
+| Action dispatch and the S3 `emulate`/`full-run`/`pbs-from-s3`, `compare-versions` and `mainnet-sync` branches | `execution/orchestrator.py` |
 | Graph definitions and dependency queries | `execution/stages.py` |
 | The conductor: the PBS job that drives an S3 full-run, its bundle and the command that submits it | `execution/conductor.py`, `execution/pbs/templates/conductor.sh` |
 | S3 full-run: staging, emulation Job and its attempts, PBS graph, marker waits, rollback | `execution/emulation_drive.py` (`drive_emulation`), `workflow.py`, `staging.py`, `emulation.py`, `stage_submission.py`, `markers.py` |
@@ -141,6 +142,7 @@ PBS, on the frontend:
 | PBS resources and image references | `execution/pbs/defaults.py` (`DEFAULT_RESOURCES`), `execution/pbs_settings.py` |
 | Values interpolated into a job script or its `#PBS` directives | `execution/pbs/validation.py` |
 | Standalone coinjoin-analysis commands: CLI arguments and input rules | `execution/coinjoin_tools.py` |
+| Comparing versions of an analyzer: which settings it accepts, and rendering and submitting its jobs ([version-comparison.md](version-comparison.md)) | `execution/version_rules.py`, `execution/version_comparison.py` |
 | Mainnet synchronization: which settings a run accepts | `execution/mainnet_sync_rules.py` |
 | Mainnet synchronization: rendering and submission of the up to seven jobs | `execution/mainnet_sync.py` |
 
@@ -154,6 +156,7 @@ imports them too, for what it shares with the jobs (the S3 client, the index loc
 | Every S3 PBS job (shell only writes and starts it): entry, job frame, settings types, jobs | `node/stage_runtime.py`, `stage.py`, `stage_settings.py`, `analyzer_jobs.py`, `blocksci_jobs.py` (index writers), `blocksci_analysis_jobs.py` (index reader), `blocksci_index.py` (what both share) |
 | Mainnet synchronization jobs on the node: entry, the seven jobs, their shared dataset/Core/Dumplings services | `node/mainnet_runtime.py`, `mainnet_jobs.py`, `mainnet_worker.py` (rendered by `mainnet_sync.py`) |
 | Apptainer/Singularity on the node: runtime, `exec` command line, binds of multijob aliases | `node/apptainer.py` (S3 stages and mainnet jobs alike) |
+| The jobs only a version comparison has | `node/version_jobs.py`, `node/version_scan.py` (Dumplings over mainnet) |
 | Persistent index lock, completeness, backup and restore; the index manifest every parse and update records | `node/index_store.py` (`IndexStore`, `index_manifest`) |
 | Selecting and verifying bitcoin-block-archive files for a parse or update | `node/block_archive.py` |
 | JupyterLab over an existing index | `node/blocksci_notebook.py` |
@@ -190,6 +193,7 @@ Exporters (`pipeline/exporters/`, a standalone tree that never imports the host 
 | Agreement, divergences, detection and clustering metrics | `comparison.py` |
 | Pool liquidity of an emulated run | `liquidity.py` |
 | Image provenance and BlockSci's view of the exported targets | `integration_diagnostics.py` |
+| Comparison of several versions of an analyzer; one comparable line per CoinJoin of a version | `version_comparison.py`, `version_rows.py`, `version_blocksci.py` |
 | Report manifest: input hashes, images, reproducibility diff | `manifest.py` |
 | Report assembly and presentation | `cli.py`, `report_builder.py`, `markdown_report.py`, `report_types.py` |
 | Python explanations of the BlockSci detector rules | `heuristics.py` |
@@ -695,6 +699,7 @@ refused as an unsupported key.
   detector APIs, report keys and statuses, liquidity evaluation.
 - [Existing coinjoin-analysis operations](coinjoin-analysis-operations.md).
 - [Manual mainnet synchronization](mainnet-synchronization.md).
+- [Comparing versions of the analyzers](version-comparison.md).
 - [Runtime image](runtime-image.md).
 - `README.md`: installation, commands and the S3 workflows from the operator's
   side. `TODO.md` and [refactor follow-ups](refactor-followups.md): open work and

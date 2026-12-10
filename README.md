@@ -558,6 +558,12 @@ input count. A `pbs-from-s3` with only `stages.dumplings` (and the same
 `min_input_count` as the run) adds it to a finished run and rebuilds the report.
 `dumplings.image` and `dumplings.core_image` name the scanner and the Bitcoin Core image.
 
+### Comparing versions of an analyzer
+
+`action: compare-versions` runs several versions of coinjoin-analysis, BlockSci or Dumplings over
+one stored run or over mainnet, reports every difference and
+fails when there is an unexpected one; see [docs/version-comparison.md](docs/version-comparison.md).
+
 ### Saved BlockSci index
 
 All S3 PBS parsing workflows publish the same
