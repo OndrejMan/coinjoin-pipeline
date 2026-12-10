@@ -273,6 +273,17 @@ def render_mappings_pbs(
     )
 
 
+def dumplings_settings(core_image: str, dumplings_image: str, min_ww2_inputs: int | None) -> DumplingsSettings:
+    require_safe_image(core_image, "Bitcoin Core image")
+    require_safe_image(dumplings_image, "Dumplings image")
+    return {
+        # Pinned like every other stage image, so the detection record names the registry digest.
+        "core_image": pinned_reference(core_image),
+        "dumplings_image": pinned_reference(dumplings_image),
+        "min_ww2_inputs": min_ww2_inputs,
+    }
+
+
 def render_dumplings_pbs(
     target: S3Target,
     core_image: str,
@@ -281,14 +292,7 @@ def render_dumplings_pbs(
     resources: PBSResources = DEFAULT_RESOURCES["dumplings"],
 ) -> str:
     """Render the stage that loads the exported chain into regtest Core and scans it with Dumplings."""
-    require_safe_image(core_image, "Bitcoin Core image")
-    require_safe_image(dumplings_image, "Dumplings image")
-    settings: DumplingsSettings = {
-        # Pinned like every other stage image, so the detection record names the registry digest.
-        "core_image": pinned_reference(core_image),
-        "dumplings_image": pinned_reference(dumplings_image),
-        "min_ww2_inputs": min_ww2_inputs,
-    }
+    settings = dumplings_settings(core_image, dumplings_image, min_ww2_inputs)
     return render_python_stage("dumplings", target, resources, None, settings, extra_files=(DUMPLINGS_JOBS,))
 
 
@@ -300,7 +304,7 @@ def render_blocksci_pbs(
 ) -> str:
     """Parse and analyze in one job, publishing the same index archive as the split workflow."""
     return render_python_stage(
-        "blocksci", target, resources, image, {"command": command, "pbs_resources": _pbs_resources(resources)}
+        "blocksci", target, resources, image, {"command": command, "pbs_resources": pbs_resource_settings(resources)}
     )
 
 
@@ -392,14 +396,14 @@ class _IndexJobSettings(TypedDict):
     python_command: str
 
 
-def _pbs_resources(resources: PBSResources) -> PbsResourceSettings:
+def pbs_resource_settings(resources: PBSResources) -> PbsResourceSettings:
     """The resources of a job that writes an index, recorded in the index manifest."""
     return {"ncpus": resources.ncpus, "mem": resources.mem}
 
 
 def _index_job_settings(resources: PBSResources) -> _IndexJobSettings:
     """What parse and update jobs record in an index manifest and need to verify a chain."""
-    return {"pbs_resources": _pbs_resources(resources), "python_command": BLOCKSCI_IMAGE_PYTHON_COMMAND}
+    return {"pbs_resources": pbs_resource_settings(resources), "python_command": BLOCKSCI_IMAGE_PYTHON_COMMAND}
 
 
 def render_blocksci_parse_pbs(

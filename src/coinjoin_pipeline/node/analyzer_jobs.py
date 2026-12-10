@@ -11,8 +11,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 from exporters.artifact_paths import (
     ANALYSIS_ARTIFACT_FILE,
@@ -122,16 +123,22 @@ def coinjoin_tools(stage: Stage) -> None:
     )
 
 
-def dumplings_baseline(stage: Stage) -> None:
-    """The mainnet baseline: coinjoin-analysis over the Dumplings copy mainnet-sync publishes.
+class DumplingsCopy(NamedTuple):
+    """The Dumplings copy mainnet-sync publishes, downloaded to the job's scratch."""
+
+    # Parent of dumplings/Scanner/, bound at /work; coinjoin-analysis writes there.
+    work: Path
+    scanner: Path
+    manifest_path: Path
+    manifest: dict
+
+
+def download_dumplings(stage: Stage, uri: str) -> DumplingsCopy:
+    """Download and check the Dumplings copy.
 
     ``manifest.json``, written last, names the copy's height and file sizes; a copy
     without it is being replaced or its upload failed.
     """
-    settings = cast(DumplingsBaselineSettings, stage.settings)
-    uri, mix_id = settings["dumplings_uri"], settings["mix_id"]
-    output = stage.work / COINJOIN_ANALYSIS_DIR
-    output.mkdir(parents=True, exist_ok=True)
     stage.log(f"reading the Dumplings copy from {uri}")
     manifest_path = stage.work / "dumplings-manifest.json"
     stage.storage.copy(f"{uri}/manifest.json", str(manifest_path))
@@ -154,9 +161,21 @@ def dumplings_baseline(stage: Stage) -> None:
     # never checks its age, so the snapshot must arrive without them.
     for cached in scanner.glob("*.txt.json"):
         cached.unlink()
+    return DumplingsCopy(work, scanner, manifest_path, manifest)
+
+
+def dumplings_baseline(stage: Stage) -> None:
+    """The mainnet baseline: coinjoin-analysis over the Dumplings copy mainnet-sync publishes."""
+    settings = cast(DumplingsBaselineSettings, stage.settings)
+    mix_id = settings["mix_id"]
+    output = stage.work / COINJOIN_ANALYSIS_DIR
+    output.mkdir(parents=True, exist_ok=True)
+    copy = download_dumplings(stage, settings["dumplings_uri"])
+    work, scanner, manifest_path, manifest = copy
+    height = manifest["last_processed_height"]
     explorer_uri = settings.get("explorer_uri")
     if explorer_uri:
-        explore(stage, work, manifest, explorer_uri.rstrip("/"), settings.get("explorer_page", False))
+        explore(stage, copy, explorer_uri.rstrip("/"), settings.get("explorer_page", False))
     else:
         stage.singularity(
             f"cd /work && {settings['command']}",
@@ -190,27 +209,17 @@ EXPORT_PAGE = (
 )
 
 
-def explore(stage: Stage, work: Path, snapshot: dict, prefix: str, page: bool) -> None:
-    """Parse every protocol and bring the CoinJoin Explorer data under prefix up to this snapshot.
-
-    Only files whose content changed travel; manifest.json goes first and comes back last, so a
-    reader never takes a half-updated tree for a complete one.
-    """
-    # Shipped only with this job (renderers.EXPLORER_OUTPUT).
+def parse_protocols(stage: Stage, copy: DumplingsCopy, logs: Path, steps: Sequence[tuple[str, str]]) -> str | None:
+    """Run the (cjtype, action) steps of parse_dumplings over the copy; return the date its intervals end at."""
     from coinjoin_pipeline.node import explorer_output
 
-    scanner = work / "dumplings/Scanner"
     environment = ("MPLCONFIGDIR=/tmp", "HOME=/work/home")
-    (work / "home").mkdir(exist_ok=True)
-    binds = (f"{work}:/work:rw",)
-    stage.singularity("cp -r /opt/coinjoin-analysis/data /work/curated", binds=binds, cleanenv=True)
-    explorer_output.prepare_scanner(scanner, work / "curated")
-    logs = stage.work / COINJOIN_ANALYSIS_DIR / "explorer-logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    stop = explorer_output.stop_date(scanner)
+    (copy.work / "home").mkdir(exist_ok=True)
+    binds = (f"{copy.work}:/work:rw",)
+    stop = explorer_output.stop_date(copy.scanner)
     stage.log(f"intervals end at the newest coinjoin's block time: {stop or 'unknown, the time of this run'}")
-    for cjtype, action in explorer_output.PARSE_STEPS:
-        if not explorer_output.has_coinjoins(scanner, cjtype):
+    for cjtype, action in steps:
+        if not explorer_output.has_coinjoins(copy.scanner, cjtype):
             stage.log(f"no {cjtype} coinjoins in this Dumplings copy; {action} skipped")
             continue
         pools = None
@@ -235,6 +244,27 @@ def explore(stage: Stage, work: Path, snapshot: dict, prefix: str, page: bool) -
             log=logs / f"{cjtype}-{action}.log",
         )
         stage.log(f"{cjtype} {action} took {time.monotonic() - started:.0f} s")
+    return stop
+
+
+def explore(stage: Stage, copy: DumplingsCopy, prefix: str, page: bool) -> None:
+    """Parse every protocol and bring the CoinJoin Explorer data under prefix up to this snapshot.
+
+    Only files whose content changed travel; manifest.json goes first and comes back last, so a
+    reader never takes a half-updated tree for a complete one.
+    """
+    # Shipped only with this job (renderers.EXPLORER_OUTPUT).
+    from coinjoin_pipeline.node import explorer_output
+
+    work, scanner, snapshot = copy.work, copy.scanner, copy.manifest
+    environment = ("MPLCONFIGDIR=/tmp", "HOME=/work/home")
+    (work / "home").mkdir(exist_ok=True)
+    binds = (f"{work}:/work:rw",)
+    stage.singularity("cp -r /opt/coinjoin-analysis/data /work/curated", binds=binds, cleanenv=True)
+    explorer_output.prepare_scanner(scanner, work / "curated")
+    logs = stage.work / COINJOIN_ANALYSIS_DIR / "explorer-logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    stop = parse_protocols(stage, copy, logs, explorer_output.PARSE_STEPS)
     height = snapshot["last_processed_height"]
     html = html_fins = None
     fin_windows: dict = {}
