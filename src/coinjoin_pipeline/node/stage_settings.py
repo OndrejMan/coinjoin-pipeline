@@ -105,6 +105,18 @@ class _CommonSettings(TypedDict):
     ncpus: int
 
 
+class JobPlace(TypedDict, total=False):
+    """compare-versions: what a job reads and writes outside its own run."""
+
+    # The stored run whose emulation the job reads; its results carry that run ID.
+    run_id: str
+    input_prefix: str
+    # Where its outputs go; markers, logs and exporters stay in the run prefix.
+    output_prefix: str
+    # The GitHub source (owner/repository, full commit) that replaces the one in the image.
+    image_source: list[str]
+
+
 class StageSettings(_CommonSettings, total=False):
     """settings.json, written by renderers.render_python_stage for one job.
 
@@ -116,6 +128,10 @@ class StageSettings(_CommonSettings, total=False):
     image: str
     # The configured image name; index manifests record it so a rebuilt tag still matches.
     image_name: str
+    # JobPlace, of a version comparison's jobs only.
+    input_prefix: str
+    output_prefix: str
+    image_source: list[str]
 
 
 class CommandSettings(TypedDict):

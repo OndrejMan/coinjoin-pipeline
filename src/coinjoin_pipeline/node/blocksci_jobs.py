@@ -102,7 +102,7 @@ class WrittenIndex:
         if persistent is None:
             # Fail before parsing: the job ends by packing the run's index.
             require_tools("zstd")
-            self.store = run_index(stage, f"{stage.run_prefix}/{BLOCKSCI_PARSE_DIR}")
+            self.store = run_index(stage, f"{stage.output_prefix}/{BLOCKSCI_PARSE_DIR}")
 
     @property
     def binds(self) -> list[str]:

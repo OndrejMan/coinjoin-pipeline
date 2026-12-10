@@ -14,7 +14,7 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from exporters.artifact_paths import LOGS_DIR, pbs_marker
+from exporters.artifact_paths import BITCOIN_DATA_DIR, EMULATOR_DIR, LOGS_DIR, pbs_marker
 
 from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, exec_command, find_runtime
 from coinjoin_pipeline.node.stage_settings import StageSettings
@@ -24,6 +24,8 @@ from coinjoin_pipeline.node.s5client import S5Client, pipe
 # coinjoin-analysis collector scans every run below the second.
 CONTAINER_RUNS_ROOT = "/runs/emulation/logs"
 CONTAINER_SELECTED_ROOT = "/runs/emulation/selected"
+# What an emulation uploads: a version comparison reads it from the run it compares.
+EMULATION_DIRS = frozenset({EMULATOR_DIR, BITCOIN_DATA_DIR})
 
 
 def failure_status(error: BaseException) -> int:
@@ -45,6 +47,11 @@ class Stage:
         self.name = settings["stage"]
         self.run_id = settings["run_id"]
         self.run_prefix = settings["run_prefix"]
+        # Both are the run prefix, except in a version comparison.
+        self.input_prefix = settings.get("input_prefix", self.run_prefix)
+        self.output_prefix = settings.get("output_prefix", self.run_prefix)
+        # Binds of every command run in the stage image, such as another version's source.
+        self.image_binds: list[str] = []
         self.scratch = scratch
         self.runs_root = scratch / "coinjoin-run"
         self.work = self.runs_root / self.run_id
@@ -55,19 +62,24 @@ class Stage:
     def log(self, message: str) -> None:
         print(f"[{self.name}] {message}", flush=True)
 
+    def source(self, name: str) -> str:
+        """The S3 prefix of one run directory this job reads."""
+        prefix = self.input_prefix if name.split("/", 1)[0] in EMULATION_DIRS else self.run_prefix
+        return f"{prefix}/{name}"
+
     def download(self, name: str, destination: Path | None = None) -> None:
         """Sync one run directory from the run prefix, by default into the same place of the run tree."""
         target = self.work / name if destination is None else destination
         target.mkdir(parents=True, exist_ok=True)
-        self.storage.run("sync", f"{self.run_prefix}/{name}/*", f"{target}/", check=True, timeout=None)
+        self.storage.run("sync", f"{self.source(name)}/*", f"{target}/", check=True, timeout=None)
 
     def download_optional(self, name: str, destination: Path) -> None:
         """Like download, but a run directory no earlier stage produced is skipped."""
-        if self.storage.listing(f"{self.run_prefix}/{name}/*"):
+        if self.storage.listing(f"{self.source(name)}/*"):
             self.download(name, destination)
 
     def upload(self, source: Path, name: str) -> None:
-        self.storage.run("sync", f"{source}/", f"{self.run_prefix}/{name}/", check=True, timeout=None)
+        self.storage.run("sync", f"{source}/", f"{self.output_prefix}/{name}/", check=True, timeout=None)
 
     def require_file(self, relative: str, message: str) -> None:
         if not (self.work / relative).is_file():
@@ -85,7 +97,12 @@ class Stage:
         if runtime is None:
             raise StageFailure(MISSING_RUNTIME)
         return exec_command(
-            runtime, self.settings["image"], command, binds=binds, environment=environment, cleanenv=cleanenv
+            runtime,
+            self.settings["image"],
+            command,
+            binds=(*self.image_binds, *binds),
+            environment=environment,
+            cleanenv=cleanenv,
         )
 
     def singularity(
