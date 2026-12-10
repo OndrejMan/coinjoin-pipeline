@@ -32,7 +32,7 @@ def required(value: T | None, name: str) -> T:
 
 # The local Docker, Podman and shared-storage paths (with the driver, artifacts.backend and
 # kubernetes.reuse_namespace keys) were removed on 2026-12-05: everything runs on Kubernetes, S3 and PBS.
-PipelineAction = Literal["full-run", "emulate", "pbs-from-s3", "mainnet-sync"]
+PipelineAction = Literal["full-run", "emulate", "pbs-from-s3", "compare-versions", "mainnet-sync"]
 Engine = Literal["wasabi", "joinmarket"]
 CoinjoinType = Literal["wasabi2", "joinmarket"]
 BlockSciTask = Literal["detect", "parse", "update", "script", "notebook", "external", "backup"]
@@ -172,6 +172,29 @@ class DumplingsConfiguration(ConfigurationModel):
 
 
 @dataclass(frozen=True, slots=True)
+class VersionsConfiguration(ConfigurationModel):
+    """compare-versions: several versions of one analyzer over the same stored data."""
+
+    # The emulation every version reads; unset for mainnet, whose source is the Dumplings copy at dumplings_uri.
+    source_run_id: str | None = option(None)
+    # Per component at least two versions; the first is the one the others are compared with.
+    coinjoin_analysis: tuple[str, ...] = option(())
+    blocksci: tuple[str, ...] = option(())
+    dumplings: tuple[str, ...] = option(())
+    # Kinds of difference that do not fail the comparison (exporters.version_comparison.CATEGORIES).
+    expected: tuple[str, ...] = option(())
+    # Mainnet BlockSci: the directory in which each later version parses an index of its own from
+    # blocksci.bitcoin_blocks_uri; unset, every version reads the index at blocksci.index_dir.
+    index_root: str | None = option(None)
+    # Mainnet Dumplings: the Core checkpoint mainnet-sync keeps, which with the archived blocks
+    # at blocksci.bitcoin_blocks_uri gives the chain every version scans.
+    core_backup_uri: str | None = option(None)
+    # Mainnet coinjoin-analysis: run each later version also with the first one's data/, which
+    # tells a difference its code makes from one the curated lists it ships make.
+    separate_data: bool = option(True)
+
+
+@dataclass(frozen=True, slots=True)
 class StageConfiguration(ConfigurationModel):
     analysis: bool = option(False)
     blocksci: bool = option(False)
@@ -222,6 +245,9 @@ class PBSConfiguration(ConfigurationModel):
     mappings: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     dumplings: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     unified_report: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
+    # compare-versions over mainnet only: a BlockSci version's own index, and Core with Dumplings.
+    blocksci_parse: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
+    chain_scan: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     producer: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     restore: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
     reindex: PBSResourceConfiguration = field(default_factory=PBSResourceConfiguration)
@@ -319,7 +345,7 @@ class PipelineConfiguration(ConfigurationModel):
     min_input_count: int | None = option(None, minimum=1)
     dry_run: bool = option(False)
     resume_run: bool = option(False, actions=("full-run",))
-    detach: bool = option(False, actions=("full-run",))
+    detach: bool = option(False, actions=("full-run", "compare-versions"))
     drive: bool = option(False, actions=("full-run",))
     # Mainnet baseline: the S3 prefix holding the Dumplings Scanner/ copy and its manifest.json.
     dumplings_uri: str | None = option(None)
@@ -339,6 +365,7 @@ class PipelineConfiguration(ConfigurationModel):
     mappings: MappingsConfiguration = field(default_factory=MappingsConfiguration)
     dumplings: DumplingsConfiguration = field(default_factory=DumplingsConfiguration)
     stages: StageConfiguration = field(default_factory=StageConfiguration)
+    versions: VersionsConfiguration = field(default_factory=VersionsConfiguration)
     pbs: PBSConfiguration = field(default_factory=PBSConfiguration)
     stage_exporters: bool = option(False)
     _provided: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)

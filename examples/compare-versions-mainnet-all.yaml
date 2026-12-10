@@ -1,0 +1,58 @@
+# Compare versions of all three analyzers over the whole mainnet; keep only the lists you need.
+# How long each part takes and what it needs: docs/version-comparison.md.
+action: compare-versions
+run_id: compare-mainnet-all-20261210
+
+# The Dumplings copy mainnet-sync publishes. It marks the comparison as one over mainnet.
+dumplings_uri: s3://your-bucket/bitcoin-mainnet/dumplings
+
+versions:
+  # `upstream` is the version of crocs-muni before the thesis' changes.
+  coinjoin_analysis: [upstream, latest]
+  blocksci: [upstream, latest]
+  dumplings:
+    # The copy at dumplings_uri, which nothing has to scan again.
+    - published
+    - ghcr.io/ondrejman/dumplings:your-change
+  core_backup_uri: s3://your-bucket/bitcoin-mainnet/core-checkpoint
+  # Only for a change of BlockSci's parser: every later version parses an index of its own here
+  # and deletes it once it was read; it takes days and about 805 GB of the multijob.
+  # index_root: /scratch/multijob-brno/<login>/compare-versions
+  expected: [false-positives, coordinators]
+
+blocksci:
+  # The index the synchronization keeps; every BlockSci version reads it.
+  index_dir: /scratch/multijob-brno/<login>/blocksci-mainnet
+  # The archived blocks: Dumplings' chain, and BlockSci's with versions.index_root.
+  bitcoin_blocks_uri: s3://your-bucket/bitcoin-mainnet/blocks
+  # With versions.index_root, the block every BlockSci version ends at:
+  # network: bitcoin
+  # max_block: 978660
+  # expected_block_hash: <hash of that block>
+
+artifacts:
+  uri: s3://your-bucket/runs
+  endpoint_url: https://s3.cl4.du.cesnet.cz
+  credentials_file: /storage/brno2/home/<login>/.aws/credentials
+  profile: coinjoin
+
+pbs:
+  analysis:
+    ncpus: 4
+    mem: 64gb
+    scratch: 200gb
+    walltime: "12:00:00"
+  blocksci:
+    ncpus: 4
+    mem: 64gb
+    scratch: 20gb
+    walltime: "12:00:00"
+  # Core with the whole chain on the job's own scratch, then one Dumplings per version.
+  chain_scan:
+    ncpus: 8
+    mem: 64gb
+    scratch: 1100gb
+    walltime: "168:00:00"
+  # The comparison holds every CoinJoin of every version in memory.
+  unified_report:
+    mem: 32gb

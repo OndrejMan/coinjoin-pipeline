@@ -40,7 +40,7 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
     provided = set(config.provided)
     for stage in ("analysis", "blocksci", "mappings", "dumplings"):
         path = f"stages.{stage}"
-        if config.action != "mainnet-sync" and getattr(config.pbs, stage).configured and path not in provided:
+        if config.action not in ("mainnet-sync", "compare-versions") and getattr(config.pbs, stage).configured and path not in provided:
             config = replace_path(config, path, True)
             provided.add(path)
     # Dumplings reads only the emulation upload and takes seconds, so a new S3 full-run with an

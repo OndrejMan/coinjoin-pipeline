@@ -3,10 +3,153 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+import yaml
 
+from coinjoin_pipeline.arguments import load_configuration
+from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
+from coinjoin_pipeline.context import RunContext
+from coinjoin_pipeline.execution.version_rules import parse_version
 from coinjoin_pipeline.node.stage import Stage
+
+REPO = Path(__file__).resolve().parents[2]
+EMULATION = {
+    "action": "compare-versions",
+    "run_id": "compare-1",
+    "artifacts.uri": "s3://bucket/runs",
+    "artifacts.endpoint_url": "https://s3.example",
+    "artifacts.credentials_file": "/storage/home/user/.aws/credentials",
+    "artifacts.profile": "test",
+    "versions.source_run_id": "stored-1",
+    "versions.coinjoin_analysis": ["main", "github:crocs-muni/coinjoin-analysis@devel"],
+}
+MAINNET = {
+    **{key: value for key, value in EMULATION.items() if key != "versions.source_run_id"},
+    "dumplings_uri": "s3://bucket/mainnet/dumplings",
+}
+
+
+def resolved(values: dict, tmp_path: Path) -> PipelineConfiguration:
+    values = {**values, "runs_root": str(tmp_path)}
+    return RunContext.prepare(PipelineConfiguration.from_paths(values)).config
+
+
+# ---------------------------------------------------------------- configuration
+
+
+@pytest.mark.parametrize("values", [EMULATION, MAINNET], ids=["emulation", "mainnet"])
+def test_a_valid_configuration(values, tmp_path):
+    assert resolved(values, tmp_path).action == "compare-versions"
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"versions.source_run_id": "compare-1"}, "must differ from run_id"),
+        ({"dumplings_uri": "s3://bucket/dumplings"}, "requires one source"),
+        ({"versions.coinjoin_analysis": ["main"]}, "at least two versions"),
+        ({"versions.coinjoin_analysis": ["main", "main"]}, "names one version twice"),
+        ({"versions.coinjoin_analysis": []}, "requires versions of"),
+        ({"versions.blocksci": ["main", "github:a/b@c"]}, "only coinjoin_analysis runs from a source"),
+        ({"versions.coinjoin_analysis": ["main", "github:nonsense"]}, "expected github:OWNER/REPOSITORY@REF"),
+        ({"versions.expected": ["colours"]}, "versions.expected takes"),
+        ({"stages.analysis": True}, "stages.analysis is not used by compare-versions"),
+        ({"pbs.blocksci.multijob": "brno"}, "pbs.blocksci.multijob is not used"),
+        ({"pbs.mappings.mem": "4gb"}, "pbs.mappings.mem is not used"),
+        ({"versions.source_run_id": "not a run"}, "versions.source_run_id"),
+    ],
+)
+def test_an_invalid_configuration(change, message, tmp_path):
+    with pytest.raises(ConfigurationError, match=message):
+        resolved({**EMULATION, **change}, tmp_path)
+
+
+# Every analyzer over mainnet: BlockSci versions reading one index, Dumplings' against the published copy.
+MAINNET_ALL = {
+    **MAINNET,
+    "versions.blocksci": ["old", "new"],
+    "blocksci.index_dir": "/scratch/multijob-brno/user/blocksci-mainnet",
+    "versions.dumplings": ["published", "new"],
+    "versions.core_backup_uri": "s3://bucket/mainnet/core",
+    "blocksci.bitcoin_blocks_uri": "s3://bucket/mainnet/blocks",
+}
+OWN_INDEX = {
+    "versions.index_root": "/scratch/multijob-plzen/user/compare",
+    "blocksci.network": "bitcoin",
+    "blocksci.max_block": 978660,
+    "blocksci.expected_block_hash": "b" * 64,
+}
+
+
+def test_mainnet_takes_every_analyzer(tmp_path):
+    resolved(MAINNET_ALL, tmp_path)
+    resolved({**MAINNET_ALL, **OWN_INDEX}, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"blocksci.index_dir": None}, "requires blocksci.index_dir"),
+        ({"blocksci.index_dir": "/home/user/index"}, "blocksci.index_dir must be under"),
+        ({"versions.core_backup_uri": None}, "requires versions.core_backup_uri"),
+        ({"blocksci.bitcoin_blocks_uri": None}, "requires blocksci.bitcoin_blocks_uri"),
+        ({"blocksci.index_in_scratch": True}, "requires blocksci.index_backup_uri"),
+        ({**OWN_INDEX, "blocksci.max_block": None}, "versions.index_root requires blocksci.max_block"),
+        ({**OWN_INDEX, "blocksci.expected_block_hash": None}, "requires blocksci.expected_block_hash"),
+        ({**OWN_INDEX, "blocksci.expected_block_hash": "typo"}, "64 lowercase"),
+        ({"blocksci.max_block": 9, "blocksci.expected_block_hash": "A" * 64}, "64 lowercase"),
+        ({"blocksci.expected_block_hash": "a" * 64}, "requires blocksci.max_block"),
+        ({**OWN_INDEX, "versions.index_root": "/tmp/index"}, "versions.index_root must be under"),
+        ({"blocksci.storage_report_uri": "s3://bucket/report.json"}, "storage_report_uri requires versions.index_root"),
+    ],
+)
+def test_mainnet_needs_the_chain_of_each_analyzer(change, message, tmp_path):
+    with pytest.raises(ConfigurationError, match=message):
+        resolved({**MAINNET_ALL, **change}, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"blocksci.index_dir": "/storage/index"}, "blocksci.index_dir is read only over mainnet"),
+        ({"versions.dumplings": ["published", "new"]}, "an emulation has none"),
+    ],
+)
+def test_an_emulation_takes_no_mainnet_settings(change, message, tmp_path):
+    with pytest.raises(ConfigurationError, match=message):
+        resolved({**EMULATION, **change}, tmp_path)
+
+
+@pytest.mark.parametrize("image", [
+    "upstream", "ghcr.io/ondrejman/dumplings:upstream", "docker://ghcr.io/ondrejman/dumplings:upstream",
+    "upstream-9398716",
+])
+def test_project_dumplings_upstream_requires_emulation(tmp_path, image):
+    values = {"versions.dumplings": [image, "latest"], "images.registry": "ghcr.io/ondrejman"}
+    with pytest.raises(ConfigurationError, match="txindex"):
+        resolved({**MAINNET_ALL, **values}, tmp_path)
+    resolved({**EMULATION, **values}, tmp_path)
+
+
+def test_custom_dumplings_upstream_tag_has_no_project_restriction(tmp_path):
+    resolved({**MAINNET_ALL, "versions.dumplings": ["published", "upstream"], "images.registry": "ghcr.io/other"}, tmp_path)
+
+
+def test_versions_need_their_action(tmp_path):
+    values = {**EMULATION, "action": "pbs-from-s3", "stages.analysis": True}
+    with pytest.raises(ConfigurationError, match="settings require action: compare-versions"):
+        resolved(values, tmp_path)
+
+
+def test_what_a_version_names():
+    assert parse_version("dumplings", "v2").image == "ghcr.io/ondrejman/dumplings:v2"
+    assert parse_version("blocksci", "v2", "ghcr.io/you").image == "ghcr.io/you/blocksci-complete:v2"
+    assert parse_version("blocksci", "ghcr.io/a/b:c").image == "ghcr.io/a/b:c"
+    assert parse_version("blocksci", "/storage/image.sif").image == "/storage/image.sif"
+    version = parse_version("coinjoin_analysis", "github:crocs-muni/coinjoin-analysis@feature/x")
+    assert (version.image, version.repository, version.ref) == (None, "crocs-muni/coinjoin-analysis", "feature/x")
 
 
 @pytest.mark.parametrize(
@@ -89,6 +232,16 @@ def test_a_failed_version_still_reports_the_index_it_leaves(tmp_path, monkeypatc
     monkeypatch.setattr(stage.storage, "copy_text", lambda text, uri: reported.append(json.loads(text)["stage"]))
     stage.finalize(1)
     assert reported == ["blocksci-v2"] and tmp_path.is_dir()
+
+
+@pytest.mark.parametrize("name", ["compare-versions-emulation", "compare-versions-mainnet", "compare-versions-mainnet-all"])
+def test_the_examples_are_valid(name, tmp_path, monkeypatch):
+    path = tmp_path / "example.yaml"
+    text = (REPO / "examples" / f"{name}.yaml").read_text(encoding="utf-8").replace("<login>", "login")
+    assert yaml.safe_load(text)["action"] == "compare-versions"
+    path.write_text(text, encoding="utf-8")
+    config = load_configuration(["run", str(path), "--runs-root", str(tmp_path)])
+    assert RunContext.prepare(config).config.versions
 
 
 def test_only_the_emulation_comes_from_the_stored_run(tmp_path):

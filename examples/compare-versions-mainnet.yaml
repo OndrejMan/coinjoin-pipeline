@@ -1,0 +1,30 @@
+# Compare the upstream coinjoin-analysis (devel of crocs-muni) with ours over the whole mainnet: every protocol of the
+# Dumplings copy mainnet-sync keeps. Each job takes hours. Nothing says which version is
+# right, so the report shows only what differs, and whether the code or the curated lists
+# (false positives, coordinators) of the versions make the difference.
+# See docs/version-comparison.md.
+action: compare-versions
+run_id: compare-mainnet-upstream-20261210
+
+dumplings_uri: s3://your-bucket/bitcoin-mainnet/dumplings
+
+versions:
+  coinjoin_analysis: [upstream, latest]
+  # upstream ships newer lists, so these two kinds of difference are no failure.
+  expected: [false-positives, coordinators]
+
+artifacts:
+  uri: s3://your-bucket/runs
+  endpoint_url: https://s3.cl4.du.cesnet.cz
+  credentials_file: /storage/brno2/home/<login>/.aws/credentials
+  profile: coinjoin
+
+pbs:
+  analysis:
+    ncpus: 4
+    mem: 64gb
+    scratch: 200gb
+    walltime: "12:00:00"
+  # The comparison holds every CoinJoin of every version in memory.
+  unified_report:
+    mem: 16gb

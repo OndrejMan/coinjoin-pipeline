@@ -24,6 +24,8 @@ READ_ONLY_CACHE_TASKS = frozenset({"script", "external", "notebook"})
 PERSISTENT_INDEX_TASKS = frozenset({"parse", "update", "backup"}) | READ_ONLY_CACHE_TASKS
 # Resource groups only the mainnet synchronization submits; other actions use pbs.blocksci too.
 MAINNET_ONLY_PBS_GROUPS = tuple(f"pbs.{stage}." for stage in MAINNET_SYNC_RESOURCES if stage != "blocksci")
+# Settings only compare-versions reads.
+VERSION_SECTIONS = ("versions.", "pbs.blocksci_parse.", "pbs.chain_scan.")
 # The jobs that only maintain the index; their state can live at one fixed S3 prefix.
 INDEX_STATE_TASKS = ("parse", "update", "backup")
 
@@ -130,6 +132,12 @@ def cross_option_errors(config: PipelineConfiguration) -> list[str]:
         from .execution.mainnet_sync_rules import configuration_errors
 
         errors = configuration_errors(config)
+    elif config.action == "compare-versions":
+        from .execution.version_rules import configuration_errors as version_errors
+
+        errors = version_errors(config)
+    elif any(path.startswith(VERSION_SECTIONS) for path in config.provided):
+        errors = [f"{', '.join(name.rstrip('.') for name in VERSION_SECTIONS)} settings require action: compare-versions"]
     elif any(path.startswith(("mainnet.", *MAINNET_ONLY_PBS_GROUPS)) for path in config.provided):
         groups = ", ".join(group.rstrip(".") for group in MAINNET_ONLY_PBS_GROUPS)
         errors = [f"mainnet, {groups} settings require action: mainnet-sync"]
@@ -144,6 +152,7 @@ def _general_errors(config: PipelineConfiguration) -> list[str]:
     for key, run_id in (
         ("run_id", config.run_id),
         ("blocksci.cache_source_run_id", config.blocksci.cache_source_run_id),
+        ("versions.source_run_id", config.versions.source_run_id),
     ):
         if run_id is not None and not is_valid_run_id(run_id):
             errors.append(f"{key} {RUN_ID_RULE}")

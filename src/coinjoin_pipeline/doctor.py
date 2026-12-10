@@ -31,6 +31,7 @@ def required_capabilities(config: PipelineConfiguration) -> set[Capability]:
     uses_pbs = any((stages.analysis, stages.blocksci, stages.mappings, stages.dumplings)) or config.action in {
         "full-run",
         "pbs-from-s3",
+        "compare-versions",
         "mainnet-sync",
     }
     # The job that drives a full-run too: conductor.sh loads pbs.conductor.modules before.

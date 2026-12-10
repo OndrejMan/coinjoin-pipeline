@@ -33,6 +33,12 @@ DEFAULT_RESOURCES = {
     # Core and Dumplings over a regtest chain of a few thousand blocks.
     "dumplings": PBSResources(2, "8gb", "10gb", "02:00:00"),
     "unified_report": PBSResources(2, "8gb", "10gb", "01:00:00"),
+    # A whole mainnet index parsed from the archive (28.6 h, at least 128 GiB); the blocks are
+    # unpacked on scratch and the index goes to the multijob.
+    "blocksci_parse": PBSResources(4, "160gb", "900gb", "72:00:00"),
+    # The whole chain in Core on scratch (790 GB of blocks, undo data, chainstate): its reindex,
+    # then one Dumplings scan per version at once. Neither was measured on mainnet from block 0.
+    "chain_scan": PBSResources(8, "64gb", "1100gb", "168:00:00"),
 }
 
 # mainnet-sync's jobs in submission order, resolved like a stage through `pbs.<job>`; every

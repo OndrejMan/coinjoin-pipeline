@@ -56,6 +56,7 @@ ACTION_SUMMARIES = {
     "full-run": "emulate a new run, then analyze it and export its report",
     "emulate": "emulate a new run only",
     "pbs-from-s3": "submit PBS analysis jobs for a run already in S3",
+    "compare-versions": "run several versions of an analyzer over the same stored data and compare their results",
     "mainnet-sync": "synchronize Bitcoin Core, Dumplings and the BlockSci index on PBS",
 }
 
@@ -96,6 +97,7 @@ SECTIONS = {
     "joinmarket": ("JoinMarket detector", None),
     "mappings": ("Wasabi mappings and Sake", "Used with stages.mappings (Wasabi runs only)."),
     "dumplings": ("Dumplings over the emulated chain", "Used with stages.dumplings."),
+    "versions": ("version comparison", "Only for action compare-versions; see docs/version-comparison.md."),
     "coinjoin_analysis": (
         "coinjoin-analysis programs",
         "Run one upstream program instead of the default baseline; see docs/coinjoin-analysis-operations.md.",
@@ -126,7 +128,8 @@ HELP = {
     ),
     "detach": (
         "S3 full-run: return once the PBS job that drives the run is submitted, instead of "
-        "following it to its end; the run goes on without this command either way"
+        "following it to its end; the run goes on without this command either way. "
+        "compare-versions: return once its jobs are submitted"
     ),
     "drive": (
         "S3 full-run: drive the run in this process from its records in S3 instead of submitting "
@@ -196,6 +199,33 @@ HELP = {
         "run Dumplings over the exported regtest chain as a PBS job (S3 runs; on by default for a full-run over S3 "
         "that runs an analyzer)"
     ),
+    "versions.source_run_id": (
+        "stored emulation every version analyzes; unset, the versions are compared over mainnet, "
+        "whose Dumplings copy is at dumplings_uri"
+    ),
+    **{
+        f"versions.{component}": (
+            f"{component.replace('_', '-')} versions to compare, the reference first: image tags or image references"
+            + (", or github:OWNER/REPOSITORY@REF to run that source in the coinjoin-analysis image" if source else "")
+            + ("; over mainnet also published, the copy at dumplings_uri" if component == "dumplings" else "")
+        )
+        for component, source in (("coinjoin_analysis", True), ("blocksci", False), ("dumplings", False))
+    },
+    "versions.expected": (
+        "kinds of difference that do not fail the comparison: rounds, coins, clusters, false-positives, coordinators"
+    ),
+    "versions.index_root": (
+        "mainnet BlockSci: directory on a multijob scratch or /storage where each later version parses an index of its "
+        "own (needs blocksci.bitcoin_blocks_uri, .network, .max_block and .expected_block_hash), deleted once it was "
+        "read; unset, every version reads blocksci.index_dir, which tells nothing about a changed parser"
+    ),
+    "versions.core_backup_uri": (
+        "mainnet Dumplings: S3 prefix of the Core checkpoint (mainnet.backup_uri of the synchronization)"
+    ),
+    "versions.separate_data": (
+        "mainnet: run each later coinjoin-analysis version also with the reference's curated data/, so the report "
+        "tells a difference made by the code from one made by the data"
+    ),
     "dumplings.image": "image running the Dumplings scanner of stages.dumplings",
     "dumplings.core_image": "image running the regtest Bitcoin Core that serves the chain to Dumplings",
     "blocksci.workflow": "combined parses and detects in one job; reusable keeps the index; cached reuses one",
@@ -231,7 +261,9 @@ HELP = {
         "next to the index, seen at /mnt/dumplings"
     ),
     "blocksci.dumplings_dir": "notebook task over an index read in place: Scanner/ read in place, seen at /mnt/dumplings",
-    "blocksci.storage_report_uri": "with blocksci.restore_index: S3 object receiving the kept copy's size",
+    "blocksci.storage_report_uri": (
+        "with blocksci.restore_index or versions.index_root: S3 object receiving the size of everything on the multijob"
+    ),
     "coinjoin_analysis.actions": "program operation (repeatable)",
     "coinjoin_analysis.target_paths": "program target path (repeatable)",
     "coinjoin_analysis.input_uri": "S3 input of the program (pbs-from-s3)",
