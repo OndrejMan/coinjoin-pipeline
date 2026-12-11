@@ -275,11 +275,13 @@ the shared lock, so another BlockSci job or `mainnet-clear` fails while the note
 The Scanner has no lock: a running `mainnet-producer` changes it under the notebook.
 
 After every synchronization job, a failed one too, the worker measures `mainnet.root`,
-`blocksci.index_dir` and `mainnet.notebook_root` and writes them to
-`<state_uri>/multijob-storage.json`. A notebook with a kept copy writes its size to
-`blocksci.storage_report_uri`. From these reports the Lab takes the newest for each folder
-and records a deletion in the Lab itself as zero, so the regular overview needs no
-inspection job. A failed report does not fail the job.
+`blocksci.index_dir`, `mainnet.notebook_root` and everything else in the login's directory on
+that multijob storage, and writes them to `<state_uri>/multijob-storage.json`. A notebook with
+a kept copy and the jobs of a version comparison that parses its own index write the same
+report to `blocksci.storage_report_uri`. `complete` in a report names the directory whose every
+entry it lists. From these reports the Lab takes the newest for each folder, drops one that a
+newer complete report no longer lists and records a deletion in the Lab itself as zero, so the
+regular overview needs no inspection job. A failed report does not fail the job.
 
 ## Working data and backups
 

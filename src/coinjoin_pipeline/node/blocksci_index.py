@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from exporters.artifact_paths import BLOCKSCI_CONFIG_FILE, BLOCKSCI_DIR
 
-from coinjoin_pipeline.node.index_store import MANIFEST_SCHEMA, IndexStore
+from coinjoin_pipeline.node.index_store import MANIFEST_SCHEMA, IndexStore, multijob_home, usage_report
+from coinjoin_pipeline.node.s5client import S5Error
 from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
 from coinjoin_pipeline.node.stage_settings import PersistentSettings
 
@@ -33,6 +35,14 @@ def require_tools(*tools: str) -> None:
     for tool in tools:
         if shutil.which(tool) is None:
             raise StageFailure(f"{tool} is required to pack or unpack the BlockSci cache")
+
+
+def report_storage(stage: Stage, name: str, roots: Iterable[Path], index_dir: Path, uri: str) -> None:
+    """Tell the lab what the multijob storage of index_dir holds; a failed report must not fail the job."""
+    try:
+        stage.storage.copy_text(json.dumps(usage_report(name, roots, multijob_home(index_dir))), uri)
+    except (OSError, subprocess.SubprocessError, S5Error) as error:
+        stage.log(f"[index] what the multijob holds was not reported: {error}")
 
 
 def edit_config(stage: Stage, section: str, key: str, value: object) -> None:

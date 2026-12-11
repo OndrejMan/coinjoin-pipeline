@@ -33,7 +33,7 @@ from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, alias_binds, exec_
 from coinjoin_pipeline.node.index_store import MEMBERS as INDEX_MEMBERS
 from coinjoin_pipeline.node.index_store import PBS_JOB_ID, pbs_job_ended
 from coinjoin_pipeline.node.index_store import inventory as index_inventory
-from coinjoin_pipeline.node.index_store import usage_report, utc_now
+from coinjoin_pipeline.node.index_store import multijob_home, usage_report, utc_now
 from coinjoin_pipeline.node.s5client import SHA256, S5Client, S5Error, new_staging
 
 # Core spans methods; cleanup below owns its lifetime rather than a single local with block.
@@ -911,7 +911,7 @@ class Worker:
             self.stop_core(require_clean_exit=False)
 
     def report_storage(self) -> None:
-        """Publish what the multijob now holds, so the lab needs no inspection job.
+        """Publish what the whole multijob now holds, so the lab needs no inspection job.
 
         Only a report: a failure here never decides the outcome of the job.
         """
@@ -919,7 +919,8 @@ class Worker:
         roots = [self.root, self.index, *([Path(notebook)] if notebook else [])]
         try:
             self.publish_json(
-                self.remote + "/multijob-storage.json", usage_report(self.stage, roots, run_id=self.run_id)
+                self.remote + "/multijob-storage.json",
+                usage_report(self.stage, roots, multijob_home(self.root), run_id=self.run_id),
             )
         except (OSError, subprocess.SubprocessError, S5Error) as error:
             print(f"Storage report failed: {error}", file=sys.stderr)

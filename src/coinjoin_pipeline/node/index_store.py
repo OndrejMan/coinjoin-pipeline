@@ -28,6 +28,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -113,20 +114,42 @@ def index_manifest(
 
 
 def directory_usage(root: Path) -> dict[str, int]:
-    """Apparent size and file count of a tree; a missing directory is empty."""
+    """Apparent size and file count of a tree or one file; a missing one is empty."""
     size = files = 0
-    for directory, _, names in os.walk(root):
+    trees = [(str(root.parent), [], [root.name])] if root.is_file() else os.walk(root)
+    for directory, _, names in trees:
         for name in names:
-            path = Path(directory) / name
-            if not path.is_symlink():
-                size += path.stat().st_size
+            try:
+                status = os.lstat(os.path.join(directory, name))
+            except FileNotFoundError:  # another job deleted it meanwhile
+                continue
+            if not stat.S_ISLNK(status.st_mode):
+                size += status.st_size
                 files += 1
     return {"bytes": size, "files": files}
 
 
-def usage_report(stage: str, roots: Iterable[Path], **extra: object) -> dict[str, object]:
-    """What a job tells the lab about the directories it keeps on the multijob."""
-    directories = {str(root): directory_usage(root) for root in roots}
+# The directory of one login on a multijob storage.
+MULTIJOB_HOME = re.compile(r"/scratch/multijob-[^/]+/[^/]+")
+
+
+def multijob_home(path: Path) -> Path | None:
+    """The login's whole multijob storage that ``path`` lies on; None elsewhere."""
+    match = MULTIJOB_HOME.match(str(path))
+    return Path(match.group()) if match else None
+
+
+def usage_report(stage: str, roots: Iterable[Path], home: Path | None = None, **extra: object) -> dict[str, object]:
+    """What a job tells the lab about the multijob: its own directories and everything else in ``home``.
+
+    ``complete`` names the home whose every entry is listed, so the lab knows that what an older
+    report found there and this one does not list is gone.
+    """
+    listed = set(roots)
+    if home is not None and home.is_dir():
+        listed.update(path for path in home.iterdir() if not path.is_symlink())
+        extra["complete"] = str(home)
+    directories = {str(root): directory_usage(root) for root in sorted(listed)}
     return {**extra, "stage": stage, "measured_at": utc_now(), "directories": directories}
 
 

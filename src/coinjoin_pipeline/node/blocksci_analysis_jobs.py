@@ -33,9 +33,10 @@ from coinjoin_pipeline.node.blocksci_index import (
     check_manifest,
     container_run,
     open_index,
+    report_storage,
     restore_index,
 )
-from coinjoin_pipeline.node.index_store import IndexStore, usage_report
+from coinjoin_pipeline.node.index_store import IndexStore
 from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, Stage, StageFailure
 from coinjoin_pipeline.node.stage_settings import (
     BlocksciAnalysisSettings,
@@ -63,14 +64,6 @@ def kept_index(stage: Stage, settings: PersistentSettings) -> IndexStore:
         index.unlock()
         index.lock_shared()
     return index
-
-
-def report_kept_copy(stage: Stage, directory: Path, uri: str) -> None:
-    """Tell the lab how large the kept copy is; a failed report must not stop the notebook."""
-    try:
-        stage.storage.copy_text(json.dumps(usage_report("notebook", [directory])), uri)
-    except (OSError, subprocess.SubprocessError, S5Error) as error:
-        stage.log(f"[index] the kept copy's size was not reported: {error}")
 
 
 def attach_dumplings(stage: Stage, index: IndexStore, uri: str) -> str:
@@ -321,8 +314,8 @@ def blocksci_analysis(stage: Stage) -> None:
         if dumplings_dir:
             binds.append(dumplings_in_place(dumplings_dir))
         report_uri = persistent.get("storage_report_uri")
-        if report_uri:
-            report_kept_copy(stage, index.path.parent, report_uri)
+        if report_uri and persistent["restore"]:
+            report_storage(stage, "notebook", [index.path.parent], index.path, report_uri)
     else:
         cache_run = settings.get("source_run_id") or stage.run_id
         prefix = f"{settings['artifact_uri']}/{cache_run}/{BLOCKSCI_PARSE_DIR}"

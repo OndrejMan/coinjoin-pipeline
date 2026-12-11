@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,12 +13,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from coinjoin_pipeline.node.index_store import IndexStore, IndexStoreError, index_manifest
+from coinjoin_pipeline.node import index_store
+from coinjoin_pipeline.node.blocksci_index import report_storage
+from coinjoin_pipeline.node.index_store import (
+    IndexStore,
+    IndexStoreError,
+    directory_usage,
+    index_manifest,
+    multijob_home,
+    usage_report,
+)
 from coinjoin_pipeline.node.blocksci_analysis_jobs import (
     attach_dumplings,
     dumplings_in_place,
     kept_index,
-    report_kept_copy,
     scratch_index,
 )
 from coinjoin_pipeline.node.stage import StageFailure
@@ -420,11 +429,36 @@ def test_a_kept_copy_reports_its_size(tmp_path):
     index = store(tmp_path)
     stage = SimpleNamespace(storage=index.storage, log=print)
 
-    report_kept_copy(stage, index.path, "s3://bucket/state/notebook-storage.json")
+    report_storage(stage, "notebook", [index.path], index.path, "s3://bucket/state/notebook-storage.json")
 
     report = json.loads((tmp_path / "s3/bucket/state/notebook-storage.json").read_text())
     usage = report["directories"][str(index.path)]
     assert report["stage"] == "notebook" and usage["files"] > 0 and usage["bytes"] > 0
+
+
+def test_a_report_lists_everything_in_the_multijob_home(tmp_path, monkeypatch):
+    monkeypatch.setattr(index_store, "MULTIJOB_HOME", re.compile(re.escape(str(tmp_path)) + "/multijob-brno/[^/]+"))
+    home = tmp_path / "multijob-brno/user"
+    for name, size in (("bitcoin-mainnet/blocks/blk", 5), ("compare-versions/run/blocksci-v2/parsed", 7), ("note", 2)):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_bytes(b"x" * size)
+    (home / "elsewhere").symlink_to(tmp_path)
+    report = usage_report("blocksci-v2", [home / "absent"], multijob_home(home / "bitcoin-mainnet"))
+    assert report["complete"] == str(home)
+    assert report["directories"] == {
+        str(home / "absent"): {"bytes": 0, "files": 0},
+        str(home / "bitcoin-mainnet"): {"bytes": 5, "files": 1},
+        str(home / "compare-versions"): {"bytes": 7, "files": 1},
+        str(home / "note"): {"bytes": 2, "files": 1},
+    }
+    assert multijob_home(Path("/storage/brno2/home/user/index")) is None
+    assert "complete" not in usage_report("notebook", [])
+
+
+def test_a_file_deleted_during_the_measurement_is_left_out(tmp_path, monkeypatch):
+    (tmp_path / "stays").write_bytes(b"123")
+    monkeypatch.setattr(os, "walk", lambda root: [(str(root), [], ["gone", "stays"])])
+    assert directory_usage(tmp_path) == {"bytes": 3, "files": 1}
 
 
 def dumplings_stage(tmp_path):
