@@ -7,11 +7,13 @@ import importlib
 import os
 import sys
 from collections.abc import Iterable
+from operator import attrgetter, methodcaller
 from pathlib import Path
 from typing import Protocol, cast
 
 from exporters.common import (
     DEFAULT_CLUSTER_MAX_DISTANCE,
+    NOT_EXPOSED,
     coerce_sats,
     safe_attr,
     to_json_text,
@@ -19,7 +21,7 @@ from exporters.common import (
 )
 from exporters.integration_diagnostics import Blockchain
 from exporters.parameters import Detector
-from exporters.report_types import IORecord, TransactionRecord
+from exporters.report_types import IORecord, SubsetMatchingAnalysis, TransactionRecord
 
 BLOCKSCI_REQUIRED_ATTRIBUTES = ("Blockchain", "heuristics")
 
@@ -27,8 +29,8 @@ BLOCKSCI_REQUIRED_ATTRIBUTES = ("Blockchain", "heuristics")
 class BlocksciChain(Blockchain, Protocol):
     """``blocksci.Blockchain`` methods the detector and clustering call.
 
-    The two scan bindings exist only in the fork's builds; ``_require_binding``
-    checks for them before use, so an older image fails with a rebuild hint.
+    The scans and the liquidity events exist only in the fork's builds, so each caller checks
+    for its binding first.
     """
 
     def scan_coinjoins_by_subset_matching(
@@ -41,7 +43,7 @@ class BlocksciChain(Blockchain, Protocol):
         max_depth: int,
     ) -> tuple[Iterable[object], Iterable[object]]: ...
 
-    def filter_coinjoin_txes_raw(self, start: int, stop: int, *args: object) -> Iterable[object]: ...
+    def filter_coinjoin_txes_raw(self, start: int, stop: int, *args: object) -> Iterable[BlocksciTransaction]: ...
 
     def address_from_string(self, address: str) -> object: ...
 
@@ -63,6 +65,15 @@ class BlocksciBlock(Protocol):
 
     hash: object
     block_height: int
+    txes: Iterable[BlocksciTransaction]
+
+
+class BlocksciTransaction(Protocol):
+    """The detector of a transaction that takes an argument; the others are properties."""
+
+    hash: object
+
+    def is_wasabi2_coinjoin_with_input_count(self, min_input_count: int) -> bool: ...
 
 
 class ClusteringHeuristic(Protocol):
@@ -261,15 +272,12 @@ def _require_blocksci() -> BlocksciBindings:
 def _require_binding(chain: object, method: str, hint: str) -> None:
     """Fail loudly when the BlockSci build lacks the required report binding."""
     if not hasattr(chain, method):
-        raise RuntimeError(
-            f"This BlockSci build does not expose Blockchain.{method}; rebuild BlockSci with the {hint}."
-        )
+        raise RuntimeError(f"This BlockSci build {NOT_EXPOSED} Blockchain.{method}; rebuild BlockSci with the {hint}.")
 
 
 def _scan_coinjoins_by_subset_matching(
     chain: BlocksciChain, detector: Detector, window: tuple[int, int]
 ) -> tuple[Iterable[object], list[str]]:
-    _require_binding(chain, "scan_coinjoins_by_subset_matching", "subset-matching scan binding")
     txes, skipped = chain.scan_coinjoins_by_subset_matching(
         *window,
         detector.joinmarket_detector,
@@ -281,11 +289,34 @@ def _scan_coinjoins_by_subset_matching(
     return txes, skipped_txids
 
 
-def _filter_raw_coinjoin_txes(chain: BlocksciChain, detector: Detector, window: tuple[int, int]) -> Iterable[object]:
-    _require_binding(chain, "filter_coinjoin_txes_raw", "raw CoinJoin report binding")
+def filter_raw_coinjoin_txes(
+    chain: BlocksciChain, detector: Detector, window: tuple[int, int]
+) -> Iterable[BlocksciTransaction]:
+    if not hasattr(chain, "filter_coinjoin_txes_raw"):
+        return (tx for _, tx in coinjoins_by_property(chain, [detector], window))
     if detector.min_input_count is None:
         return chain.filter_coinjoin_txes_raw(*window, detector.coinjoin_type)
     return chain.filter_coinjoin_txes_raw(*window, detector.coinjoin_type, detector.min_input_count)
+
+
+def coinjoins_by_property(
+    chain: BlocksciChain, detectors: list[Detector], window: tuple[int, int]
+) -> Iterable[tuple[str, BlocksciTransaction]]:
+    """Check all requested protocols in one pass on builds without the raw range filter."""
+    checks = [
+        (
+            detector.coinjoin_type,
+            methodcaller("is_wasabi2_coinjoin_with_input_count", detector.min_input_count)
+            if detector.coinjoin_type == "wasabi2" and detector.min_input_count is not None
+            else attrgetter(f"is_{detector.coinjoin_type}_coinjoin"),
+        )
+        for detector in detectors
+    ]
+    for height in range(*window):
+        for tx in chain[height].txes:
+            for protocol, detect in checks:
+                if detect(tx):
+                    yield protocol, tx
 
 
 def open_chain(config_path: Path, max_block: int | None = None) -> BlocksciChain:
@@ -338,7 +369,7 @@ def export_blocksci_records(
     if blocksci is None:
         raise RuntimeError("BlockSci Python module is required to export BlockSci records.")
     chain = open_chain(config_path, max_block)
-    return _records_by_txid(_filter_raw_coinjoin_txes(chain, detector, scan_window(chain, start_height, end_height)))
+    return _records_by_txid(filter_raw_coinjoin_txes(chain, detector, scan_window(chain, start_height, end_height)))
 
 
 def export_subset_matching_records(
@@ -348,18 +379,21 @@ def export_subset_matching_records(
     max_block: int | None = None,
     start_height: int | None = None,
     end_height: int | None = None,
-) -> tuple[dict[str, TransactionRecord], list[str]]:
+) -> SubsetMatchingAnalysis | None:
     """The deprecated input-subset-matching JoinMarket detector over the scan window.
 
     Kept only as a comparison with the protocol heuristic: its backtracking is
-    exponential in the input count, so it never runs on an external chain.
+    exponential in the input count, so it never runs on an external chain. None in a
+    BlockSci without its binding, as the upstream one is.
     """
     if blocksci is None:
         raise RuntimeError("BlockSci Python module is required to export BlockSci records.")
     chain = open_chain(config_path, max_block)
     window = scan_window(chain, start_height, end_height)
+    if not hasattr(chain, "scan_coinjoins_by_subset_matching"):
+        return None
     txes, skipped_txids = _scan_coinjoins_by_subset_matching(chain, detector, window)
-    return _records_by_txid(txes), skipped_txids
+    return SubsetMatchingAnalysis(records=_records_by_txid(txes), skipped_txids=skipped_txids)
 
 
 def export_blocksci_mix_events(
@@ -406,7 +440,7 @@ def _run_coinjoin_clustering(
     manager = _require_blocksci().cluster.CoinjoinClusterManager
     if not hasattr(manager, "create_clustering_from_txes"):
         raise RuntimeError(
-            "This BlockSci build does not expose CoinjoinClusterManager.create_clustering_from_txes; "
+            f"This BlockSci build {NOT_EXPOSED} CoinjoinClusterManager.create_clustering_from_txes; "
             "rebuild BlockSci with the detection-seeded clustering binding."
         )
     output_dir.parent.mkdir(parents=True, exist_ok=True)

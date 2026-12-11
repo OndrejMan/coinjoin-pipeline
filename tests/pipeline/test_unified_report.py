@@ -434,6 +434,24 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertEqual(records, {})
         self.assertEqual(chain.calls, [(0, 10, "wasabi2")])
 
+    def test_a_blocksci_without_the_raw_filter_is_asked_about_every_transaction(self):
+        found = types.SimpleNamespace(is_wasabi2_coinjoin=True, is_wasabi2_coinjoin_with_input_count=lambda n: n <= 5)
+        other = types.SimpleNamespace(is_wasabi2_coinjoin=False, is_wasabi2_coinjoin_with_input_count=lambda n: False)
+        found.hash, found.inputs, found.outputs = "a", [], []
+
+        class UpstreamChain:
+            def __len__(self):
+                return 2
+
+            def __getitem__(self, height):
+                return types.SimpleNamespace(txes=[[other], [found]][height])
+
+        fake_blocksci = types.SimpleNamespace(Blockchain=lambda _config: UpstreamChain())
+        with mock.patch.object(unified_report, "blocksci", fake_blocksci):
+            for minimum, expected in ((None, {"a"}), (5, {"a"}), (6, set())):
+                records = export_blocksci_records(Path("/tmp/config.json"), Detector("wasabi2", minimum))
+                self.assertEqual(set(records), expected)
+
     def test_external_report_marks_metrics_as_baseline_agreement_only(self):
         report = build_report(
             Path("/tmp/external-run"),

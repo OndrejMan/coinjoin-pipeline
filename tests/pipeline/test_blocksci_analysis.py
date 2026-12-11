@@ -204,7 +204,7 @@ def test_joinmarket_analysis_keeps_the_deprecated_subset_scan(tmp_path: Path) ->
         ),
         mock.patch(
             "exporters.blocksci_export.analysis.export_subset_matching_records",
-            return_value=({"subset-tx": {"txid": "subset-tx"}}, ["skipped-tx"]),
+            return_value={"records": {"subset-tx": {"txid": "subset-tx"}}, "skipped_txids": ["skipped-tx"]},
         ),
         mock.patch(
             "exporters.blocksci_export.analysis.build_integration_diagnostics",

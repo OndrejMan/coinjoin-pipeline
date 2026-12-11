@@ -80,14 +80,13 @@ def write_analysis(args: argparse.Namespace) -> Path:
     )
     subset_matching: SubsetMatchingAnalysis | None = None
     if detector.coinjoin_type == "joinmarket" and getattr(args, "mode", "emulator") == "emulator":
-        subset_records, skipped_txids = export_subset_matching_records(
+        subset_matching = export_subset_matching_records(
             config_path,
             detector,
             max_block=max_block,
             start_height=start_height,
             end_height=end_height,
         )
-        subset_matching = SubsetMatchingAnalysis(records=subset_records, skipped_txids=skipped_txids)
     window_record, baseline_heights = None, None
     if getattr(args, "mode", "emulator") == "external":
         # The comparison may only judge heights both analyzers saw.
