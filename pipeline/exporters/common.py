@@ -237,11 +237,9 @@ def compute_optional_rate(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 6)
 
 
-def f1_score(precision: float | None, recall: float | None) -> float | None:
-    """Harmonic mean of two rates, rounded like them; None when it is undefined."""
-    if precision is None or recall is None or precision + recall <= 0:
-        return None
-    return round(2 * precision * recall / (precision + recall), 6)
+def f1_score(true_positives: int, false_positives: int, false_negatives: int) -> float | None:
+    """Score counts before rounding. Only an empty positive union has no F1."""
+    return compute_optional_rate(2 * true_positives, 2 * true_positives + false_positives + false_negatives)
 
 
 IO_SIDES = ("inputs", "outputs")

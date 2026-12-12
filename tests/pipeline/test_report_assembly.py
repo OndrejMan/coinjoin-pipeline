@@ -6,6 +6,7 @@ from pathlib import Path
 from exporters import cli as report_cli
 from exporters.artifact_paths import DUMPLINGS_SNAPSHOT_FILE, EXPORTED_BLOCKS_DIR
 from exporters.common import f1_score, io_items, wallet_names
+from exporters.comparison import evaluate_cluster_assignments, score_detections
 from exporters.markdown_report import is_disagreement, render_run_manifest
 from exporters.analysis_artifact import SCHEMA_VERSION
 from exporters.parameters import Detector
@@ -90,9 +91,25 @@ def test_shared_record_helpers():
     assert len(list(io_items(record))) == 4
     assert wallet_names(record) == ["wallet-000", "wallet-001"]
     assert wallet_names(None) == []
-    assert f1_score(0.5, 1.0) == 0.666667
-    assert f1_score(0.0, 0.0) is None
-    assert f1_score(None, 1.0) is None
+
+
+def test_f1_counts_any_failed_detection_as_zero_and_an_empty_union_as_undefined():
+    assert f1_score(1, 1, 0) == 0.666667
+    assert f1_score(0, 1, 1) == 0
+    assert f1_score(0, 1, 0) == 0
+    assert f1_score(0, 0, 1) == 0
+    assert f1_score(0, 0, 0) is None
+    assert score_detections({"a": True, "b": False}, {"b"})["f1"] == 0
+    assert score_detections({"a": True}, set())["f1"] == 0
+    assert score_detections({"a": None}, {"a", "outside"})["f1"] is None
+
+
+def test_pairwise_f1_with_a_missed_pair():
+    coins = [{"wallet_name": "same", "address": address} for address in ("x", "y")]
+    data = {"transactions": {"a": {"outputs": coins}}}
+    score = evaluate_cluster_assignments(data, {"x": "cluster1", "y": "cluster2"})
+    assert score["pairwise_precision"] is None
+    assert score["pairwise_recall"] == score["pairwise_f1"] == 0
 
 
 def test_liquidity_disagreement_compares_the_two_events():

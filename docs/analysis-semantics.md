@@ -66,6 +66,10 @@ not silently discarded or classified as false positives because the producer
 label set contains no observation for them. Unknown emulator labels are counted
 in `unknown` and excluded from TP/FP/TN/FN rate denominators.
 
+Detection and pairwise clustering both
+compute F1 as `2 TP / (2 TP + FP + FN)` before rounding. F1 is zero if all
+positives were missed or wrong, and null if TP, FP and FN are all zero.
+
 The analyzer-agreement fields have a different meaning from the ground-truth
 matrices: `matched_by_both`, `missed_by_blocksci`, and `blocksci_only` compare
 the two detector outputs and do not by themselves establish a true positive,

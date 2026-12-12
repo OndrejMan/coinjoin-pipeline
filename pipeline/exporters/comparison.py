@@ -134,17 +134,20 @@ def build_detection_confusion_matrix(
     if not emulator_data or not (emulator_data.get("label_provenance") or {}).get("independent"):
         return None
 
-    emulator_transactions = emulator_data.get("transactions") or {}
-    evaluated_txids = set(emulator_transactions)
-    detected_txids = set(detected_records)
+    labels = {txid: tx.get("is_coinjoin") for txid, tx in (emulator_data.get("transactions") or {}).items()}
+    return score_detections(labels, set(detected_records))
+
+
+def score_detections(labels: Mapping[str, bool | None], detected_txids: set[str]) -> DetectionConfusionMatrix:
+    """Score a detector or a version against the same exported transaction universe."""
+    evaluated_txids = set(labels)
     detected_in_scope_txids = detected_txids & evaluated_txids
     out_of_scope_detected_txids = sorted(detected_txids - evaluated_txids)
     true_positive = false_positive = true_negative = false_negative = unknown = 0
     false_positives = []
     false_negatives = []
 
-    for txid, tx in emulator_transactions.items():
-        expected = tx.get("is_coinjoin")
+    for txid, expected in labels.items():
         detected = txid in detected_in_scope_txids
         if expected is True and detected:
             true_positive += 1
@@ -176,7 +179,7 @@ def build_detection_confusion_matrix(
         "unknown": unknown,
         "precision": precision,
         "recall": recall,
-        "f1": f1_score(precision, recall),
+        "f1": f1_score(true_positive, false_positive, false_negative),
         "specificity": specificity,
         "false_positive_rate": false_positive_rate,
         "false_positive_txids": sorted(false_positives),
@@ -246,7 +249,7 @@ def evaluate_cluster_assignments(
         "pairwise_false_negatives": false_negative_pairs,
         "pairwise_precision": precision,
         "pairwise_recall": recall,
-        "pairwise_f1": f1_score(precision, recall),
+        "pairwise_f1": f1_score(true_positive_pairs, false_positive_pairs, false_negative_pairs),
         "overmerged_clusters": len(overmerged),
         "undermerged_wallets": len(undermerged),
         "largest_overmerged_clusters": [
