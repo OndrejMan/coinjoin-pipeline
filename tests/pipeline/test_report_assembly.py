@@ -62,6 +62,7 @@ def test_external_report_records_window_snapshot_and_its_inputs(tmp_path):
 
 def test_report_compares_the_pbs_copy_then_prefers_the_last_local_report(tmp_path):
     from exporters.artifact_paths import PREVIOUS_REPORT_FILE, REPORT_FILE
+    from coinjoin_pipeline import cli
 
     run = external_run(tmp_path)
     args = ["--run-dir", str(run), "--mode", "external"]
@@ -76,6 +77,22 @@ def test_report_compares_the_pbs_copy_then_prefers_the_last_local_report(tmp_pat
     assert [diff["field"] for diff in comparison["differences"]] == [f"inputs.{DUMPLINGS_SNAPSHOT_FILE}"]
     assert report_cli.main(args) == 0
     assert json.loads((run / REPORT_FILE).read_text())["run_manifest_comparison"]["matches"] is True
+    assert cli.main(["verify", str(run), "--exporters-dir", str(Path(report_cli.__file__).parent)]) == 0
+
+
+def test_report_and_verify_use_the_selected_blocksci_analysis(tmp_path):
+    from coinjoin_pipeline import cli
+    from exporters.artifact_paths import ANALYSIS_ARTIFACT_FILE
+
+    run = external_run(tmp_path)
+    artifact = run / ANALYSIS_ARTIFACT_FILE
+    selected = run / "selected.json"
+    selected.write_bytes(artifact.read_bytes() + b"\n")
+    override = ["--blocksci-analysis", selected.name]
+    assert report_cli.main(["--run-dir", str(run), "--mode", "external", *override]) == 0
+    check = ["verify", str(run), "--exporters-dir", str(Path(report_cli.__file__).parent)]
+    assert cli.main(check) == 5
+    assert cli.main([*check, *override]) == 0
 
 
 def test_report_replaces_a_previous_report_that_is_not_an_object(tmp_path):

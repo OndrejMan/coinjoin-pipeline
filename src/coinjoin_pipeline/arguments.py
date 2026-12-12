@@ -36,16 +36,18 @@ def field_type(path: str):
 UTILITIES = (
     "version",
     "doctor",
+    "verify",
     "watch",
     "status",
     "stop",
     "download-report",
     "clean-s3",
 )
-DELEGATING_UTILITIES = frozenset({"watch", "status", "stop", "download-report", "clean-s3"})
+DELEGATING_UTILITIES = frozenset({"verify", "watch", "status", "stop", "download-report", "clean-s3"})
 UTILITY_SUMMARIES = {
     "version": "print the CLI version and the default component images",
     "doctor": "check the runs root and the kubectl, PBS and s5cmd commands",
+    "verify": "check local inputs against the unified report manifest",
     "watch": "stream Kubernetes and PBS logs of one run",
     "status": "report the PBS, Kubernetes and S3 marker state of runs",
     "stop": "delete a run's Kubernetes resources and cancel its PBS jobs",

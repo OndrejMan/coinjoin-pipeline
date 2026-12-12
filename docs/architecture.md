@@ -19,7 +19,7 @@ Contents: [input and host layer](#input-and-host-layer) ·
 
 ```text
 cjp run FILE.yaml [options]   |   cjp <utility> ...
-  → PipelineConfiguration (one schema)                         └─ version, doctor, watch, status, stop,
+  → PipelineConfiguration (one schema)                         └─ version, doctor, verify, watch, status, stop,
   → RunContext.prepare (defaults, validation, identity, images)   download-report, clean-s3
   → host preflight (option errors, then host tools)               (no experiment; cli._utility)
   → command lock, research_manifest.json
@@ -50,7 +50,7 @@ It also owns the `--help` text, which lists every YAML key by configuration
 section. `configuration.py` owns field types, YAML keys and value bounds; `option_rules.py` owns every
 cross-field rule (`PipelineConfiguration.validate` only calls it).
 `console.py` holds the exit codes and `ERROR:` output shared by `cli.py`, the
-utilities (`watch`, `status`, `stop`, `download-report`, `clean-s3`), and
+utilities (`verify`, `watch`, `status`, `stop`, `download-report`, `clean-s3`), and
 `exit_with_error`, which ends a failed run. There is no
 YAML-to-argv conversion, metadata snapshot or second host Python process.
 An explicit `stages.<name>: false` is respected; assigning PBS resources to that
@@ -109,6 +109,7 @@ Host and configuration:
 | Resolved run and host lifetime | `context.py`, `runs.py`, `manifest.py` |
 | What a run ID may look like | `run_ids.py` |
 | Host preflight: tools an action needs, runs root, images | `doctor.py` |
+| Offline verification of report inputs and exporter code | `verify.py` |
 | Image names, registry, release or local tag, the committed uploader and report references | `images.py`, `container/*.image` |
 | Pinning registry tags to digests at submission | `registry.py` |
 | Checkout locations, required exporter files, default runs root | `paths.py` |
@@ -526,7 +527,8 @@ BlockSci artifact supplies the detector records, clustering and mix events.
 `report_builder.build_report` compares them per transaction, and
 `markdown_report.py` renders the same document. The report records SHA-256
 for each input and false-positive sidecar, plus a count and aggregate SHA-256
-over the exported blocks.
+over the exported blocks. `cjp verify RUN_DIR` compares a local copy with
+these records and checks the label sources and exporter tree.
 
 For a repeat export the PBS job downloads the exact existing report JSON to
 `.pipeline/previous-unified_report.json` on scratch, outside the new output

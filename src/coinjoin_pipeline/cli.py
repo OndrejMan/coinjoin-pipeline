@@ -79,8 +79,10 @@ def _utility(argv: list[str]) -> int | None:
         return EXIT_OK
     config = PipelineConfiguration.from_paths(supplied)
     root = runs_root(config)
-    if action in {"watch", "status", "stop", "download-report", "clean-s3"}:
+    if action in DELEGATING_UTILITIES:
         module = importlib.import_module(f"coinjoin_pipeline.{action.replace('-', '_')}")
+        if action == "verify":
+            return module.main(remaining, runs_root=root, explicit_runs_root="runs_root" in supplied)
         return module.main(remaining, runs_root=root)
     if remaining:
         return fail(f"unexpected arguments for {action}: {' '.join(remaining)}; see cjp {action} --help")

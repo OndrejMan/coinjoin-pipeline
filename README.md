@@ -188,7 +188,7 @@ between raw and linked detector results are documented in
 and scheduler contract is documented in
 [PBS stage contract](docs/pbs-stage-contract.md).
 
-Host commands are `doctor`, `pull`, `version`, `watch`, `clean-s3`, and
+Host commands are `doctor`, `verify`, `version`, `watch`, `status`, `stop`, `clean-s3`, and
 `download-report`. `watch` discovers the outer Kubernetes pod from `--run-id`
 and streams prefixed controller output without starting a container. Pass
 `--all` to multiplex the controller, S3 uploader, and the selected engine
@@ -241,6 +241,38 @@ the PBS job that drives it (the launching command's own record says `handed-over
 `--resume-run` first takes over the launches the S3 copy records and its run directory
 lacks, so a resume from another frontend keeps the original launch. `pbs-from-s3`
 records no launch.
+
+### Verify a local run
+
+```bash
+cjp verify /path/to/run
+cjp verify --runs-root /path/to/runs RUN_ID --exporters-dir /path/to/original/exporters
+```
+
+With an explicit `--runs-root`, a bare ID always selects the run under that root.
+Use `./RUN_ID` or an absolute path for a particular local copy. The command prints
+the directory it checks.
+
+This read-only check uses the saved `coinjoinPipeline_data/unified_report.json`.
+It checks input files, exported blocks, emulator label sources and the exporter
+code in `.pipeline/exporters/` or the supplied directory. The input hashes cover
+`coinjoin-analysis_data/wallets_info.json` and `wallets_coins.json` whenever
+present. These files supply wallet ownership when the baseline lacks it.
+The report also records the hashes of the Wasabi coordinator logs declared
+by the label manifest. Older reports without these hashes show `UNRECORDED`
+for the corresponding files.
+Verification makes no network requests. A copy containing only the downloaded
+report lacks the inputs needed for this check. If the exporter used
+`--blocksci-analysis FILE`, pass the same
+option to verify its bytes under the canonical BlockSci input key. Relative
+artifact paths start at the run directory.
+
+Exit code 0 means every check passed. Exit code 5 means at least one check
+failed or could not be completed. `MISSING` means a local file or directory
+is absent. `UNRECORDED` means the report lacks a reference digest, as with
+block files in older reports. `MODIFIED` means the bytes or file set differ.
+Check the individual lines when multiple conditions apply. Verification relies
+on a trusted report and does not rerun analyzers or validate image contents.
 
 ## S3 artifacts
 

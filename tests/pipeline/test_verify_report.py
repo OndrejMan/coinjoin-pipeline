@@ -1,11 +1,14 @@
 """Local report integrity and manifest comparisons, without S3 or analysis jobs."""
 
 import json
+import shutil
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
+from coinjoin_pipeline import cli
+from coinjoin_pipeline.verify import verify_run
 from exporters.artifact_paths import (
     ANALYSIS_ARTIFACT_FILE,
     BASELINE_FILE,
@@ -15,6 +18,8 @@ from exporters.artifact_paths import (
     LABEL_MANIFEST_FILE,
     REPORT_FILE,
     STAGED_EXPORTERS_DIR,
+    WALLETS_COINS_FILE,
+    WALLETS_INFO_FILE,
 )
 from exporters.common import file_sha256, save_json, tree_sha256
 from exporters.manifest import build_run_manifest, compare_run_manifests
@@ -46,6 +51,45 @@ def run(tmp_path: Path) -> Path:
     manifest["source_trees"]["exporters_sha256"] = tree_sha256(staged)
     save_json(root / REPORT_FILE, {"run_manifest": manifest})
     return root
+
+
+def test_local_verify_detects_replaced_and_absent_files_without_writing(run, capsys):
+    original = (run / REPORT_FILE).read_bytes()
+    assert cli.main(["verify", "--runs-root", str(run.parent), run.name]) == 0
+    assert "Integrity: OK" in capsys.readouterr().out
+    (run / BASELINE_FILE).write_text("{}")
+    (run / ANALYSIS_ARTIFACT_FILE).unlink()
+    (run / STAGED_EXPORTERS_DIR / "worker.py").write_text("# changed")
+    assert cli.main(["verify", str(run)]) == 5
+    output = capsys.readouterr().out
+    assert f"{BASELINE_FILE}: MODIFIED" in output
+    assert f"{ANALYSIS_ARTIFACT_FILE}: MISSING" in output
+    assert "Exporter source code: MODIFIED" in output
+    assert "Integrity: MODIFIED" in output
+    assert (run / REPORT_FILE).read_bytes() == original
+
+
+def test_explicit_runs_root_always_selects_the_requested_copy(run, monkeypatch, capsys):
+    monkeypatch.chdir(run.parent)
+    root = run.parent / "other runs"
+    args = ["verify", "--runs-root", str(root)]
+    assert cli.main([*args, run.name]) == 5  # Missing under the chosen root.
+    other = shutil.copytree(run, root / run.name)
+    (other / BASELINE_FILE).write_text("modified")
+    assert cli.main([*args, run.name]) == 5
+    output = capsys.readouterr().out
+    assert f"Run: {other}" in output
+    assert f"{BASELINE_FILE}: MODIFIED" in output
+    assert cli.main([*args, f"./{run.name}"]) == 0
+    assert cli.main(["verify", run.name]) == 0
+
+
+def test_local_verify_checks_the_sources_behind_an_unchanged_label_manifest(run):
+    (run / EMULATOR_DATA_DIR / "wasabi-coordinator/Logs.txt").write_text("edit")
+    checks = verify_run(run)
+    assert checks[LABEL_MANIFEST_FILE] == "OK"
+    assert "hash does not match" in checks["Emulator label sources"]
+    assert checks[f"{EMULATOR_DATA_DIR}/wasabi-coordinator/Logs.txt"] == "MODIFIED"
 
 
 def test_reexport_tracks_log_bytes_and_loss_of_independent_labels(run):
@@ -96,6 +140,54 @@ def test_manifest_does_not_follow_declared_logs_outside_the_run(run):
     save_json(run / LABEL_MANIFEST_FILE, {"engine": "wasabi", "sources": sources})
     manifest = build_run_manifest(run, None, Detector())
     assert file_sha256(outside) not in manifest["inputs"].values()
+
+
+@pytest.mark.parametrize("filename", [WALLETS_INFO_FILE, WALLETS_COINS_FILE])
+def test_wallet_fallback_files_are_checked_and_compared_on_reexport(run, filename):
+    from exporters.emulator_data import load_wallet_address_mapping
+
+    path = run / filename
+    save_json(path, {"alice": [{"address": "a"}]})
+    assert load_wallet_address_mapping(path.parent, {}) == {"a": "alice"}
+    assert verify_run(run)[filename] == "UNRECORDED"
+    saved = build_run_manifest(run, None, Detector())
+    saved["source_trees"]["exporters_sha256"] = tree_sha256(run / STAGED_EXPORTERS_DIR)
+    save_json(run / REPORT_FILE, {"run_manifest": saved})
+    assert cli.main(["verify", str(run)]) == 0
+
+    save_json(path, {})
+    assert load_wallet_address_mapping(path.parent, {}) == {}
+    assert verify_run(run)[filename] == "MODIFIED"
+    assert cli.main(["verify", str(run)]) == 5
+    current = build_run_manifest(run, None, Detector())
+    current["source_trees"] = saved["source_trees"]
+    comparison = compare_run_manifests(saved, current)
+    assert comparison["matches"] is False
+    assert [diff["field"] for diff in comparison["differences"]] == [f"inputs.{filename}"]
+    path.unlink()
+    assert verify_run(run)[filename] == "MISSING"
+
+
+def test_old_report_has_no_block_fingerprint_and_cannot_pass_verification(run, capsys):
+    report = json.loads((run / REPORT_FILE).read_text())
+    del report["run_manifest"]["exported_blocks"]
+    save_json(run / REPORT_FILE, report)
+    assert cli.main(["verify", str(run)]) == 5
+    output = capsys.readouterr().out
+    assert "Exported blocks: UNRECORDED" in output
+    assert "Integrity: INCOMPLETE" in output
+
+
+def test_block_hash_covers_bytes_names_and_missing_blocks(run):
+    block = run / EXPORTED_BLOCKS_DIR / "block_2.json"
+    original = block.read_bytes()
+    block.write_text("{}")
+    assert verify_run(run)["Exported blocks (1/1)"] == "MODIFIED"
+    block.write_bytes(original)
+    block = block.rename(block.with_name("block_3.json"))
+    assert verify_run(run)["Exported blocks (1/1)"] == "MODIFIED"
+    block.unlink()
+    assert verify_run(run)["Exported blocks (0/1)"] == "MISSING"
 
 
 def test_manifest_comparison_includes_changed_added_and_removed_inputs_and_code(run):
