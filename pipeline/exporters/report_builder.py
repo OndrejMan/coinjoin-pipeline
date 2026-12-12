@@ -250,6 +250,7 @@ def build_report(
     emulator_data: JsonObject | None = None,
     predicted_address_clusters: dict[str, str] | None = None,
     cluster_export_error: str | None = None,
+    skip_clustering: bool = False,
     subset_matching: SubsetMatchingAnalysis | None = None,
     engine: str | None = None,
     images: ReportImages | None = None,
@@ -316,6 +317,8 @@ def build_report(
     )
     run_manifest["mode"] = mode
     run_manifest["network"] = network
+    run_manifest["independent_emulator_labels"] = independent_emulator_labels if mode == "emulator" else None
+    run_manifest["skip_clustering"] = skip_clustering
     apply_mapping_provenance(run_manifest, coinjoin_mappings)
     return {
         "schema_version": SCHEMA_VERSION,

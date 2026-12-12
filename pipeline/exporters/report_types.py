@@ -175,6 +175,8 @@ class RunManifest(_RunManifestFields, total=False):
 
     mode: str
     network: str | None
+    independent_emulator_labels: bool | None
+    skip_clustering: bool
     mapping_parameters: JsonObject | None
     sake_seed: int | None
     # Individual report inputs by run-relative path and the aggregate block fingerprint.

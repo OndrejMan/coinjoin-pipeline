@@ -181,6 +181,7 @@ def assemble_report(args: argparse.Namespace) -> int:
         predicted_address_clusters=predicted_address_clusters,
         cluster_export_error=cluster_export_error,
         subset_matching=analysis.get("subset_matching"),
+        skip_clustering=args.skip_clustering,
         engine=args.engine,
         images=ReportImages.from_args(args),
         previous_run_manifest=load_previous_run_manifest(previous_path),

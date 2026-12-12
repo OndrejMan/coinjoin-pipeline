@@ -533,7 +533,8 @@ For a repeat export the PBS job downloads the exact existing report JSON to
 directory. A failed transfer fails the job. A first export or an unreadable
 previous manifest has no comparison. The exporter prefers an existing local
 output over the staged copy. Its comparison covers configuration, images,
-inputs, block fingerprint and exporter code. Runs that retain older staged
+inputs including coordinator log hashes, block fingerprint, label availability,
+the report's `--skip-clustering` setting and exporter code. Runs that retain older staged
 exporters keep their original report behavior.
 [Analysis semantics](analysis-semantics.md) defines the labels,
 thresholds and report keys.

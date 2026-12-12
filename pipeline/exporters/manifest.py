@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from exporters.artifact_paths import ANALYSIS_ARTIFACT_FILE, report_input_files
+from exporters.artifact_paths import ANALYSIS_ARTIFACT_FILE, EMULATOR_DIR, report_input_files
 from exporters.common import (
     JsonObject,
     digest_from_reference,
@@ -15,6 +15,7 @@ from exporters.common import (
     to_json_text,
     tree_sha256,
 )
+from exporters.emulator_data import coordinator_log_files
 from exporters.normalization import exported_block_paths
 from exporters.parameters import IMAGE_COMPONENTS, Detector, ReportImages
 from exporters.report_types import ExportedBlocks, ImageFields, RunManifest
@@ -23,6 +24,8 @@ MANIFEST_COMPARE_FIELDS = (
     ("scenario.sha256", ("scenario", "sha256")),
     ("mode", ("mode",)),
     ("network", ("network",)),
+    ("independent_emulator_labels", ("independent_emulator_labels",)),
+    ("skip_clustering", ("skip_clustering",)),
     ("execution.engine", ("execution", "engine")),
     ("execution.coinjoin_type", ("execution", "coinjoin_type")),
     ("detector", ("detector",)),
@@ -50,6 +53,8 @@ MANIFEST_COMPARE_FIELDS = (
 def report_input_hashes(run_dir: Path, blocksci_analysis: Path | None = None) -> dict[str, str]:
     """Hash the files actually read, using the canonical layout as portable keys."""
     paths = {name: run_dir / name for name in report_input_files(run_dir)}
+    for name, path in coordinator_log_files(run_dir / EMULATOR_DIR).items():
+        paths[f"{EMULATOR_DIR}/{name}"] = path
     if blocksci_analysis is not None:
         paths[ANALYSIS_ARTIFACT_FILE] = run_dir / blocksci_analysis
     return {name: file_sha256(path) for name, path in paths.items()}

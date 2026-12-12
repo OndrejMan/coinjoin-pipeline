@@ -1,5 +1,6 @@
 """Local report integrity and manifest comparisons, without S3 or analysis jobs."""
 
+import json
 from copy import deepcopy
 from pathlib import Path
 
@@ -45,6 +46,56 @@ def run(tmp_path: Path) -> Path:
     manifest["source_trees"]["exporters_sha256"] = tree_sha256(staged)
     save_json(root / REPORT_FILE, {"run_manifest": manifest})
     return root
+
+
+def test_reexport_tracks_log_bytes_and_loss_of_independent_labels(run):
+    from exporters import cli as report_cli
+    from exporters.analysis_artifact import SCHEMA_VERSION
+
+    args = ["--run-dir", str(run)]
+    save_json(run / ANALYSIS_ARTIFACT_FILE, {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "emulator",
+        "run_id": run.name,
+        "parameters": Detector.from_args(report_cli.parse_args(args)).artifact_parameters(),
+        "first_wasabi2_block": 0,
+        "records": {},
+        "integration_diagnostics": {},
+    })
+
+    def export(*options):
+        assert report_cli.main([*args, *options]) == 0
+        return json.loads((run / REPORT_FILE).read_text())
+
+    original = export()
+    assert original["run_manifest"]["independent_emulator_labels"] is True
+    assert export()["run_manifest_comparison"]["matches"] is True
+    log = f"{EMULATOR_DATA_DIR}/wasabi-coordinator/Logs.txt"
+    (run / log).write_text("edit")
+    updated = export()
+    assert updated["detector_evaluations"] is None
+    changes = updated["run_manifest_comparison"]
+    assert changes["matches"] is False
+    assert {diff["field"] for diff in changes["differences"]} == {"independent_emulator_labels", f"inputs.{log}"}
+    assert updated["run_manifest"]["inputs"][log] == file_sha256(run / log)
+    skipped = export("--skip-clustering")["run_manifest_comparison"]
+    assert skipped["differences"] == [{"field": "skip_clustering", "previous": False, "current": True}]
+    assert export("--skip-clustering")["run_manifest_comparison"]["matches"] is True
+    (run / log).write_text("test")
+    restored = export()["run_manifest_comparison"]
+    assert {diff["field"] for diff in restored["differences"]} == {
+        "independent_emulator_labels", f"inputs.{log}", "skip_clustering"
+    }
+
+
+def test_manifest_does_not_follow_declared_logs_outside_the_run(run):
+    outside = run.parent / "Logs.txt"
+    outside.write_text("outside")
+    (run / EMULATOR_DATA_DIR / "Logs.txt").symlink_to(outside)
+    sources = [{"path": name} for name in ("Logs.txt", "../../../Logs.txt", str(outside), "invalid.txt")]
+    save_json(run / LABEL_MANIFEST_FILE, {"engine": "wasabi", "sources": sources})
+    manifest = build_run_manifest(run, None, Detector())
+    assert file_sha256(outside) not in manifest["inputs"].values()
 
 
 def test_manifest_comparison_includes_changed_added_and_removed_inputs_and_code(run):

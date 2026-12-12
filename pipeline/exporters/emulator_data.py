@@ -63,17 +63,19 @@ def _label_provenance(
     }
 
 
-def _verify_label_source(data_dir: Path, record: JsonValue, expected_engine: str) -> tuple[Path | None, str]:
+def _resolve_label_source(data_dir: Path, record: JsonValue, expected_engine: str) -> tuple[Path | None, str]:
     """Resolve one manifest source record: its path and run-relative name, or None and why not."""
     if not isinstance(record, dict):
         return None, "producer label manifest contains an invalid source record"
     relative_value = record.get("path")
     if not isinstance(relative_value, str) or not relative_value:
         return None, "producer label manifest source path is missing"
-    source_path = (data_dir / relative_value).resolve()
+    if Path(relative_value).is_absolute() or ".." in Path(relative_value).parts:
+        return None, "producer label manifest source escapes the data directory"
     try:
+        source_path = (data_dir / relative_value).resolve()
         source_path.relative_to(data_dir.resolve())
-    except ValueError:
+    except (OSError, RuntimeError, ValueError):
         return None, "producer label manifest source escapes the data directory"
     if expected_engine == "joinmarket" and relative_value != JOINMARKET_LABEL_SOURCE:
         return None, "JoinMarket producer manifest contains an unexpected source"
@@ -82,6 +84,34 @@ def _verify_label_source(data_dir: Path, record: JsonValue, expected_engine: str
     name = f"data/{relative_value}"
     if not source_path.is_file():
         return None, f"producer label source is missing: {name}"
+    return source_path, name
+
+
+def coordinator_log_files(run_dir: Path) -> dict[str, Path]:
+    """Declared Wasabi logs inside the emulator data directory, even if their bytes changed.
+
+    The JoinMarket source has a fixed name and already belongs to REPORT_INPUT_FILES.
+    """
+    data_dir = run_dir / "data"
+    try:
+        manifest = load_json(data_dir / PRODUCER_LABEL_MANIFEST)
+    except (OSError, ValueError):
+        return {}
+    records = manifest.get("sources")
+    if manifest.get("engine") != "wasabi" or not isinstance(records, list):
+        return {}
+    logs = {}
+    for record in records:
+        path, name = _resolve_label_source(data_dir, record, "wasabi")
+        if path is not None:
+            logs[name] = path
+    return logs
+
+
+def _verify_label_source(data_dir: Path, record: JsonValue, expected_engine: str) -> tuple[Path | None, str]:
+    source_path, name = _resolve_label_source(data_dir, record, expected_engine)
+    if source_path is None or not isinstance(record, dict):
+        return None, name
     expected_size = record.get("size_bytes")
     expected_sha256 = record.get("sha256")
     if (
