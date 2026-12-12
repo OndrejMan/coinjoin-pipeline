@@ -127,6 +127,20 @@ def test_txid_jaccard_is_symmetric_and_independent_of_field_mismatches(tmp_path)
     assert build_report(tmp_path, {}, {}, Detector())["summary"]["txid_jaccard"] is None
 
 
+def test_report_distinguishes_repetition_from_known_wasabi_values(tmp_path):
+    values = (1_062_882, 16_434, 16_434, 50_000, 50_000, None)
+    coins = {str(i): {"value": value} for i, value in enumerate(values)}
+    coins["0"]["is_standard_denom"] = False
+    data = {"coinjoins": {"a": {"outputs": coins}}}
+    report = build_report(tmp_path, normalize_coinjoin_analysis(data), normalize_coinjoin_analysis(data), Detector())
+    for analyzer in ("blocksci", "coinjoin_analysis"):
+        outputs = report["transactions"]["a"][analyzer]["outputs"]
+        assert outputs[0]["is_standard_denom"] is False
+        assert [o["output_value_frequency"] for o in outputs] == [1, 2, 2, 2, 2, None]
+        assert [o["is_repeated_output_value"] for o in outputs] == [False, True, True, True, True, None]
+        assert [o["is_wasabi2_denomination"] for o in outputs] == [True, False, False, True, True, None]
+
+
 def test_liquidity_disagreement_compares_the_two_events():
     assert is_disagreement("inputs:MIX_ENTER->MIX_REMIX")
     assert not is_disagreement("outputs:MIX_STAY->MIX_STAY")

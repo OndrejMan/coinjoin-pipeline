@@ -22,6 +22,7 @@ from exporters.artifact_paths import (
     POSTMIX_SPENDS_FILE,
 )
 from exporters.common import IO_SIDES, JsonObject, compute_optional_rate, io_items, load_json, save_json
+from exporters.heuristics import add_output_denominations
 from exporters.scenario import wallet_name
 
 LIQUIDITY_DATASET_SCHEMA_VERSION = "1.0"
@@ -54,6 +55,9 @@ CSV_COLUMNS = [
     "spent_by",
     "spend_distance_coinjoins",
     "is_standard_denom",
+    "output_value_frequency",
+    "is_repeated_output_value",
+    "is_wasabi2_denomination",
 ]
 
 
@@ -97,11 +101,6 @@ def spend_distance(
     return max(bisect_right(coinjoin_heights, float(height)) - created_index - 1, 0)
 
 
-def standard_denominations(outputs: list[JsonObject]) -> set[int]:
-    counts = Counter(item["value"] for item in outputs if isinstance(item.get("value"), int))
-    return {value for value, count in counts.items() if count > 1}
-
-
 def blocksci_event(mix_events: JsonObject | None, txid: str, side: str, index: object) -> str | None:
     """BlockSci's event for one input or output; its lists are ordered by index."""
     events = ((mix_events or {}).get(txid) or {}).get(side) or []
@@ -142,8 +141,7 @@ def classify_coinjoins(
                     "blocksci_event": blocksci_event(mix_events, txid, "inputs", item.get("index")),
                 }
             )
-        outputs = []
-        standard = standard_denominations(record.get("outputs") or [])
+        outputs: list[JsonObject] = []
         for item in record.get("outputs") or []:
             spender = spenders.get((txid, str(item.get("index"))))
             if spender is None:
@@ -162,9 +160,11 @@ def classify_coinjoins(
                     "blocksci_event": blocksci_event(mix_events, txid, "outputs", item.get("index")),
                     "spent_by": spender,
                     "spend_distance_coinjoins": distance,
-                    "is_standard_denom": item.get("value") in standard,
                 }
             )
+        add_output_denominations(outputs)
+        for output in outputs:
+            output["is_standard_denom"] = bool(output["is_repeated_output_value"])
         coinjoins.append(
             {
                 "index": index,
@@ -537,5 +537,8 @@ def save_liquidity_dataset(output_dir: Path, dataset: JsonObject) -> None:
                             "spent_by": item.get("spent_by"),
                             "spend_distance_coinjoins": item.get("spend_distance_coinjoins"),
                             "is_standard_denom": item.get("is_standard_denom"),
+                            "output_value_frequency": item.get("output_value_frequency"),
+                            "is_repeated_output_value": item.get("is_repeated_output_value"),
+                            "is_wasabi2_denomination": item.get("is_wasabi2_denomination"),
                         }
                     )

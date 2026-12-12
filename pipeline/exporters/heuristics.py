@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Sequence
+
 from exporters.common import (
     DEFAULT_FIRST_WASABI2_BLOCK,
     WASABI2_ALLOWED_ADDRESS_TYPES,
@@ -90,6 +93,17 @@ def wasabi2_blocksci_denominations() -> set[int]:
 
 
 WASABI2_BLOCKSCI_DENOMINATIONS = wasabi2_blocksci_denominations()
+
+
+def add_output_denominations(outputs: Sequence[IORecord | JsonObject]) -> None:
+    """Annotate one transaction's outputs without changing the analyzer's original flag."""
+    counts = Counter(value for item in outputs if isinstance(value := item.get("value"), int))
+    for item in outputs:
+        value = item.get("value")
+        frequency = counts[value] if isinstance(value, int) else None
+        item["output_value_frequency"] = frequency
+        item["is_repeated_output_value"] = frequency > 1 if frequency is not None else None
+        item["is_wasabi2_denomination"] = value in WASABI2_BLOCKSCI_DENOMINATIONS if frequency is not None else None
 
 
 def wasabi2_known_denomination_count(outputs: list[IORecord]) -> int:

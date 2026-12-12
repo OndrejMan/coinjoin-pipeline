@@ -329,6 +329,10 @@ def test_dataset_is_written_as_json_and_one_csv_row_per_event(run_dir, tmp_path)
     with (tmp_path / "liquidity_events.csv").open(encoding="utf-8") as file:
         rows = list(csv.DictReader(file))
     assert len(rows) == 19
+    assert rows[0]["output_value_frequency"] == rows[0]["is_wasabi2_denomination"] == ""
+    assert rows[5]["output_value_frequency"] == "2"
+    assert rows[5]["is_repeated_output_value"] == rows[5]["is_standard_denom"] == "True"
+    assert rows[5]["is_wasabi2_denomination"] == "False"
     assert rows[4] == {
         "coinjoin_index": "0",
         "txid": CJ1,
@@ -343,6 +347,9 @@ def test_dataset_is_written_as_json_and_one_csv_row_per_event(run_dir, tmp_path)
         "spent_by": P1,
         "spend_distance_coinjoins": "2",
         "is_standard_denom": "False",
+        "output_value_frequency": "1",
+        "is_repeated_output_value": "False",
+        "is_wasabi2_denomination": "False",
     }
 
 

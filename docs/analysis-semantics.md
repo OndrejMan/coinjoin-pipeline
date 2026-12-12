@@ -294,3 +294,12 @@ confirmed once all of them are mined.
 The per-event dataset is written next to the report as `liquidity_dataset.json`
 and `liquidity_events.csv`. Without emulator data or independent coinjoin labels
 the section is `available: false` with a reason.
+
+Both normalized analyzer records and the JSON and CSV liquidity exports
+describe output values in satoshis. `output_value_frequency` counts outputs
+of that value in the same transaction. `is_repeated_output_value` is true
+for frequencies of at least two. `is_wasabi2_denomination` tests membership
+in BlockSci's Wasabi 2 amount set, independent of repetition or the detected
+protocol. All three are null for missing amounts and blank on CSV input rows.
+The liquidity dataset keeps `is_standard_denom` as its legacy repetition
+flag. The analyzer record preserves the source's flag when supplied.

@@ -31,6 +31,9 @@ class IORecord(_IORecordFields, total=False):
     wallet_name: str | None
     mix_event_type: str | None
     is_standard_denom: bool
+    output_value_frequency: int | None
+    is_repeated_output_value: bool | None
+    is_wasabi2_denomination: bool | None
     prev_txid: str | None
     spending_tx: str | None
     spend_by_tx: str | None

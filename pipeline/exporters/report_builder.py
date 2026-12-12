@@ -19,7 +19,7 @@ from exporters.comparison import (
     compare_records,
     evaluate_cluster_assignments,
 )
-from exporters.heuristics import add_blocksci_heuristic_explanations
+from exporters.heuristics import add_blocksci_heuristic_explanations, add_output_denominations
 from exporters.manifest import apply_mapping_provenance, build_run_manifest, compare_run_manifests
 from exporters.normalization import baseline_filter_summary
 from exporters.parameters import Detector, ReportImages
@@ -91,6 +91,9 @@ def compare_transactions(
     for txid in sorted(set(coinjoin_analysis) | set(blocksci_records)):
         coinjoin_analysis_record = coinjoin_analysis.get(txid)
         blocksci_record = blocksci_records.get(txid)
+        for record in (coinjoin_analysis_record, blocksci_record):
+            if record is not None:
+                add_output_denominations(record.get("outputs", []))
         field_mismatches: list[str] = []
         if coinjoin_analysis_record is not None and blocksci_record is not None:
             status = MATCHED
