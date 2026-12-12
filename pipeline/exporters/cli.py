@@ -15,6 +15,7 @@ from exporters.artifact_paths import (
     DUMPLINGS_FILE,
     DUMPLINGS_SNAPSHOT_FILE,
     MAPPINGS_FILE,
+    PREVIOUS_REPORT_FILE,
     REPORT_DIR,
     REPORT_JSON,
 )
@@ -93,7 +94,8 @@ def load_previous_run_manifest(output_path: Path) -> JsonObject | None:
     if not output_path.exists():
         return None
     try:
-        return load_json(output_path).get("run_manifest")
+        previous = load_json(output_path).get("run_manifest")
+        return previous if isinstance(previous, dict) else None
     except (OSError, ValueError):
         return None
 
@@ -166,6 +168,9 @@ def assemble_report(args: argparse.Namespace) -> int:
         (scenario or {}).get("liquidity_groups"),
     )
     output_path = output_dir / args.output_name
+    previous_path = output_path
+    if args.output_name == REPORT_JSON and not output_path.exists():
+        previous_path = run_dir / PREVIOUS_REPORT_FILE
     report = build_report(
         run_dir,
         coinjoin_analysis,
@@ -178,7 +183,8 @@ def assemble_report(args: argparse.Namespace) -> int:
         subset_matching=analysis.get("subset_matching"),
         engine=args.engine,
         images=ReportImages.from_args(args),
-        previous_run_manifest=load_previous_run_manifest(output_path),
+        previous_run_manifest=load_previous_run_manifest(previous_path),
+        blocksci_analysis=args.blocksci_analysis,
         integration_diagnostics=analysis["integration_diagnostics"],
         mode=args.mode,
         network=args.network,

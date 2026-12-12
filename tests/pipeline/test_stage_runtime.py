@@ -194,6 +194,22 @@ def test_report_job_publishes_the_report_and_its_done_marker(job: dict[str, Path
     assert list(job["scratch"].iterdir()) == []
 
 
+def test_report_job_keeps_the_previous_json_separate_from_fresh_outputs(job: dict[str, Path]) -> None:
+    from exporters.artifact_paths import PREVIOUS_REPORT_FILE, REPORT_FILE
+
+    upload_inputs(job, {**REPORT_INPUTS, REPORT_FILE: '{"run_manifest": {"run_id": "run-1"}}'})
+    # Simulate a container which exits successfully without producing a report.
+    # The job must have downloaded the previous JSON and must still fail.
+    staged = job["scratch"] / "coinjoin-run/run-1" / PREVIOUS_REPORT_FILE
+    (job["bin"] / "singularity").write_text(f'#!/bin/sh\ntest -s "{staged}" || exit 6\n')
+    process = start(job, report_script(job))
+    output, _ = process.communicate(timeout=60)
+    assert process.returncode == 1, output
+    assert "Unified S3 report did not produce" in output
+    assert remote(job, ".pbs/unified-report.failed").is_file()
+    assert json.loads(remote(job, REPORT_FILE).read_text())["run_manifest"]["run_id"] == "run-1"
+
+
 def test_report_job_without_an_analyzer_output_publishes_a_failed_marker(job: dict[str, Path]) -> None:
     upload_inputs(job, {name: content for name, content in REPORT_INPUTS.items() if "blocksci" not in name})
     process = start(job, report_script(job))

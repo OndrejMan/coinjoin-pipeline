@@ -5,20 +5,24 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from exporters.artifact_paths import report_input_files
+from exporters.artifact_paths import ANALYSIS_ARTIFACT_FILE, report_input_files
 from exporters.common import (
     JsonObject,
     digest_from_reference,
     file_sha256,
     nested_get,
+    sha256_json,
     to_json_text,
     tree_sha256,
 )
+from exporters.normalization import exported_block_paths
 from exporters.parameters import IMAGE_COMPONENTS, Detector, ReportImages
-from exporters.report_types import ImageFields, RunManifest
+from exporters.report_types import ExportedBlocks, ImageFields, RunManifest
 
 MANIFEST_COMPARE_FIELDS = (
     ("scenario.sha256", ("scenario", "sha256")),
+    ("mode", ("mode",)),
+    ("network", ("network",)),
     ("execution.engine", ("execution", "engine")),
     ("execution.coinjoin_type", ("execution", "coinjoin_type")),
     ("detector", ("detector",)),
@@ -38,12 +42,23 @@ MANIFEST_COMPARE_FIELDS = (
     ("image_digests.sake", ("image_digests", "sake")),
     ("mapping_parameters", ("mapping_parameters",)),
     ("sake_seed", ("sake_seed",)),
+    ("source_trees.exporters_sha256", ("source_trees", "exporters_sha256")),
+    ("exported_blocks", ("exported_blocks",)),
 )
 
 
-def report_input_hashes(run_dir: Path) -> dict[str, str]:
-    """SHA-256 of each report input present in ``run_dir``, keyed by relative path."""
-    return {name: file_sha256(run_dir / name) for name in report_input_files(run_dir)}
+def report_input_hashes(run_dir: Path, blocksci_analysis: Path | None = None) -> dict[str, str]:
+    """Hash the files actually read, using the canonical layout as portable keys."""
+    paths = {name: run_dir / name for name in report_input_files(run_dir)}
+    if blocksci_analysis is not None:
+        paths[ANALYSIS_ARTIFACT_FILE] = run_dir / blocksci_analysis
+    return {name: file_sha256(path) for name, path in paths.items()}
+
+
+def exported_blocks_digest(run_dir: Path) -> ExportedBlocks:
+    """Cover both the exact filenames and bytes read by the exported-block iterator."""
+    hashes = {path.name: file_sha256(path) for path in exported_block_paths(run_dir)}
+    return {"count": len(hashes), "sha256": sha256_json(hashes)}
 
 
 def resolve_manifest_images(
@@ -76,6 +91,7 @@ def build_run_manifest(
     engine: str | None = None,
     images: ReportImages | None = None,
     image_provenance: JsonObject | None = None,
+    blocksci_analysis: Path | None = None,
 ) -> RunManifest:
     exporters_root = Path(__file__).resolve().parent
     coinjoin_type = detector.coinjoin_type
@@ -102,11 +118,11 @@ def build_run_manifest(
         # no commit can be read there; the tree hash names the exact code that produced the
         # report. The emulator is named by its image digest, and the command and the pipeline
         # commit of the launch are in the run's research_manifest.json.
-        # Informational only — nothing branches on it.
         "source_trees": {
             "exporters_sha256": tree_sha256(exporters_root),
         },
-        "inputs": report_input_hashes(run_dir),
+        "inputs": report_input_hashes(run_dir, blocksci_analysis),
+        "exported_blocks": exported_blocks_digest(run_dir),
     }
 
 
@@ -135,8 +151,17 @@ def compare_run_manifests(
             "differences": [],
         }
 
+    fields = list(MANIFEST_COMPARE_FIELDS)
+    previous_inputs = previous_manifest.get("inputs")
+    current_inputs = current_manifest.get("inputs")
+    if isinstance(previous_inputs, dict) and isinstance(current_inputs, dict):
+        for name in sorted(previous_inputs.keys() | current_inputs.keys()):
+            fields.append((f"inputs.{name}", ("inputs", name)))
+    else:
+        fields.append(("inputs", ("inputs",)))
+
     differences = []
-    for label, path in MANIFEST_COMPARE_FIELDS:
+    for label, path in fields:
         previous_value = nested_get(previous_manifest, path)
         current_value = nested_get(current_manifest, path)
         if previous_value != current_value:

@@ -254,6 +254,7 @@ def build_report(
     engine: str | None = None,
     images: ReportImages | None = None,
     previous_run_manifest: JsonObject | None = None,
+    blocksci_analysis: Path | None = None,
     integration_diagnostics: JsonObject | None = None,
     mode: str = "emulator",
     network: str | None = None,
@@ -311,6 +312,7 @@ def build_report(
         engine,
         images,
         image_provenance=image_provenance,
+        blocksci_analysis=blocksci_analysis,
     )
     run_manifest["mode"] = mode
     run_manifest["network"] = network

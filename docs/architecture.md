@@ -524,9 +524,18 @@ and the verified producer-label manifest; a label source that fails verification
 makes the labels unavailable for the whole run instead of partly trusted. The
 BlockSci artifact supplies the detector records, clustering and mix events.
 `report_builder.build_report` compares them per transaction, and
-`markdown_report.py` renders the same document. The report hashes its inputs
-(`artifact_paths.REPORT_INPUT_FILES`), so a later change to any of them marks it
-stale. [Analysis semantics](analysis-semantics.md) defines the labels,
+`markdown_report.py` renders the same document. The report records SHA-256
+for each input and false-positive sidecar, plus a count and aggregate SHA-256
+over the exported blocks.
+
+For a repeat export the PBS job downloads the exact existing report JSON to
+`.pipeline/previous-unified_report.json` on scratch, outside the new output
+directory. A failed transfer fails the job. A first export or an unreadable
+previous manifest has no comparison. The exporter prefers an existing local
+output over the staged copy. Its comparison covers configuration, images,
+inputs, block fingerprint and exporter code. Runs that retain older staged
+exporters keep their original report behavior.
+[Analysis semantics](analysis-semantics.md) defines the labels,
 thresholds and report keys.
 
 All S3 parsers publish `blocksci-parse_data/` as a zstd archive, manifest and

@@ -60,6 +60,24 @@ def test_external_report_records_window_snapshot_and_its_inputs(tmp_path):
     assert DUMPLINGS_SNAPSHOT_FILE in report["run_manifest"]["inputs"]
 
 
+def test_report_compares_the_pbs_copy_then_prefers_the_last_local_report(tmp_path):
+    from exporters.artifact_paths import PREVIOUS_REPORT_FILE, REPORT_FILE
+
+    run = external_run(tmp_path)
+    args = ["--run-dir", str(run), "--mode", "external"]
+    assert report_cli.main(args) == 0
+    previous = run / PREVIOUS_REPORT_FILE
+    previous.parent.mkdir(parents=True, exist_ok=True)
+    (run / REPORT_FILE).rename(previous)
+    write(run / DUMPLINGS_SNAPSHOT_FILE, {"last_processed_height": 850101})
+    assert report_cli.main(args) == 0
+    comparison = json.loads((run / REPORT_FILE).read_text())["run_manifest_comparison"]
+    assert comparison["matches"] is False
+    assert [diff["field"] for diff in comparison["differences"]] == [f"inputs.{DUMPLINGS_SNAPSHOT_FILE}"]
+    assert report_cli.main(args) == 0
+    assert json.loads((run / REPORT_FILE).read_text())["run_manifest_comparison"]["matches"] is True
+
+
 def test_report_replaces_a_previous_report_that_is_not_an_object(tmp_path):
     run = external_run(tmp_path)
     write(run / "coinjoinPipeline_data/unified_report.json", ["not", "a", "report"])

@@ -155,6 +155,11 @@ class SourceTrees(TypedDict):
     exporters_sha256: str | None
 
 
+class ExportedBlocks(TypedDict):
+    count: int
+    sha256: str
+
+
 class _RunManifestFields(TypedDict):
     run_id: str
     scenario: ScenarioIdentity
@@ -172,9 +177,9 @@ class RunManifest(_RunManifestFields, total=False):
     network: str | None
     mapping_parameters: JsonObject | None
     sake_seed: int | None
-    # SHA-256 of each report input by run-relative path; `runs list` compares it to mark
-    # a report stale.
+    # Individual report inputs by run-relative path and the aggregate block fingerprint.
     inputs: dict[str, str]
+    exported_blocks: ExportedBlocks
 
 
 class DetectorParameters(TypedDict):

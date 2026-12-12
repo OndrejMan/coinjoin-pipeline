@@ -231,7 +231,8 @@ Every key is present in every report; one that does not apply is `null`.
 |---|---|
 | `schema_version` | Report schema (`exporters/common.py` `SCHEMA_VERSION`). Schema 3.3 dropped `run_manifest.execution.reproduction_command` and `run_manifest.source_commits`, which no PBS job could fill: the launch's command and pipeline commit are in `research_manifest.json`, the emulator is named by its image digest. |
 | `run` | Run ID, start time, scenario, CoinJoin type, BlockSci minimum input count, mode and network; the other detector parameters are in `run_manifest.detector`. |
-| `run_manifest`, `run_manifest_comparison` | Provenance (images and digests, detector, source commits, exporter tree hash, input hashes) and its diff against the report it replaced. |
+| `run_manifest`, `run_manifest_comparison` | The report compares scenario hash, mode, network, engine, detector, mapping options, images and digests, exporter tree, individual inputs and exported blocks with the previous report. `matches` is null without a previous manifest. |
+| `run_manifest.exported_blocks` | Count and SHA-256 of the compact, sorted JSON map from each exported `block_*.json` filename to the SHA-256 of its bytes. An empty set hashes `{}`. Older reports without this field cannot establish block integrity. |
 | `warnings` | `[{code, message}]`; today only `wasabi_production_threshold_zero_detections`: no Wasabi detections at regtest heights under the production input threshold. |
 | `integration_diagnostics` | Image provenance, chain height and exported-target checks of the BlockSci analysis. |
 | `scenario`, `emulator_data` | The scenario and the producer-label summary and provenance. |

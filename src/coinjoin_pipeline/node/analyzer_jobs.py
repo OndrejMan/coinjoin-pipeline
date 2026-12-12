@@ -23,6 +23,7 @@ from exporters.artifact_paths import (
     EMULATOR_DIR,
     FALSE_CJTXS_FILE,
     MAPPINGS_DIR,
+    PREVIOUS_REPORT_FILE,
     REPORT_DIR,
     REPORT_FILE,
     STAGED_EXPORTERS_DIR,
@@ -46,6 +47,12 @@ def unified_report(stage: Stage) -> None:
         stage.download(name)
     for relative in (ANALYSIS_ARTIFACT_FILE, BASELINE_FILE, f"{STAGED_EXPORTERS_DIR}/worker.py"):
         stage.require_file(relative, f"Unified S3 report requires {relative}")
+    previous = stage.source(REPORT_FILE)
+    if stage.storage.exists(previous):
+        stage.log("downloading the previous report for manifest comparison")
+        destination = stage.work / PREVIOUS_REPORT_FILE
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        stage.storage.copy(previous, str(destination))
     stage.log("assembling JSON and Markdown from precomputed analyzer outputs")
     stage.container(
         CONTAINER_RUNS_ROOT,

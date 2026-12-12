@@ -52,6 +52,8 @@ LABEL_MANIFEST_FILE = EMULATOR_DATA_DIR + "/coinjoin_label_manifest.json"
 ROUND_EVENTS_FILE = EMULATOR_DATA_DIR + "/joinmarket_round_events.json"
 POSTMIX_SPENDS_FILE = EMULATOR_DATA_DIR + "/postmix_spends.json"
 BASELINE_FILE = COINJOIN_ANALYSIS_DIR + "/coinjoin_tx_info.json"
+WALLETS_INFO_FILE = COINJOIN_ANALYSIS_DIR + "/wallets_info.json"
+WALLETS_COINS_FILE = COINJOIN_ANALYSIS_DIR + "/wallets_coins.json"
 FALSE_CJTXS_FILE = COINJOIN_ANALYSIS_DIR + "/false_cjtxs.json"
 # Every false-positive sidecar, including the numbered copies of extra inputs.
 FALSE_CJTXS_GLOB = "false_cjtxs.json*"
@@ -67,6 +69,8 @@ REPORT_MARKDOWN = "unified_report.md"
 LIQUIDITY_DATASET = "liquidity_dataset.json"
 LIQUIDITY_EVENTS_CSV = "liquidity_events.csv"
 REPORT_FILE = REPORT_DIR + "/" + REPORT_JSON
+# PBS stages the last published report outside the directory it must produce afresh.
+PREVIOUS_REPORT_FILE = ".pipeline/previous-" + REPORT_JSON
 EXPORTED_BLOCKS_DIR = EMULATOR_DATA_DIR + "/btc-node"
 #: One exported block below EXPORTED_BLOCKS_DIR: block_<height>.json.
 EXPORTED_BLOCK_GLOB = "block_*.json"
@@ -81,15 +85,16 @@ KUBERNETES_MARKER_DIR = ".k8s"
 INDEX_MANIFEST_COPY = "blocksci-index-manifest.json"
 INDEX_BACKUP_MANIFEST_COPY = "blocksci-index-backup.json"
 
-# Files the unified report is derived from, besides the false-positive
-# sidecars. The report records their SHA-256, so a later change to any of them
-# marks the report stale.
+# Individual report inputs, supplemented by the false-positive sidecars.
+# The manifest records a separate aggregate digest of the exported block files.
 REPORT_INPUT_FILES = (
     SCENARIO_FILE,
     LABEL_MANIFEST_FILE,
     ROUND_EVENTS_FILE,
     POSTMIX_SPENDS_FILE,
     BASELINE_FILE,
+    WALLETS_INFO_FILE,
+    WALLETS_COINS_FILE,
     DUMPLINGS_SNAPSHOT_FILE,
     ANALYSIS_ARTIFACT_FILE,
     MAPPINGS_FILE,

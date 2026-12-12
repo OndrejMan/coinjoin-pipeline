@@ -675,6 +675,7 @@ def render_run_manifest(report: JsonObject) -> list[str]:
     images = manifest.get("images") or {}
     image_digests = manifest.get("image_digests") or {}
     trees = manifest.get("source_trees") or {}
+    blocks = manifest.get("exported_blocks") or {}
     comparison = report.get("run_manifest_comparison") or {}
 
     image_rows = [
@@ -694,6 +695,8 @@ def render_run_manifest(report: JsonObject) -> list[str]:
                 ["detector", json.dumps(detector, sort_keys=True)],
                 *image_rows,
                 ["exporters tree sha256", trees.get("exporters_sha256")],
+                ["exported block files", blocks.get("count")],
+                ["exported blocks sha256", blocks.get("sha256")],
             ],
             key="field",
         ),
