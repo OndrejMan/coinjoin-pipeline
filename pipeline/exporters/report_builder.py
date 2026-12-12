@@ -9,6 +9,7 @@ from exporters.common import (
     SCHEMA_VERSION,
     WASABI2_THRESHOLD_CHANGE_BLOCK,
     JsonObject,
+    compute_optional_rate,
     compute_rate,
     parse_run_started_at,
 )
@@ -158,18 +159,17 @@ def build_summary(
     statuses = Counter(transaction["comparison"]["status"] for transaction in transactions.values())
     detected_count = len(blocksci_records)
     coinjoin_analysis_count = len(coinjoin_analysis)
+    blocksci_coverage = compute_rate(statuses[MATCHED], detected_count, 1.0 if coinjoin_analysis_count == 0 else 0.0)
     summary: JsonObject = {
         "coinjoin_analysis_coinjoins": coinjoin_analysis_count,
         "blocksci_detected_coinjoins": detected_count,
         MATCHED: statuses[MATCHED],
         BLOCKSCI_ONLY: statuses[BLOCKSCI_ONLY],
         MISSED: statuses[MISSED],
-        "blocksci_agreement_rate": compute_rate(
-            statuses[MATCHED],
-            detected_count,
-            1.0 if coinjoin_analysis_count == 0 else 0.0,
-        ),
+        "blocksci_agreement_rate": blocksci_coverage,  # Historical alias.
+        "blocksci_coverage_by_coinjoin_analysis": blocksci_coverage,
         "coinjoin_analysis_coverage_by_blocksci": compute_rate(statuses[MATCHED], coinjoin_analysis_count, 1.0),
+        "txid_jaccard": compute_optional_rate(statuses[MATCHED], len(transactions)),
         "scenario_checks": build_scenario_checks(scenario, coinjoin_analysis, coinjoin_type),
     }
     if emulator_data:

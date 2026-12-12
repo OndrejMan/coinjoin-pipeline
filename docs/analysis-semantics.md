@@ -75,6 +75,18 @@ matrices: `matched_by_both`, `missed_by_blocksci`, and `blocksci_only` compare
 the two detector outputs and do not by themselves establish a true positive,
 false negative, or false positive.
 
+In `summary`, let B be the BlockSci TXIDs, C the effective coinjoin-analysis
+TXIDs and M their intersection. The union includes every TXID either reported.
+
+| Field | Formula | Empty denominator |
+| --- | --- | --- |
+| `blocksci_coverage_by_coinjoin_analysis` (legacy alias `blocksci_agreement_rate`) | size of M / size of B | 1 if both empty, otherwise 0 |
+| `coinjoin_analysis_coverage_by_blocksci` | size of M / size of C | 1 |
+| `txid_jaccard` | size of M / size of the union | null |
+
+A shared TXID counts in M even when the analyzers disagree on a field.
+`divergences.shared_tx_mismatches` reports these differences separately.
+
 The producer logs/events and manifest are run evidence and must be preserved.
 Historical runs without the manifest intentionally produce unavailable metrics
 when re-exported; regenerate them with a rebuilt emulator image rather than

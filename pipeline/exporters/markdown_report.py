@@ -935,7 +935,11 @@ def render_detection_summary(report: JsonObject) -> list[str]:
                     ["matched by both", summary.get("matched_by_both")],
                     ["missed by BlockSci", summary.get("missed_by_blocksci")],
                     ["BlockSci only", summary.get("blocksci_only")],
-                    ["BlockSci agreement rate", summary.get("blocksci_agreement_rate")],
+                    ["TXID Jaccard (intersection / union)", metric_value(summary.get("txid_jaccard"))],
+                    [
+                        "BlockSci coverage by coinjoin-analysis",
+                        summary.get("blocksci_coverage_by_coinjoin_analysis", summary.get("blocksci_agreement_rate")),
+                    ],
                     [
                         "coinjoin-analysis coverage by BlockSci",
                         summary.get("coinjoin_analysis_coverage_by_blocksci"),

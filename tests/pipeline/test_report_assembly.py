@@ -10,7 +10,8 @@ from exporters.comparison import evaluate_cluster_assignments, score_detections
 from exporters.markdown_report import is_disagreement, render_run_manifest
 from exporters.analysis_artifact import SCHEMA_VERSION
 from exporters.parameters import Detector
-from exporters.normalization import iter_exported_blocks
+from exporters.normalization import iter_exported_blocks, normalize_coinjoin_analysis
+from exporters.report_builder import build_report
 
 TXID = "a" * 64
 
@@ -110,6 +111,20 @@ def test_pairwise_f1_with_a_missed_pair():
     score = evaluate_cluster_assignments(data, {"x": "cluster1", "y": "cluster2"})
     assert score["pairwise_precision"] is None
     assert score["pairwise_recall"] == score["pairwise_f1"] == 0
+
+
+def test_txid_jaccard_is_symmetric_and_independent_of_field_mismatches(tmp_path):
+    baseline = normalize_coinjoin_analysis({"coinjoins": {"a": {}, "b": {}}})
+    detected = normalize_coinjoin_analysis({"coinjoins": {"a": {"outputs": {"0": {"value": 5000}}}}})
+    report = build_report(tmp_path, baseline, detected, Detector())
+    summary = report["summary"]
+    assert summary["blocksci_coverage_by_coinjoin_analysis"] == summary["blocksci_agreement_rate"] == 1
+    assert summary["coinjoin_analysis_coverage_by_blocksci"] == 0.5
+    assert summary["txid_jaccard"] == 0.5
+    assert summary["divergence_counts"]["shared_tx_mismatches"] == 1
+    assert build_report(tmp_path, detected, baseline, Detector())["summary"]["txid_jaccard"] == 0.5
+    assert build_report(tmp_path, {}, baseline, Detector())["summary"]["txid_jaccard"] == 0
+    assert build_report(tmp_path, {}, {}, Detector())["summary"]["txid_jaccard"] is None
 
 
 def test_liquidity_disagreement_compares_the_two_events():

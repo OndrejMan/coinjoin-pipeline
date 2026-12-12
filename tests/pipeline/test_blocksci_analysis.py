@@ -256,7 +256,6 @@ def test_report_cli_consumes_artifact_without_blocksci(tmp_path: Path) -> None:
             side_effect=AssertionError("BlockSci must not be queried"),
         ),
         mock.patch.object(report_cli, "build_emulator_data", return_value=None),
-        mock.patch.object(report_cli, "build_report", return_value={"schema_version": "test"}),
     ):
         code = report_cli.main(
             [
@@ -272,7 +271,9 @@ def test_report_cli_consumes_artifact_without_blocksci(tmp_path: Path) -> None:
         )
 
     assert code == 0
-    assert (run_dir / "coinjoinPipeline_data" / "unified_report.json").is_file()
+    report = json.loads((run_dir / "coinjoinPipeline_data" / "unified_report.json").read_text(encoding="utf-8"))
+    assert report["summary"]["txid_jaccard"] is None
+    assert report["summary"]["blocksci_agreement_rate"] == 1.0
 
 
 def test_assert_real_blocksci_accepts_the_real_bindings() -> None:
