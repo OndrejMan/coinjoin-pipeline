@@ -407,7 +407,7 @@ from `pipeline/exporters/artifact_paths.py`.
 | Path | Written by | Content |
 |---|---|---|
 | `research_manifest.json` | host | the launcher record of each invocation; an S3 `full-run` or `emulate` copies it to the prefix |
-| `coinjoin_emulator_data/` | emulation | `scenario.json`; `data/` with the wallet and coordinator logs, `coinjoin_label_manifest.json`, `joinmarket_round_events.json`, `postmix_spends.json` and the exported blocks `btc-node/block_<height>.json` |
+| `coinjoin_emulator_data/` | emulation | `scenario.json`; `data/` with the wallet and coordinator logs, `coinjoin_label_manifest.json`, optional `early_end.json`, `joinmarket_round_events.json`, `postmix_spends.json` and the exported blocks `btc-node/block_<height>.json` |
 | `bitcoin_data/` | emulation (S3 runs) | the emulator's Bitcoin datadir, which the BlockSci parse reads |
 | `coinjoin-analysis_data/` | baseline | `coinjoin_tx_info.json`, the `false_cjtxs.json*` sidecars, `dumplings-snapshot.json` of an external baseline |
 | `coinjoin-analysis-tools_data/` | standalone analyzer operations | one output directory per invocation |

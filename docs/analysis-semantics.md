@@ -233,9 +233,10 @@ Every key is present in every report; one that does not apply is `null`.
 | `run` | Run ID, start time, scenario, CoinJoin type, BlockSci minimum input count, mode and network; the other detector parameters are in `run_manifest.detector`. |
 | `run_manifest`, `run_manifest_comparison` | The report compares scenario hash, mode, network, engine, detector, mapping options, images and digests, exporter tree, individual inputs (including the declared coordinator logs), exported blocks, label availability (`independent_emulator_labels`) and the report option `skip_clustering` with the previous report. `matches` is null without a previous manifest. |
 | `run_manifest.exported_blocks` | Count and SHA-256 of the compact, sorted JSON map from each exported `block_*.json` filename to the SHA-256 of its bytes. An empty set hashes `{}`. Older reports without this field cannot establish block integrity. |
-| `warnings` | `[{code, message}]`; today only `wasabi_production_threshold_zero_detections`: no Wasabi detections at regtest heights under the production input threshold. |
+| `warnings` | `[{code, message}]` includes `wasabi_production_threshold_zero_detections` for zero Wasabi detections under the production threshold at regtest heights and `scenario_incomplete` for an unmet round target. |
 | `integration_diagnostics` | Image provenance, chain height and exported-target checks of the BlockSci analysis. |
 | `scenario`, `emulator_data` | The scenario and the producer-label summary and provenance. |
+| `scenario_completion` | Round target and observed progress, independent of stage success. Null for external runs and scenarios without a positive round target. |
 | `detector_evaluations`, `evaluation_scope` | Confusion matrices of both analyzers against producer labels, and which comparison the metrics stand for; `detector_evaluations.dumplings` when the run has the Dumplings stage. |
 | `clustering_evaluation` | Pairwise precision and recall of BlockSci clusters against wallet ground truth. |
 | `blocksci_subset_matching` | JoinMarket emulator runs only: the deprecated subset-matching scan against coinjoin-analysis and the protocol heuristic, with the transactions its search gave up on. Its confusion matrix is `detector_evaluations.blocksci_subset_matching`. |
@@ -245,6 +246,19 @@ Every key is present in every report; one that does not apply is `null`.
 | `baseline_filter` | The false-positive lists applied to the baseline and the transactions they removed. |
 | `liquidity_evaluation` | Pool liquidity from ground truth, coinjoin-analysis and BlockSci, and fin of large wallets and groups. |
 | `summary`, `divergences`, `transactions` | Counts, the analyzer disagreements and every compared transaction; its `coinjoin_analysis` side has the round's `broadcast_time`, its `blocksci` side the block's `block_time`. |
+
+For a round target, `requested_rounds` comes from the scenario. `completed_rounds` counts
+independently labelled CoinJoins, falling back to the emulator's `data/early_end.json`
+when labels are unavailable. With neither source, the count, `completion_ratio` and
+`complete` are null. The flag means that the target was reached or exceeded.
+`early_end` indicates an explicit emulator record and `reason` is null without a recorded reason.
+A short run adds a `scenario_incomplete` warning even without the record. For the default
+report, the exporter also writes the progress object to `coinjoinPipeline_data/scenario_incomplete.json`
+on short runs so the Lab can flag them from an object listing. A repeat default export that
+confirms completion clears that marker locally and after a successful S3 upload. An unknown
+round count leaves a previous warning in place. The emulator's `early_end.json` stays intact.
+A successful report can therefore cover a partial experiment. Detection recall still uses
+actual labelled transactions. Exclude short runs from analyses requiring the full round horizon.
 
 ## Liquidity evaluation
 

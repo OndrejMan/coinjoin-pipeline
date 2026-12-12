@@ -24,7 +24,7 @@ from exporters.manifest import apply_mapping_provenance, build_run_manifest, com
 from exporters.normalization import baseline_filter_summary
 from exporters.parameters import Detector, ReportImages
 from exporters.report_types import SubsetMatchingAnalysis, TransactionRecord
-from exporters.scenario import build_scenario_checks
+from exporters.scenario import build_scenario_checks, scenario_completion
 from exporters.script_metadata import enrich_records_with_script_metadata, load_exported_block_script_metadata
 
 #: The Dumplings protocol a run's CoinJoins must carry; Dumplings calls JoinMarket-like rounds "other".
@@ -320,6 +320,21 @@ def build_report(
     run_manifest["independent_emulator_labels"] = independent_emulator_labels if mode == "emulator" else None
     run_manifest["skip_clustering"] = skip_clustering
     apply_mapping_provenance(run_manifest, coinjoin_mappings)
+    completion = None
+    warnings = build_warnings(mode, coinjoin_type, min_input_count, blocksci_records, emulator_data)
+    if mode == "emulator":
+        observed = summary.get("emulator_data_coinjoins") if independent_emulator_labels else None
+        completion = scenario_completion(run_dir, scenario, observed)
+        if completion and completion["complete"] is False:
+            warnings.append(
+                {
+                    "code": "scenario_incomplete",
+                    "message": (
+                        f"Only {completion['completed_rounds']} of {completion['requested_rounds']} requested "
+                        "rounds completed. Detection metrics use the observed rounds only."
+                    ),
+                }
+            )
     return {
         "schema_version": SCHEMA_VERSION,
         "run": {
@@ -334,9 +349,10 @@ def build_report(
         },
         "run_manifest": run_manifest,
         "run_manifest_comparison": compare_run_manifests(previous_run_manifest, run_manifest),
-        "warnings": build_warnings(mode, coinjoin_type, min_input_count, blocksci_records, emulator_data),
+        "warnings": warnings,
         "integration_diagnostics": integration_diagnostics,
         "scenario": scenario,
+        "scenario_completion": completion,
         "emulator_data": {
             "schema_version": emulator_data.get("schema_version"),
             "summary": emulator_data.get("summary"),

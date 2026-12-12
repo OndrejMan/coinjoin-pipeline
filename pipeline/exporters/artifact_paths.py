@@ -49,6 +49,7 @@ SCENARIO_FILE = EMULATOR_DIR + "/scenario.json"
 #: The wallet and coordinator logs coinjoin-analysis reads, and the emulator's labels.
 EMULATOR_DATA_DIR = EMULATOR_DIR + "/data"
 LABEL_MANIFEST_FILE = EMULATOR_DATA_DIR + "/coinjoin_label_manifest.json"
+EARLY_END_FILE = EMULATOR_DATA_DIR + "/early_end.json"
 ROUND_EVENTS_FILE = EMULATOR_DATA_DIR + "/joinmarket_round_events.json"
 POSTMIX_SPENDS_FILE = EMULATOR_DATA_DIR + "/postmix_spends.json"
 BASELINE_FILE = COINJOIN_ANALYSIS_DIR + "/coinjoin_tx_info.json"
@@ -65,6 +66,7 @@ ANALYSIS_ARTIFACT_FILE = BLOCKSCI_ANALYSIS_DIR + "/" + ANALYSIS_ARTIFACT_NAME
 MAPPINGS_FILE = MAPPINGS_DIR + "/coinjoin_mappings.json"
 DUMPLINGS_FILE = DUMPLINGS_DIR + "/dumplings_detection.json"
 REPORT_JSON = "unified_report.json"
+SCENARIO_INCOMPLETE = "scenario_incomplete.json"
 REPORT_MARKDOWN = "unified_report.md"
 LIQUIDITY_DATASET = "liquidity_dataset.json"
 LIQUIDITY_EVENTS_CSV = "liquidity_events.csv"
@@ -90,6 +92,7 @@ INDEX_BACKUP_MANIFEST_COPY = "blocksci-index-backup.json"
 REPORT_INPUT_FILES = (
     SCENARIO_FILE,
     LABEL_MANIFEST_FILE,
+    EARLY_END_FILE,
     ROUND_EVENTS_FILE,
     POSTMIX_SPENDS_FILE,
     BASELINE_FILE,

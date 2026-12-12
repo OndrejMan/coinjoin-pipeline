@@ -18,6 +18,7 @@ from exporters.artifact_paths import (
     PREVIOUS_REPORT_FILE,
     REPORT_DIR,
     REPORT_JSON,
+    SCENARIO_INCOMPLETE,
 )
 from exporters.common import (
     JsonObject,
@@ -180,8 +181,8 @@ def assemble_report(args: argparse.Namespace) -> int:
         emulator_data=emulator_data,
         predicted_address_clusters=predicted_address_clusters,
         cluster_export_error=cluster_export_error,
-        subset_matching=analysis.get("subset_matching"),
         skip_clustering=args.skip_clustering,
+        subset_matching=analysis.get("subset_matching"),
         engine=args.engine,
         images=ReportImages.from_args(args),
         previous_run_manifest=load_previous_run_manifest(previous_path),
@@ -204,6 +205,15 @@ def assemble_report(args: argparse.Namespace) -> int:
         markdown_path = output_path.with_suffix(".md")
         save_text(markdown_path, render_report(report))
         print(f"Markdown report saved to {markdown_path}")
+    # The Lab lists this marker without fetching the report. Only confirmed completion
+    # clears an earlier warning, and the emulator's own early_end.json stays untouched.
+    progress = report["scenario_completion"]
+    if args.output_name == REPORT_JSON and progress:
+        marker = output_dir / SCENARIO_INCOMPLETE
+        if progress["complete"] is False:
+            save_json(marker, progress)
+        elif progress["complete"] is True:
+            marker.unlink(missing_ok=True)
     return 0
 
 

@@ -898,6 +898,14 @@ def render_run(report: JsonObject) -> list[str]:
     # Only the selected CoinJoin type's parameters are present.
     detector = (report.get("run_manifest") or {}).get("detector") or {}
     scenario = report.get("scenario") or {}
+    completion = report.get("scenario_completion")
+    progress = []
+    if completion:
+        progress = [
+            ["completed rounds", completion["completed_rounds"]],
+            ["round target reached", completion["complete"]],
+            ["early end reason", completion["reason"]],
+        ]
     return section(
         "Run",
         *key_values(
@@ -909,6 +917,7 @@ def render_run(report: JsonObject) -> list[str]:
                 ["run time", run.get("started_at")],
                 ["scenario", run.get("scenario_name")],
                 ["scenario rounds", scenario.get("rounds")],
+                *progress,
                 ["scenario blocks", scenario.get("blocks")],
                 ["scenario wallets", scenario.get("wallet_count")],
                 ["coinjoin type", run.get("coinjoin_type")],

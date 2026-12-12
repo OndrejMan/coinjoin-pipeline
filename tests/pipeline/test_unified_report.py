@@ -465,6 +465,7 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertEqual(report["run"]["mode"], "external")
         self.assertEqual(report["run"]["network"], "bitcoin")
         self.assertEqual(report["evaluation_scope"], "baseline_agreement_only")
+        self.assertIsNone(report["scenario_completion"])
         self.assertNotIn("detection_confusion_matrix", report)
         self.assertIsNone(report["detector_evaluations"])
         markdown = render_report(report)
@@ -640,6 +641,66 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertTrue(comparison["available"])
         self.assertFalse(comparison["matches"])
         self.assertEqual(comparison["differences"][0]["field"], "scenario.sha256")
+
+    def test_short_scenario_keeps_detection_metrics_and_records_the_early_end(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir = Path(tmpdir)
+            marker = "coinjoin_emulator_data/data/early_end.json"
+            save_json(run_dir / marker, {"rounds_planned": 2, "rounds_completed": 1, "reason": "round_stall"})
+            report = build_report(
+                run_dir,
+                normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
+                blocksci_fixture(),
+                Detector("wasabi2"),
+                {**scenario_fixture(), "rounds": 2},
+                emulator_data=emulator_data_fixture(),
+            )
+        self.assertEqual(
+            report["scenario_completion"],
+            {
+                "requested_rounds": 2,
+                "completed_rounds": 1,
+                "completion_ratio": 0.5,
+                "complete": False,
+                "early_end": True,
+                "reason": "round_stall",
+            },
+        )
+        self.assertIn(marker, report["run_manifest"]["inputs"])
+        self.assertEqual(report["detector_evaluations"]["blocksci"]["recall"], 1.0)
+        self.assertEqual(report["warnings"][-1]["code"], "scenario_incomplete")
+        markdown = render_report(report)
+        self.assertIn("Only 1 of 2 requested rounds completed", markdown)
+        self.assertIn("round_stall", markdown)
+
+    def test_round_target_uses_only_producer_evidence(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir = Path(tmpdir)
+
+            def progress(rounds, data):
+                return build_report(
+                    run_dir,
+                    normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
+                    blocksci_fixture(),
+                    Detector("wasabi2"),
+                    {**scenario_fixture(), "rounds": rounds},
+                    emulator_data=data,
+                )["scenario_completion"]
+
+            data = emulator_data_fixture()
+            self.assertIsNone(progress(0, data))
+            self.assertTrue(progress(1, data)["complete"])
+            short = progress(2, data)
+            self.assertFalse(short["complete"])
+            self.assertFalse(short["early_end"])
+            self.assertIsNone(short["reason"])
+            data["label_provenance"]["independent"] = False
+            self.assertIsNone(progress(2, data)["complete"])
+            save_json(
+                run_dir / "coinjoin_emulator_data/data/early_end.json",
+                {"rounds_planned": 2, "rounds_completed": 0, "reason": "round_stall"},
+            )
+            self.assertEqual(progress(2, data)["completed_rounds"], 0)
 
     def test_build_report_exact_match(self):
         with tempfile.TemporaryDirectory() as tmpdir:

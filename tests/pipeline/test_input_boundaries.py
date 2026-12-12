@@ -51,6 +51,35 @@ def test_worker_really_assembles_report_from_path_object(tmp_path):
     assert worker.main(["report", "--run-dir", str(run)]) == 0
     assert (run / "coinjoinPipeline_data/unified_report.json").is_file()
     assert (run / "coinjoinPipeline_data/unified_report.md").is_file()
+    assert not (run / "coinjoinPipeline_data/scenario_incomplete.json").exists()
+
+
+def test_short_run_publishes_progress_for_the_lab_without_an_early_end_record(tmp_path):
+    run = tmp_path / "short"
+    report_inputs(run)
+    (run / "coinjoin_emulator_data/scenario.json").write_text('{"name": "short", "rounds": 20}')
+    data = {"label_provenance": {"independent": True}, "summary": {"coinjoin_transactions": 13}}
+    with mock.patch.object(report_cli, "build_emulator_data", return_value=data):
+        assert worker.main(["report", "--run-dir", str(run)]) == 0
+    directory = run / "coinjoinPipeline_data"
+    progress = json.loads((directory / "scenario_incomplete.json").read_text())
+    assert progress == json.loads((directory / "unified_report.json").read_text())["scenario_completion"]
+    assert progress["complete"] is False
+    assert progress["completion_ratio"] == 0.65
+    assert progress["reason"] is None
+
+    # A report without producer evidence must not turn a short run into a completed one.
+    assert worker.main(["report", "--run-dir", str(run)]) == 0
+    marker = directory / "scenario_incomplete.json"
+    assert json.loads(marker.read_text()) == progress
+    assert json.loads((directory / "unified_report.json").read_text())["scenario_completion"]["complete"] is None
+    data["summary"]["coinjoin_transactions"] = 20
+    with mock.patch.object(report_cli, "build_emulator_data", return_value=data):
+        assert report_cli.main(["--run-dir", str(run), "--output-name", "custom.json"]) == 0
+        assert marker.exists()
+        assert worker.main(["report", "--run-dir", str(run)]) == 0
+    assert json.loads((directory / "unified_report.json").read_text())["scenario_completion"]["complete"] is True
+    assert not marker.exists()
 
 
 def test_report_accepts_relative_runs_root(tmp_path, monkeypatch):

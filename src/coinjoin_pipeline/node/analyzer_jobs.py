@@ -26,6 +26,7 @@ from exporters.artifact_paths import (
     PREVIOUS_REPORT_FILE,
     REPORT_DIR,
     REPORT_FILE,
+    SCENARIO_INCOMPLETE,
     STAGED_EXPORTERS_DIR,
 )
 
@@ -64,7 +65,19 @@ def unified_report(stage: Stage) -> None:
     )
     stage.require_file(REPORT_FILE, f"Unified S3 report did not produce {REPORT_FILE}")
     stage.upload(stage.work / REPORT_DIR, REPORT_DIR)
+    clear_completed_warning(stage)
     stage.log("report upload complete")
+
+
+def clear_completed_warning(stage: Stage) -> None:
+    """A repeat upload merges into S3. Retire only the derived marker of a now complete run."""
+    relative = f"{REPORT_DIR}/{SCENARIO_INCOMPLETE}"
+    uri = f"{stage.output_prefix}/{relative}"
+    if (stage.work / relative).exists() or not stage.storage.exists(uri):
+        return
+    progress = json.loads((stage.work / REPORT_FILE).read_bytes()).get("scenario_completion")
+    if progress and progress.get("complete") is True and not stage.storage.remove(uri):
+        raise StageFailure(f"could not clear the stale scenario warning at {uri}")
 
 
 def coinjoin_analysis(stage: Stage) -> None:

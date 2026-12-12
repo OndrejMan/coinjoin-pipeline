@@ -4,9 +4,37 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exporters.artifact_paths import SCENARIO_FILE
+from exporters.artifact_paths import EARLY_END_FILE, SCENARIO_FILE
 from exporters.common import JsonObject, coerce_sats, load_json, sha256_json, wallet_names
 from exporters.report_types import TransactionRecord
+
+
+def scenario_completion(run_dir: Path, scenario: JsonObject | None, observed: int | None) -> JsonObject | None:
+    """Compare the round target with producer evidence, never with either analyzer's detections."""
+    requested = (scenario or {}).get("rounds")
+    if not isinstance(requested, int) or isinstance(requested, bool) or requested <= 0:
+        return None  # Zero means no round limit.
+    path = run_dir / EARLY_END_FILE
+    marker = load_json(path) if path.is_file() else None
+    if marker is not None:
+        recorded = marker.get("rounds_completed")
+        if (
+            marker.get("rounds_planned") != requested
+            or not isinstance(recorded, int)
+            or isinstance(recorded, bool)
+            or recorded < 0
+        ):
+            raise ValueError(f"Invalid round counts in {EARLY_END_FILE} for this scenario")
+        if observed is None:
+            observed = recorded
+    return {
+        "requested_rounds": requested,
+        "completed_rounds": observed,
+        "completion_ratio": round(observed / requested, 6) if observed is not None else None,
+        "complete": observed >= requested if observed is not None else None,
+        "early_end": marker is not None,
+        "reason": marker.get("reason") if marker is not None else None,
+    }
 
 
 def wallet_name(index: int) -> str:

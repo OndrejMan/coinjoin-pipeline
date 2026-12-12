@@ -28,6 +28,8 @@ def run_layout() -> dict[str, object]:
         "$comment": GENERATED_NOTE,
         "runId": {"pattern": RUN_ID_RE.pattern, "maxLength": RUN_ID_MAX_LENGTH},
         "markers": [paths.KUBERNETES_MARKER_DIR, paths.PBS_MARKER_DIR],
+        "earlyEnd": paths.EARLY_END_FILE,
+        "scenarioIncomplete": f"{paths.REPORT_DIR}/{paths.SCENARIO_INCOMPLETE}",
         "files": {
             "dataset": f"{paths.REPORT_DIR}/{paths.LIQUIDITY_DATASET}",
             "scenario": paths.SCENARIO_FILE,

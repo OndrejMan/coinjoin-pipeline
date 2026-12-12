@@ -194,6 +194,27 @@ def test_report_job_publishes_the_report_and_its_done_marker(job: dict[str, Path
     assert list(job["scratch"].iterdir()) == []
 
 
+@pytest.mark.parametrize("complete", [True, False, None])
+def test_repeat_report_upload_clears_only_a_resolved_scenario_warning(job: dict[str, Path], complete) -> None:
+    from exporters.artifact_paths import EARLY_END_FILE, REPORT_DIR, REPORT_FILE, SCENARIO_INCOMPLETE
+
+    marker = f"{REPORT_DIR}/{SCENARIO_INCOMPLETE}"
+    other = f"{REPORT_DIR}/other.json"
+    upload_inputs(job, {**REPORT_INPUTS, REPORT_FILE: "{}", marker: "short", EARLY_END_FILE: "source", other: "keep"})
+    report = json.dumps({"scenario_completion": {"complete": complete}})
+    output = job["scratch"] / "coinjoin-run/run-1" / REPORT_FILE
+    (job["bin"] / "singularity").write_text(
+        f'#!/bin/sh\nmkdir -p "{output.parent}"\necho \'{report}\' > "{output}"\n'
+    )
+    process = start(job, report_script(job))
+    log, _ = process.communicate(timeout=60)
+    assert process.returncode == 0, log
+    assert remote(job, marker).exists() is (complete is not True)
+    assert remote(job, EARLY_END_FILE).read_text() == "source"
+    assert remote(job, other).read_text() == "keep"
+    assert json.loads(remote(job, REPORT_FILE).read_text())["scenario_completion"]["complete"] is complete
+
+
 def test_report_job_keeps_the_previous_json_separate_from_fresh_outputs(job: dict[str, Path]) -> None:
     from exporters.artifact_paths import PREVIOUS_REPORT_FILE, REPORT_FILE
 
