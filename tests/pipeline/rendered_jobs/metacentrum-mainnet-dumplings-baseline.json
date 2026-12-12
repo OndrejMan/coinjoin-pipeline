@@ -45,8 +45,7 @@
       "coinjoin_pipeline/node/blocksci_jobs.py",
       "coinjoin_pipeline/node/blocksci_analysis_jobs.py",
       "coinjoin_pipeline/node/stage_runtime.py",
-      "coinjoin_pipeline/node/explorer_output.py",
-      "coinjoin_pipeline/node/fin_windows.py"
+      "coinjoin_pipeline/node/explorer_output.py"
     ]
   }
 }

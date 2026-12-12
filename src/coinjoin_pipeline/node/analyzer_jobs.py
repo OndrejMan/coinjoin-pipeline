@@ -266,8 +266,7 @@ def explore(stage: Stage, copy: DumplingsCopy, prefix: str, page: bool) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     stop = parse_protocols(stage, copy, logs, explorer_output.PARSE_STEPS)
     height = snapshot["last_processed_height"]
-    html = html_fins = None
-    fin_windows: dict = {}
+    html = None
     if page:
         started = time.monotonic()
         explorer_output.stage_for_explorer(scanner, work / "explorer-staging")
@@ -281,20 +280,8 @@ def explore(stage: Stage, copy: DumplingsCopy, prefix: str, page: bool) -> None:
         )
         html = work / "explorer-html"
         stage.log(f"Explorer page took {time.monotonic() - started:.0f} s")
-        # The same pages again with the fin detector's windows as Explorer's saved selections.
-        fin_windows = explorer_output.write_fin_selections(work / "explorer-staging", scanner, height)
-        stage.singularity(
-            f'python3 -c "{EXPORT_PAGE.replace("explorer-html", "explorer-html-fins")}" '
-            f'{int(stage.settings["ncpus"])}',
-            binds=(*binds, f"{shipped}:/explorer:ro"),
-            environment=environment,
-            cleanenv=True,
-            log=logs / "explorer-page-fins.log",
-        )
-        html_fins = work / "explorer-html-fins"
-        stage.log(f"Explorer page with fin windows: {json.dumps(fin_windows['windows'])}")
     out = stage.scratch / "explorer-out"
-    explorer_output.build_output(scanner, out, height, html, html_fins)
+    explorer_output.build_output(scanner, out, html)
     current = explorer_output.files(out)
     manifest_uri = prefix + "/manifest.json"
     previous = stage.storage.cat_json(manifest_uri) if stage.storage.exists(manifest_uri) else {}
@@ -318,7 +305,6 @@ def explore(stage: Stage, copy: DumplingsCopy, prefix: str, page: bool) -> None:
         "inputs": explorer_output.scanner_inputs(scanner),
         "interval_stop_date": stop,
         "coordinators": explorer_output.coordinators(scanner),
-        "fin_windows": fin_windows,
         "uploaded": len(upload),
         "deleted": len(deletions),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

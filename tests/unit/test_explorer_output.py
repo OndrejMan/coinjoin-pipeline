@@ -75,6 +75,64 @@ def test_a_spend_after_the_last_coinjoin_stays_on_the_last_sample() -> None:
     assert explorer_output.curves(rows)["spend"] == [0, 6]
 
 
+def test_coordinator_remixes_change_pool_curves_and_explorer_but_keep_protocol_events(tmp_path: Path) -> None:
+    scanner, staging, out = tmp_path / "Scanner", tmp_path / "staging", tmp_path / "out"
+    zk, kruw = scanner / "wasabi2_zksnacks", scanner / "wasabi2_kruw"
+    a = tx("2025-03-31 23:00:00.000", enter=100, outputs=(70, 30))
+    a["outputs"]["0"].update(coordinator_event_type="MIX_REMIX_TO_OTHER_COORDINATOR",
+                             to_coordinator="kruw", burn_time=7200)
+    b = tx("2025-04-01 01:00:00.000")
+    b["inputs"]["0"] = {"mix_event_type": "MIX_REMIX", "value": 70,
+                        "coordinator_event_type": "MIX_REMIX_FROM_OTHER_COORDINATOR", "from_coordinator": "zksnacks"}
+    write_month(zk, MARCH, {"a": a})
+    write_month(zk, APRIL, {"before": tx("2025-04-01 00:00:00.000"), "after": tx("2025-04-01 02:00:00.000")})
+    write_month(kruw, APRIL, {"b": b})
+    summary = {"from_others": 0, "to_others": 70, "by_coordinator": {"kruw": {"from": 0, "to": 70}}}
+    (zk / "coordinator_flows.json").write_text(json.dumps(summary))
+
+    explorer_output.stage_for_explorer(scanner, staging)
+    explorer_output.build_output(scanner, out, None)
+
+    def exported(name: str) -> list[dict]:
+        return json.loads(gzip.decompress((out / "flows" / f"{name}.json.gz").read_bytes()))["rows"]
+
+    assert exported(zk.name)[0]["leaves"] == [[70, 7200]]
+    assert exported(kruw.name)[0]["enter"] == exported(kruw.name)[0]["inflow"] == 70
+    assert json.loads((out / "data" / zk.name / "coordinator_flows.json").read_text()) == summary
+    for pool, month, txid, original, side, event in (
+        (zk, MARCH, "a", a, "outputs", "MIX_LEAVE"),
+        (kruw, APRIL, "b", b, "inputs", "MIX_ENTER"),
+    ):
+        staged = staging / pool.name
+        projected = json.loads((staged / month / "coinjoin_tx_info.json").read_text())["coinjoins"][txid]
+        assert projected[side]["0"] == {**original[side]["0"], "mix_event_type": event}
+        raw = out / "data" / pool.name / month / "coinjoin_tx_info.json.gz"
+        assert json.loads(gzip.decompress(raw.read_bytes()))["coinjoins"][txid] == original
+
+
+def test_curve_and_explorer_agree_on_transfers_friends_and_internal_remixes(tmp_path: Path) -> None:
+    scanner, staging = tmp_path / "Scanner", tmp_path / "staging"
+    pool = scanner / "wasabi2_kruw"
+    row = tx("2025-03-07 10:00:00.000", enter=10, leaves=((5, 0),), outputs=(7, 100))
+    row["inputs"].update({
+        "1": {"value": 20, "mix_event_type": "MIX_REMIX", "coordinator_event_type": "MIX_REMIX_FROM_OTHER_COORDINATOR"},
+        "2": {"value": 3, "mix_event_type": "MIX_REMIX_FRIENDS"},
+        "3": {"value": 4, "mix_event_type": "MIX_REMIX_FRIENDS_WW1"},
+        "4": {"value": 100, "mix_event_type": "MIX_REMIX"},
+    })
+    row["outputs"]["1"].update(coordinator_event_type="MIX_REMIX_TO_OTHER_COORDINATOR", burn_time=0)
+    write_month(pool, MARCH, {"mixed": row})
+    explorer_output.stage_for_explorer(scanner, staging)
+
+    # 10 fresh + 20 transferred + 7 from friends, minus 5 leaving and 7 transferred.
+    for directory in (pool, staging / pool.name):
+        rows = explorer_output.coordinator_rows(directory)
+        assert rows[0]["inflow"] == 37
+        assert explorer_output.curves(rows)["created"] == [0, 25]
+        assert rows[0]["enter"] == 30
+        assert rows[0]["leaves"] == [(5, 0), (7, 0)]
+
+
 def test_staging_numbers_non_wasabi2_coinjoins_chronologically(scanner: Path, tmp_path: Path) -> None:
     staging = tmp_path / "staged"
     explorer_output.stage_for_explorer(scanner, staging)
@@ -93,36 +151,44 @@ def test_gzip_is_deterministic(tmp_path: Path) -> None:
     assert gzip.decompress((tmp_path / "one.gz").read_bytes()) == b'{"x": 1}'
 
 
-def test_output_holds_months_curves_and_baselines(scanner: Path, tmp_path: Path) -> None:
+def test_output_holds_months_flows_and_baselines(scanner: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
-    explorer_output.build_output(scanner, out, 886000, None)
+    explorer_output.build_output(scanner, out, None)
     names = set(explorer_output.files(out))
     assert f"data/wasabi2_opencoordinator/{MARCH}/coinjoin_tx_info.json.gz" in names
     assert "data/wasabi2_opencoordinator/false_cjtxs.json" in names
     assert "baseline/wasabi2/coinjoin_tx_info.json.gz" in names
-    spend = json.loads(gzip.decompress((out / "curves/wasabi2_opencoordinator.spend.json.gz").read_bytes()))
-    assert spend["schema_version"] == "fin-liquidity-1.0"
-    assert spend["publicCurve"]["values"] == [0, 500, 500, 350]
-    assert spend["publicCurve"]["txids"] == [None, "a", "b", "c"]
-    assert spend["provenance"]["height"] == 886000
+    flows = json.loads(gzip.decompress((out / "flows/wasabi2_opencoordinator.json.gz").read_bytes()))
+    assert flows["schema_version"] == "coinjoin-flows-1.0"
+    assert flows["months"] == [MARCH, APRIL]
+    assert [(r["txid"], r["month"], r["position"]) for r in flows["rows"]] == [("a", 0, 1), ("b", 0, 0), ("c", 1, 0)]
+    assert flows["rows"][0]["leaves"] == [[200, 7200.0]]
+    assert flows["rows"][1]["qt"] == 5
+    assert not (out / "curves").exists()
+
+
+def test_flow_export_keeps_missing_and_negative_ages_and_empty_months(scanner: Path) -> None:
+    pool = scanner / "wasabi2_opencoordinator"
+    write_month(pool, MARCH, {})
+    write_month(pool, APRIL, {"a": tx("2025-04-04 10:00:00.000", leaves=((1, None), (2, "-3.0")))})
+    document = explorer_output.flow_document(pool)
+    assert document["months"] == [MARCH, APRIL]
+    assert document["rows"][0]["month"] == 1
+    assert document["rows"][0]["leaves"] == [(1, None), (2, -3.0)]
 
 
 def test_output_holds_the_static_site_of_every_coordinator(scanner: Path, tmp_path: Path) -> None:
-    html, html_fins = tmp_path / "explorer-html", tmp_path / "explorer-html-fins"
-    for directory, selections in ((html, 0), (html_fins, 2)):
-        (directory / "data/wasabi2_opencoordinator/images").mkdir(parents=True)
-        (directory / "data/catalog.json").write_text(json.dumps({"selections": selections}))
-        (directory / f"data/wasabi2_opencoordinator/{MARCH}.json").write_text('{"v": 1}')
-        (directory / "data/wasabi2_opencoordinator/images/x.png").write_bytes(b"png")
+    html = tmp_path / "explorer-html"
+    (html / "data/wasabi2_opencoordinator/images").mkdir(parents=True)
+    (html / "data/catalog.json").write_text("{}")
+    (html / f"data/wasabi2_opencoordinator/{MARCH}.json").write_text('{"v": 1}')
+    (html / "data/wasabi2_opencoordinator/images/x.png").write_bytes(b"png")
     out = tmp_path / "out"
-    explorer_output.build_output(scanner, out, 886000, html, html_fins)
+    explorer_output.build_output(scanner, out, html)
     names = set(explorer_output.files(out))
     assert f"all/data/wasabi2_opencoordinator/{MARCH}.json.gz" in names
-    assert {"all/catalog.json.gz", "all-fins/catalog.json.gz"} <= names
-    # Each month once; the variants differ only in their catalog's saved selections.
-    assert not any(name.startswith("all-fins/data/") or name.endswith(".png.gz") for name in names)
-    fins = json.loads(gzip.decompress((out / "all-fins/catalog.json.gz").read_bytes()))
-    assert fins == {"selections": 2}
+    assert "all/catalog.json.gz" in names
+    assert not any(name.startswith("all-fins/") or name.endswith(".png.gz") for name in names)
 
 
 def test_changes_upload_only_new_content() -> None:
@@ -156,41 +222,46 @@ def test_prepare_scanner_puts_curated_inputs_where_coinjoin_analysis_reads_them(
     assert not (scanner / "Wasabi2CoinJoins.txt.json").exists()
 
 
-def test_detector_windows_become_explorer_selections_across_months(tmp_path: Path) -> None:
-    from coinjoin_pipeline.node.fin_windows import Window
+def test_wasabi_filters_reach_late_created_pools_curves_and_explorer(tmp_path: Path) -> None:
+    scanner, curated = tmp_path / "Scanner", tmp_path / "curated"
+    staging, out = tmp_path / "staging", tmp_path / "out"
+    scanner.mkdir()
+    (curated / "wasabi2").mkdir(parents=True)
+    (curated / "wasabi2" / "txid_coord.json").write_text("{}")
+    shared = {"manual": ["protocol"], "stdenom_rbf_notap_onechange": ["candidate"]}
+    (curated / "wasabi2" / "false_cjtxs.json").write_text(json.dumps(shared))
+    explorer_output.prepare_scanner(scanner, curated)
+    (scanner / "wasabi2_others" / "false_cjtxs.json.extra").write_text('{"manual":["other"]}')
+    zk, kruw = scanner / "wasabi2_zksnacks", scanner / "wasabi2_kruw"
+    candidate = scanner / "wasabi2_unknown_stdenom_rbf_notap_onechange"
+    assert not zk.exists()
+    row = tx("2025-03-07 10:00:00.000", enter=100)
+    write_month(zk, MARCH, dict.fromkeys(["protocol", "other", "kept"], row))
+    write_month(kruw, MARCH, dict.fromkeys(["local", "supplement", "second"], row))
+    (kruw / "false_cjtxs.json").write_text('{"manual":["local","protocol"]}')
+    (kruw / "false_cjtxs.json.extra").write_text('{"manual":["supplement"]}')
+    write_month(candidate, MARCH, {"candidate": row, "protocol": row})
+    (candidate / "false_cjtxs.json").write_text('{"manual":["protocol"]}')
 
-    ordered = [(MARCH, ["a", "b"]), (APRIL, ["c", "d"])]
-    places = explorer_output.month_places(ordered)
-    setting = explorer_output.FIN_SETTINGS[0]
-    # Samples 0..4 are [empty, a, b, c, d]; the window from sample 1 to 3 holds b and c.
-    record = explorer_output.window_record("pool", setting, Window(1, 2, 3, 10**8, 10**8, True),
-                                           [None, "a", "b", "c", "d"], ordered, places)
-    assert record["month"] == MARCH and (record["first_txid"], record["last_txid"]) == ("b", "c")
-    assert [(s["month"], s["start_index"], s["end_index"]) for s in record["month_segments"]] == [
-        (MARCH, 1, 1), (APRIL, 0, 0)]
-    assert record["num_coinjoins"] == 2 and record["annotation_type"] == "interval"
-    again = explorer_output.window_record("pool", setting, Window(1, 2, 3, 10**8, 10**8, True),
-                                          [None, "a", "b", "c", "d"], ordered, places)
-    assert again["id"] == record["id"]
-    assert "mix_enter_sats" not in record
+    explorer_output.stage_for_explorer(scanner, staging)
+    explorer_output.build_output(scanner, out, None)
 
-
-def test_detector_windows_carry_the_fresh_and_leaving_bitcoin_of_their_coinjoins(scanner: Path) -> None:
-    from coinjoin_pipeline.node.fin_windows import Window
-
-    flows: dict = {}
-    ordered = explorer_output.explorer_months(scanner / "wasabi2_opencoordinator", flows)
-    places = explorer_output.month_places(ordered)
-    txids = [None] + [txid for _, month in ordered for txid in month]
-    window = Window(0, 1, len(txids) - 1, 10**8, 10**8, True)
-    record = explorer_output.window_record("pool", explorer_output.FIN_SETTINGS[0], window, txids, ordered, places, flows)
-    selected = [flows[txid] for txid in txids[1:]]
-    assert record["mix_enter_sats"] == sum(item[0] for item in selected) > 0
-    assert record["mix_leave_sats"] == sum(item[1] for item in selected)
-    assert record["liquidity_before_sats"] == 0
-    assert record["liquidity_after_sats"] == selected[-1][3]
-    # Each coinjoin continues from the liquidity the previous one left, across months.
-    assert all(earlier[3] == later[2] for earlier, later in zip(selected, selected[1:]))
+    for pool, kept, excluded in (
+        (zk, "kept", {"protocol", "other", "candidate"}),
+        (kruw, "second", {"protocol", "other", "candidate", "local", "supplement"}),
+        (candidate, "candidate", {"protocol"}),
+    ):
+        assert [row["txid"] for row in explorer_output.coordinator_rows(pool)] == [kept]
+        assert [row["txid"] for row in explorer_output.coordinator_rows(staging / pool.name)] == [kept]
+        for folder in (staging / pool.name, out / "data" / pool.name):
+            groups = json.loads((folder / "false_cjtxs.json").read_text())
+            assert {txid for group in groups.values() for txid in group} == excluded
+            assert len(groups["manual"]) == len(set(groups["manual"]))
+        path = out / "flows" / f"{pool.name}.json.gz"
+        rows = json.loads(gzip.decompress(path.read_bytes()))["rows"]
+        assert [(row["txid"], row["inflow"]) for row in rows] == [(kept, 100)]
+    assert not (zk / "false_cjtxs.json").exists()
+    assert json.loads((kruw / "false_cjtxs.json").read_text()) == {"manual": ["local", "protocol"]}
 
 
 def test_intervals_end_at_the_newest_coinjoin_of_the_dumplings_files(tmp_path: Path) -> None:
@@ -205,7 +276,6 @@ def test_intervals_end_at_the_newest_coinjoin_of_the_dumplings_files(tmp_path: P
     assert explorer_output.stop_date(tmp_path / "missing") is None
 
 
-def test_explorer_order_skips_false_positives_and_sorts_by_relative_order(scanner: Path) -> None:
-    ordered = explorer_output.explorer_months(scanner / "wasabi2_opencoordinator")
-    assert ordered == [(MARCH, ["b", "a"]), (APRIL, ["c"])]
-
+def test_non_wasabi_explorer_order_follows_block_time(scanner: Path) -> None:
+    rows = explorer_output.flow_document(scanner / "whirlpool_5M")["rows"]
+    assert [(row["txid"], row["position"]) for row in rows] == [("early", 0), ("late", 1)]

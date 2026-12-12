@@ -1,5 +1,5 @@
 """The explorer side of the mainnet Dumplings baseline: coinjoin-analysis output for CoinJoin
-Explorer, the fin detector's liquidity curves and the manifest of the incremental upload.
+Explorer, compact per-transaction flows and the manifest of the incremental upload.
 
 ``analyzer_jobs.dumplings_baseline`` runs coinjoin-analysis in its image and calls these functions
 on the PBS node. Standard library only and Python 3.8 syntax, like every module a stage job ships.
@@ -8,7 +8,6 @@ on the PBS node. Standard library only and Python 3.8 syntax, like every module 
 from __future__ import annotations
 
 import bisect
-import uuid
 import gzip
 import hashlib
 import json
@@ -54,24 +53,14 @@ BASELINES = ("wasabi2", "joinmarket_all")
 RELATIVE_ORDER_POOLS = re.compile(r"wasabi2(_.*)?")
 MONTH = re.compile(r"\d{4}-\d{2}-01 00-00-00--\d{4}-\d{2}-01 00-00-00_unknown-static-100-1utxo")
 FRIENDS = ("MIX_REMIX_FRIENDS", "MIX_REMIX_FRIENDS_WW1")
-# The fin-detector windows baked into the second page, chosen before any mainnet run: the
-# Lab's default height with the percentage of protocol v3 that removed every false window.
-class FinSetting(NamedTuple):
-    basis: str
-    height: int
-    percent: float
-    start_rule: str
-
-
-FIN_SETTINGS = (
-    FinSetting("created", 50_000_000, 15, "strongest-jump"),
-    FinSetting("spend", 50_000_000, 15, "strongest-jump"),
-)
-SELECTIONS_FILE = "cj_selection.json"
+POOL_EVENTS = {
+    "MIX_REMIX_FROM_OTHER_COORDINATOR": "MIX_ENTER",
+    "MIX_REMIX_TO_OTHER_COORDINATOR": "MIX_LEAVE",
+}
+FLOW_SCHEMA = "coinjoin-flows-1.0"
 CURVE_SCHEMA = "fin-liquidity-1.0"
 PAGE_PREFIX = "coinjoin-explorer-offline__"
 ALL_DIR = "all"
-ALL_FINS_DIR = "all-fins"
 MANIFEST_SCHEMA = "mainnet-explorer-1.0"
 
 
@@ -97,7 +86,7 @@ def gzip_file(source: Path, target: Path) -> None:
 
 def gzip_json(value: object, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
+    data = json.dumps(value, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
     with target.open("wb") as handle:
         with gzip.GzipFile(filename="", mode="wb", compresslevel=6, fileobj=handle, mtime=0) as packed:
             packed.write(data)
@@ -177,44 +166,133 @@ def coordinators(scanner: Path) -> list[str]:
     return sorted(path.name for path in scanner.iterdir() if path.is_dir() and months(path))
 
 
+def false_positive_files(coordinator: Path) -> list[Path]:
+    """Resolve the filters used for rows, Explorer's private copy and the exported months."""
+    # The candidate pool has its own filter with the investigated category removed.
+    if not coordinator.name.startswith("wasabi2_") or coordinator.name == "wasabi2_unknown_stdenom_rbf_notap_onechange":
+        path = coordinator / "false_cjtxs.json"
+        return [path] if path.is_file() else []
+
+    scanner = coordinator.parent
+    paths = []
+    for folder in dict.fromkeys((scanner / "wasabi2", scanner / "wasabi2_others", coordinator)):
+        base = folder / "false_cjtxs.json"
+        if base.is_file():
+            paths.append(base)
+            paths.extend(folder.glob("false_cjtxs.json.*"))
+    return paths
+
+
+def false_positive_groups(paths: list[Path]) -> dict[str, set[str]]:
+    groups: dict[str, set[str]] = {}
+    for path in paths:
+        for reason, txids in json.loads(path.read_text()).items():
+            groups.setdefault(reason, set()).update(txids)
+    return groups
+
+
 def false_positives(coordinator: Path) -> set[str]:
-    path = coordinator / "false_cjtxs.json"
-    if not path.is_file():
-        return set()
-    return {txid for group in json.loads(path.read_text()).values() for txid in group}
+    groups = false_positive_groups(false_positive_files(coordinator))
+    return {txid for group in groups.values() for txid in group}
+
+
+def export_false_positives(source: Path, target: Path) -> None:
+    """Explorer reads one canonical file per pool, including when run outside the Scanner tree."""
+    paths = false_positive_files(source)
+    if len(paths) == 1:
+        shutil.copyfile(paths[0], target / "false_cjtxs.json")
+    elif paths:
+        merged = {reason: sorted(txids) for reason, txids in false_positive_groups(paths).items()}
+        (target / "false_cjtxs.json").write_text(json.dumps(merged, sort_keys=True, separators=(",", ":")))
 
 
 def order_key(row: dict) -> tuple:
     return (row["time"], row["relative_order"], row["block_index"])
 
 
+def pool_event(coin: dict) -> str | None:
+    """Only direct remixes between two identified coordinators cross the pool boundary."""
+    event = coin.get("mix_event_type")
+    if event == "MIX_REMIX" and "coordinator_event_type" in coin:
+        return POOL_EVENTS.get(coin["coordinator_event_type"], event)
+    return event
+
+
+class PoolFlow(NamedTuple):
+    enter: int
+    inflow: int
+    leaves: list[tuple[int, float | None]]
+
+
+def pool_flow(tx: dict) -> PoolFlow:
+    """Explorer counts friend remixes in liquidity but excludes them from mix_enter_sats."""
+    enter = friends = 0
+    for coin in tx.get("inputs", {}).values():
+        event = pool_event(coin)
+        if event == "MIX_ENTER":
+            enter += coin["value"]
+        elif event in FRIENDS:
+            friends += coin["value"]
+    leaves = [
+        (coin["value"], coin.get("burn_time"))
+        for coin in tx.get("outputs", {}).values()
+        if pool_event(coin) == "MIX_LEAVE"
+    ]
+    return PoolFlow(enter, enter + friends, leaves)
+
+
 def compact(txid: str, tx: dict) -> dict:
-    inputs, outputs = tx.get("inputs", {}).values(), tx.get("outputs", {}).values()
+    flow = pool_flow(tx)
     values: dict[int, int] = {}
-    for coin in outputs:
+    for coin in tx.get("outputs", {}).values():
         values[coin["value"]] = values.get(coin["value"], 0) + 1
     return {
         "txid": txid,
         "time": epoch(tx["broadcast_time"]),
         "relative_order": tx.get("relative_order") or 0,
         "block_index": tx.get("block_index") or 0,
-        "inflow": sum(c["value"] for c in inputs if c.get("mix_event_type") in ("MIX_ENTER", *FRIENDS)),
-        "leaves": [(c["value"], c.get("burn_time")) for c in outputs if c.get("mix_event_type") == "MIX_LEAVE"],
+        "enter": flow.enter,
+        "inflow": flow.inflow,
+        "leaves": flow.leaves,
         "qt": sum(count * count for count in values.values()),
     }
 
 
 def coordinator_rows(coordinator: Path) -> list[dict]:
-    """Every coinjoin of the coordinator except its listed false positives, in block-time order."""
+    """Filtered rows in block-time order, with their positions in the Explorer page."""
     false = false_positives(coordinator)
     rows: list[dict] = []
-    for month in months(coordinator):
+    wasabi = RELATIVE_ORDER_POOLS.fullmatch(coordinator.name)
+    for index, month in enumerate(months(coordinator)):
         data = json.loads((month / "coinjoin_tx_info.json").read_text())["coinjoins"]
-        rows.extend(compact(txid, tx) for txid, tx in data.items() if txid not in false)
+        kept = [compact(txid, tx) for txid, tx in data.items() if txid not in false]
+        del data
+        # The stable order of ties in Scanner must survive both sorts.
+        ordered = sorted(kept, key=lambda r: r["relative_order"]) if wasabi else sorted(kept, key=order_key)
+        for position, row in enumerate(ordered):
+            row["month"] = index
+            row["position"] = position
+        rows.extend(kept)
     rows.sort(key=order_key)
     return rows
 
 
+def flow_document(coordinator: Path) -> dict:
+    """Keep the original burn times, including missing ones, and empty months between intervals."""
+    rows = coordinator_rows(coordinator)
+    for row in rows:
+        del row["relative_order"], row["block_index"]
+        row["leaves"] = [(value, None if age is None else float(age)) for value, age in row["leaves"]]
+    return {
+        "schema_version": FLOW_SCHEMA,
+        "coordinator": coordinator.name,
+        "months": [month.name for month in months(coordinator)],
+        "rows": rows,
+    }
+
+
+# Offline reference for experiment 39 (verify-production.py and verify-recompute.py).
+# The PBS export ends at flow_document. Scenario Lab computes the published curves.
 def curves(rows: list[dict]) -> dict:
     """Interim liquidity as CoinJoin Explorer counts it (created) and with each leaving output
     charged to the coordinator's first coinjoin after its spend (spend). Sample 0 is empty."""
@@ -261,20 +339,34 @@ def curve_documents(name: str, height: int, rows: list[dict]) -> dict[str, dict]
     }
 
 
+def stage_wasabi_month(source: Path, target: Path) -> None:
+    """Explorer reads mix_event_type. Project transfers only in its private copy."""
+    raw = source.read_bytes()
+    if b'"coordinator_event_type"' not in raw:
+        # Relative, so the link holds wherever a container binds the job directory.
+        os.symlink(os.path.relpath(source, target.parent), target)
+        return
+    data = json.loads(raw)
+    del raw
+    for tx in data["coinjoins"].values():
+        for side in ("inputs", "outputs"):
+            for coin in tx[side].values():
+                if "coordinator_event_type" in coin:
+                    coin["mix_event_type"] = pool_event(coin)
+    target.write_text(json.dumps(data, separators=(",", ":")))
+
+
 def stage_for_explorer(scanner: Path, staging: Path) -> None:
     """CoinJoin Explorer orders by relative_order; outside Wasabi 2 that scrambles time, so the
-    staged copy numbers those coinjoins chronologically. Wasabi 2 coordinators are linked as they are."""
+    staged copy numbers those coinjoins chronologically. Wasabi 2 keeps its remix order."""
     for name in coordinators(scanner):
         source, target = scanner / name, staging / name
         target.mkdir(parents=True)
-        if (source / "false_cjtxs.json").is_file():
-            shutil.copyfile(source / "false_cjtxs.json", target / "false_cjtxs.json")
+        export_false_positives(source, target)
         if RELATIVE_ORDER_POOLS.fullmatch(name):
             for month in months(source):
                 (target / month.name).mkdir()
-                link = target / month.name / "coinjoin_tx_info.json"
-                # Relative, so the link holds wherever a container binds the job directory.
-                os.symlink(os.path.relpath(month / "coinjoin_tx_info.json", link.parent), link)
+                stage_wasabi_month(month / "coinjoin_tx_info.json", target / month.name / "coinjoin_tx_info.json")
             continue
         rank = {row["txid"]: index for index, row in enumerate(coordinator_rows(source))}
         for month in months(source):
@@ -286,150 +378,27 @@ def stage_for_explorer(scanner: Path, staging: Path) -> None:
             (target / month.name / "coinjoin_tx_info.json").write_text(json.dumps(data, separators=(",", ":")))
 
 
-def explorer_months(coordinator: Path, flows: dict | None = None) -> list[tuple[str, list[str]]]:
-    """Each month's coinjoins in the order CoinJoin Explorer shows them (model.py: false positives
-    out, then a stable sort by relative_order), for the staged coordinator directory.
-
-    With flows, also fills txid -> (mix enter, mix leave, liquidity before, liquidity after) in
-    sats, summed as model.py does for its rows across the connected months.
-    """
-    false = false_positives(coordinator)
-    ordered = []
-    liquidity = 0
-    for month in months(coordinator):
-        data = json.loads((month / "coinjoin_tx_info.json").read_text())["coinjoins"]
-        kept = [(txid, tx.get("relative_order") or 0) for txid, tx in data.items() if txid not in false]
-        txids = [txid for txid, _ in sorted(kept, key=lambda item: item[1])]
-        ordered.append((month.name, txids))
-        if flows is None:
-            continue
-        for txid in txids:
-            tx = data[txid]
-            inputs, outputs = tx.get("inputs", {}).values(), tx.get("outputs", {}).values()
-            enter = sum(c["value"] for c in inputs if c.get("mix_event_type") == "MIX_ENTER")
-            friends = sum(c["value"] for c in inputs if c.get("mix_event_type") in FRIENDS)
-            leave = sum(c["value"] for c in outputs if c.get("mix_event_type") == "MIX_LEAVE")
-            before, liquidity = liquidity, liquidity + enter + friends - leave
-            flows[txid] = (enter, leave, before, liquidity)
-    return ordered
-
-
-def month_places(ordered: list) -> dict[str, tuple[int, int]]:
-    return {txid: (m, i) for m, (_, month_txids) in enumerate(ordered) for i, txid in enumerate(month_txids)}
-
-
-def window_record(
-    name: str, setting: FinSetting, window: object, txids: list, ordered: list, places: dict,
-    flows: dict | None = None,
-) -> dict | None:
-    """One detector window as an Explorer saved selection, or None when Explorer shows none of it."""
-    from coinjoin_pipeline.node import fin_windows
-
-    assert isinstance(window, fin_windows.Window)
-    # The window holds the coinjoins after its start sample up to its end sample.
-    inside = [places[txid] for txid in txids[window.start + 1 : window.end + 1] if txid in places]
-    if not inside:
-        return None
-    (first_month, first_index), (last_month, last_index) = min(inside), max(inside)
-    segments = []
-    for month in range(first_month, last_month + 1):
-        month_txids = ordered[month][1]
-        start = first_index if month == first_month else 0
-        end = last_index if month == last_month else len(month_txids) - 1
-        if not month_txids or end < start:
-            return None
-        segments.append({"month": ordered[month][0], "start_index": start, "end_index": end,
-                         "first_txid": month_txids[start], "last_txid": month_txids[end]})
-    label = f"{setting.basis}, {setting.height / 1e8:g} BTC + {setting.percent:g} %, {setting.start_rule}"
-    key = f"{name}:{label}:{segments[0]['first_txid']}:{segments[-1]['last_txid']}"
-    record = {
-        "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "coinjoin-pipeline/fin-window/" + key)),
-        "coordinator": name,
-        "annotation_type": "interval",
-        "description": (f"Fin detector v3 ({label}): rise {window.rise / 1e8:.2f} BTC, "
-                        f"fall {window.fall / 1e8:.2f} BTC"),
-        "month": segments[0]["month"],
-        "start_index": segments[0]["start_index"],
-        "end_index": segments[-1]["end_index"],
-        "first_txid": segments[0]["first_txid"],
-        "last_txid": segments[-1]["last_txid"],
-        "num_coinjoins": sum(item["end_index"] - item["start_index"] + 1 for item in segments),
-    }
-    if len(segments) > 1:
-        record["month_segments"] = segments
-    if flows:
-        # The fields CoinJoin Explorer stores for a selection made by hand (model.py).
-        months_by_name = dict(ordered)
-        selected = [
-            flows[txid]
-            for item in segments
-            for txid in months_by_name[item["month"]][item["start_index"] : item["end_index"] + 1]
-        ]
-        record.update({
-            "mix_enter_sats": sum(item[0] for item in selected),
-            "mix_leave_sats": sum(item[1] for item in selected),
-            "liquidity_before_sats": selected[0][2],
-            "liquidity_after_sats": selected[-1][3],
-            "liquidity_baseline": "cumulative liquidity across connected monthly datasets",
-        })
-    return record
-
-
-def write_fin_selections(staged: Path, scanner: Path, height: int) -> dict[str, object]:
-    """Write every coordinator's detector windows as its cj_selection.json; what was found."""
-    from coinjoin_pipeline.node import fin_windows
-
-    found: dict[str, object] = {}
-    for name in coordinators(staged):
-        documents = curve_documents(name, height, coordinator_rows(scanner / name))
-        flows: dict = {}
-        ordered = explorer_months(staged / name, flows)
-        places = month_places(ordered)
-        records: list[dict] = []
-        counts: dict[str, int | str] = {}
-        for setting in FIN_SETTINGS:
-            curve = documents[setting.basis]["publicCurve"]
-            label = f"{setting.basis}:{setting.percent:g}"
-            if len(curve["values"]) > fin_windows.MAX_SAMPLES:
-                counts[label] = "over sample limit"
-                continue
-            windows = fin_windows.detect(curve["values"], setting.height, 2, setting.percent, setting.start_rule)
-            built = (window_record(name, setting, window, curve["txids"], ordered, places, flows) for window in windows)
-            kept = [record for record in built if record is not None]
-            counts[label] = len(kept)
-            records.extend(kept)
-        (staged / name / SELECTIONS_FILE).write_text(json.dumps(records, indent=1))
-        found[name] = counts
-    return {"algorithm": fin_windows.ALGORITHM, "settings": [s._asdict() for s in FIN_SETTINGS], "windows": found}
-
-
-def build_output(scanner: Path, out: Path, height: int, html: Path | None, html_fins: Path | None = None) -> None:
-    """The tree the job uploads: per-coordinator months, curves, the comparison baselines and the page."""
+def build_output(scanner: Path, out: Path, html: Path | None) -> None:
+    """Publish the raw months, compact flows, comparison baselines and optional plain Explorer."""
     for name in coordinators(scanner):
         source = scanner / name
         for month in months(source):
             gzip_file(month / "coinjoin_tx_info.json", out / "data" / name / month.name / "coinjoin_tx_info.json.gz")
-        if (source / "false_cjtxs.json").is_file():
-            shutil.copyfile(source / "false_cjtxs.json", out / "data" / name / "false_cjtxs.json")
-        for basis, document in curve_documents(name, height, coordinator_rows(source)).items():
-            gzip_json(document, out / "curves" / f"{name}.{basis}.json.gz")
+        export_false_positives(source, out / "data" / name)
+        if (source / "coordinator_flows.json").is_file():
+            shutil.copyfile(source / "coordinator_flows.json", out / "data" / name / "coordinator_flows.json")
+        gzip_json(flow_document(source), out / "flows" / f"{name}.json.gz")
     for name in BASELINES:
         if (scanner / name / "coinjoin_tx_info.json").is_file():
             gzip_file(scanner / name / "coinjoin_tx_info.json", out / "baseline" / name / "coinjoin_tx_info.json.gz")
             if (scanner / name / "false_cjtxs.json").is_file():
                 shutil.copyfile(scanner / name / "false_cjtxs.json", out / "baseline" / name / "false_cjtxs.json")
-    # One self-contained page per coordinator; the export's "_all" pages repeat them all.
-    for directory, folder in ((html, "html"), (html_fins, "html-fins")):
-        if directory is not None:
-            for page in sorted(directory.glob(PAGE_PREFIX + "*.html")):
-                gzip_file(page, out / folder / (page.name + ".gz"))
-    # Explorer's static site of every coordinator: each month once and the catalog of each page
-    # variant. scenario-lab shows it as one page that loads a month only when it is chosen; a
-    # self-contained "_all" page holds every month (over 500 MB) and no browser opens it.
-    for directory, folder in ((html, ALL_DIR), (html_fins, ALL_FINS_DIR)):
-        if directory is not None and (directory / "data" / "catalog.json").is_file():
-            gzip_file(directory / "data" / "catalog.json", out / folder / "catalog.json.gz")
     if html is not None:
+        for page in sorted(html.glob(PAGE_PREFIX + "*.html")):
+            gzip_file(page, out / "html" / (page.name + ".gz"))
+        catalog = html / "data" / "catalog.json"
+        if catalog.is_file():
+            gzip_file(catalog, out / ALL_DIR / "catalog.json.gz")
         for month in sorted((html / "data").glob("*/*.json")):
             gzip_file(month, out / ALL_DIR / "data" / month.parent.name / (month.name + ".gz"))
 

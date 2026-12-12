@@ -97,7 +97,6 @@ BLOCK_ARCHIVE = NODE / "block_archive.py"
 NOTEBOOK_SERVER = NODE / "blocksci_notebook.py"
 # Only the Dumplings baseline imports it; every other job script stays smaller.
 EXPLORER_OUTPUT = NODE / "explorer_output.py"
-FIN_WINDOWS = NODE / "fin_windows.py"
 DUMPLINGS_JOBS = NODE / "dumplings_jobs.py"
 VERSION_JOBS = NODE / "version_jobs.py"
 # A chain scan runs Core and Dumplings as the mainnet synchronization's worker does.
@@ -255,7 +254,7 @@ def render_coinjoin_analysis_dumplings_pbs(
             "explorer_page": explorer_source is not None,
         },
         job="dumplings-baseline",
-        extra_files=(EXPLORER_OUTPUT, FIN_WINDOWS),
+        extra_files=(EXPLORER_OUTPUT,),
         named_files=explorer_files(explorer_source) if explorer_source is not None else None,
     )
 

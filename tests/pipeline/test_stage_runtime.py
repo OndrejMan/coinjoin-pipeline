@@ -97,7 +97,7 @@ case "$*" in
     printf '{}\n' > "$work/curated/wasabi2/txid_coord.json"
     exit 0 ;;
   *"export_static"*)
-    case "$*" in *explorer-html-fins*) html="$work/explorer-html-fins" ;; *) html="$work/explorer-html" ;; esac
+    html="$work/explorer-html"
     mkdir -p "$html"
     ls "$work/explorer-staging" > "$SINGULARITY_CALLS.staging"
     cat "$work/explorer-staging"/*/cj_selection.json > "$SINGULARITY_CALLS.${html##*/}.selections" 2>/dev/null || true
@@ -397,9 +397,9 @@ def test_explorer_mode_parses_every_protocol_and_uploads_only_changed_files(job:
     assert manifest["height"] == 900 and manifest["coordinators"] == ["wasabi2_opencoordinator"]
     assert manifest["deleted"] == 1 and not stale.exists()
     assert f"data/wasabi2_opencoordinator/{MONTH}/coinjoin_tx_info.json.gz" in manifest["files"]
-    spend = json.loads(gzip.decompress(explorer_remote(job, "curves/wasabi2_opencoordinator.spend.json.gz").read_bytes()))
-    # a's output is spent before b, b's after the last coinjoin, so it stays on the last sample.
-    assert spend["publicCurve"]["values"] == [0, 100, 120]
+    flows = json.loads(gzip.decompress(explorer_remote(job, "flows/wasabi2_opencoordinator.json.gz").read_bytes()))
+    assert [row["leaves"] for row in flows["rows"]] == [[[40, 60.0]], [[40, 60.0]]]
+    assert not any(path.startswith("curves/") for path in manifest["files"])
     # The baseline for the BlockSci comparison is still the run's own output.
     assert remote(job, "coinjoin-analysis_data/coinjoin_tx_info.json").is_file()
     assert remote(job, "coinjoin-analysis_data/explorer-manifest.json").is_file()
@@ -412,8 +412,8 @@ def test_explorer_mode_parses_every_protocol_and_uploads_only_changed_files(job:
     process = start(job, dumplings_script(job, EXPLORER), FAKE_EXPLORER_MONTH=explorer_month("a", "b", "c"))
     output, _ = process.communicate(timeout=60)
     assert process.returncode == 0, output
-    # The month and both curves changed; the baseline file stays the same.
-    assert json.loads(explorer_remote(job, "manifest.json").read_text())["uploaded"] == 3
+    # The month and its compact flows changed; the baseline file stays the same.
+    assert json.loads(explorer_remote(job, "manifest.json").read_text())["uploaded"] == 2
 
 
 def test_explorer_mode_skips_protocols_the_dumplings_copy_has_no_coinjoins_of(job: dict[str, Path]) -> None:
@@ -444,13 +444,12 @@ def test_explorer_page_is_rendered_from_the_shipped_explorer(job: dict[str, Path
     files = json.loads(explorer_remote(job, "manifest.json").read_text())["files"]
     page = "html/coinjoin-explorer-offline__wasabi2_opencoordinator.html.gz"
     assert page in files and "html/coinjoin-explorer-offline_all.html.gz" not in files
-    assert "html-fins/coinjoin-explorer-offline__wasabi2_opencoordinator.html.gz" in files
-    # The clean page is exported before any window is written; the second one sees them.
+    assert "coinjoin_pipeline/node/fin_windows.py" not in script
+    assert not any(name.startswith("html-fins/") for name in files)
     calls = job["scratch"].parent / "singularity.calls"
+    assert calls.read_text().count("export_static(") == 1
     assert not Path(f"{calls}.explorer-html.selections").read_text().strip()
-    assert json.loads(Path(f"{calls}.explorer-html-fins.selections").read_text()) == []
-    manifest = json.loads(explorer_remote(job, "manifest.json").read_text())
-    assert manifest["fin_windows"]["algorithm"] == "trough-or-jump-rise-zone-v3"
+    assert "fin_windows" not in json.loads(explorer_remote(job, "manifest.json").read_text())
     assert gzip.decompress(explorer_remote(job, page).read_bytes()) == b"<html>pool</html>\n"
 
 
