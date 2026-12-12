@@ -22,7 +22,35 @@ from exporters.parameters import Detector  # noqa: E402
 from exporters.blocksci_export.detector import (
     assert_real_blocksci,  # noqa: E402
     import_blocksci_bindings,  # noqa: E402
+    normalize_blocksci_tx,
 )
+
+
+def test_spend_links_use_positions_in_referenced_transactions() -> None:
+    tx = types.SimpleNamespace(
+        inputs=[
+            types.SimpleNamespace(
+                spent_tx=types.SimpleNamespace(hash="prev"),
+                spent_tx_index=123,
+                spent_output=types.SimpleNamespace(index=3),
+            ),
+            types.SimpleNamespace(spent_tx=types.SimpleNamespace(hash="unknown"), spent_tx_index=456),
+        ],
+        outputs=[
+            types.SimpleNamespace(spending_tx=None, spending_input=None),
+            types.SimpleNamespace(
+                spending_tx=types.SimpleNamespace(hash="next"),
+                spending_tx_index=789,
+                spending_input=types.SimpleNamespace(index=0),
+            ),
+        ],
+    )
+
+    record = normalize_blocksci_tx(tx)
+    assert record["inputs"][0]["spending_tx"] == "vout_prev_3"
+    assert "spending_tx" not in record["inputs"][1]
+    assert "spend_by_tx" not in record["outputs"][0]
+    assert record["outputs"][1]["spend_by_tx"] == "vin_next_0"
 
 
 def parameters() -> dict:

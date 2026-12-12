@@ -233,7 +233,7 @@ def _referenced_txid(item: object, tx_attr: str) -> str | None:
 def _normalize_input(input_value: object, fallback_index: int) -> IORecord:
     record = _base_io_record(input_value, fallback_index)
     spent_txid = _referenced_txid(input_value, "spent_tx")
-    spent_index = safe_attr(input_value, "spent_tx_index")
+    spent_index = safe_attr(safe_attr(input_value, "spent_output"), "index")
     if spent_txid is not None and spent_index is not None:
         record["spending_tx"] = f"vout_{spent_txid}_{spent_index}"
     return record
@@ -242,7 +242,7 @@ def _normalize_input(input_value: object, fallback_index: int) -> IORecord:
 def _normalize_output(output_value: object, fallback_index: int) -> IORecord:
     record = _base_io_record(output_value, fallback_index)
     spending_txid = _referenced_txid(output_value, "spending_tx")
-    spending_index = safe_attr(output_value, "spending_tx_index")
+    spending_index = safe_attr(safe_attr(output_value, "spending_input"), "index")
     if spending_txid is not None and spending_index is not None:
         record["spend_by_tx"] = f"vin_{spending_txid}_{spending_index}"
     return record
