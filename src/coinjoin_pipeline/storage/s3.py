@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from exporters.artifact_paths import (
     CONDUCTOR_DIR,
     CONDUCTOR_STAGE,
+    INITIAL_NOTEBOOK_FILE,
     KUBERNETES_MARKER_DIR,
     PBS_MARKER_DIR,
     RUN_MANIFEST,
@@ -415,8 +416,13 @@ def s3_access_preflight(access: S3Access, artifact_uri: str) -> None:
         )
 
 
-def ensure_empty_run_prefix(access: S3Access, artifact_uri: str, run_id: str) -> None:
-    """Reject every occupied run prefix, including marker-less partial runs."""
+def ensure_empty_run_prefix(
+    access: S3Access, artifact_uri: str, run_id: str, *, allow_notebook_seed: bool = False
+) -> None:
+    """Only a Jupyter launch may have its initial file staged before submission."""
     run_prefix = run_prefix_uri(artifact_uri, run_id)
-    if s3_prefix_has_objects(access, run_prefix):
+    objects = s3_listing(access, f"{run_prefix}/*")
+    if allow_notebook_seed and len(objects) == 1 and objects[0].get("key") == f"{run_prefix}/{INITIAL_NOTEBOOK_FILE}":
+        return
+    if objects:
         raise ArtifactTransportError(f"run prefix {run_prefix}/ already contains artifacts; choose a fresh --run-id")

@@ -274,7 +274,7 @@ def submit_pbs_graph(args: PipelineConfiguration, resumed: ResumedGraph | None =
         raise
 
 
-def _check_index_cache(target: S3Target, source_run_id: str | None) -> None:
+def _check_index_cache(target: S3Target, source_run_id: str | None, *, jupyter: bool = False) -> None:
     """Check all cache objects before scheduling any jobs. Never fall back to a parse."""
     run_id = source_run_id or target.run_id
     prefix = f"{run_prefix_uri(target.artifact_uri, run_id)}/{BLOCKSCI_PARSE_DIR}"
@@ -286,7 +286,7 @@ def _check_index_cache(target: S3Target, source_run_id: str | None) -> None:
                 "Choose a complete cache or request parsing explicitly."
             )
     if source_run_id:
-        ensure_empty_run_prefix(target.access, target.artifact_uri, target.run_id)
+        ensure_empty_run_prefix(target.access, target.artifact_uri, target.run_id, allow_notebook_seed=jupyter)
 
 
 def _submit_pbs_stages(
@@ -301,7 +301,7 @@ def _submit_pbs_stages(
         not args.dry_run and resumed is None and args.stages.blocksci
         and args.blocksci.workflow == "cached" and not args.blocksci.index_dir
     ):
-        _check_index_cache(target, source_run_id)
+        _check_index_cache(target, source_run_id, jupyter=args.blocksci.jupyter)
     reads_baseline = any(stage.kind in (StageKind.REPORT, StageKind.MAPPINGS) for stage in plan.stages)
     if not args.dry_run and not args.stages.analysis and reads_baseline:
         s3_access_preflight(access, target.artifact_uri)

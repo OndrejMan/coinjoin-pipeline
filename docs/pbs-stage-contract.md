@@ -329,7 +329,8 @@ emulator and exporter inputs required by the standard detector contract.
 `blocksci.task: parse` submits only the cache producer. For `blocksci.task: analyze`,
 select at most one of `script`, `notebook`, `jupyter: true` and `external_baseline_uri`.
 A selector defaults the workflow to `cached`. The launcher validates and embeds a batch notebook
-before submitting any PBS job, including the parser in a reusable workflow.
+before submitting any PBS job, including the parser in a reusable workflow. When Jupyter reads
+another run's cache, the new run prefix may contain only the Lab's `.notebook/initial.json` seed.
 With no selector, standard detection writes
 the artifact for the unified report. An external comparison downloads the
 Dumplings `coinjoin_tx_info.json` and reports agreement in `blocksci-external`.

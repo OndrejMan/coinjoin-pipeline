@@ -25,6 +25,7 @@ from exporters.artifact_paths import (
     BLOCKSCI_DIR,
     BLOCKSCI_PARSE_DIR,
     INDEX_MANIFEST_COPY,
+    INITIAL_NOTEBOOK_FILE,
     STAGED_EXPORTERS_DIR,
 )
 
@@ -224,7 +225,7 @@ def validate_notebook_seed(seed: dict[str, object]) -> tuple[str, str, bool, boo
 def seed_notebook(stage: Stage, output: Path, seed: dict[str, object] | None = None) -> dict[str, object] | None:
     """A CLI notebook travels with its job. A Lab session may instead have a file staged in S3."""
     if seed is None:
-        uri = f"{stage.run_prefix}/.notebook/initial.json"
+        uri = f"{stage.run_prefix}/{INITIAL_NOTEBOOK_FILE}"
         if not stage.storage.exists(uri):
             return None
         seed = stage.storage.cat_json(uri)

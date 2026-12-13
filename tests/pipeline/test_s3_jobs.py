@@ -18,6 +18,7 @@ from coinjoin_pipeline.execution import stage_submission
 from coinjoin_pipeline.execution.pbs import renderers
 from coinjoin_pipeline.execution.pbs.submission import PBSJobSpec, submit_pbs_job
 from coinjoin_pipeline.execution.pbs.validation import PBSError
+from coinjoin_pipeline.storage import s3
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 from job_scripts import embedded_file
 
@@ -82,7 +83,7 @@ def backend(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(stage_submission, "s3_access_preflight", lambda *args: None)
     monkeypatch.setattr(stage_submission, "s3_object_exists", lambda *args: state.exists)
-    monkeypatch.setattr(stage_submission, "ensure_empty_run_prefix", lambda *args: None)
+    monkeypatch.setattr(s3, "s3_listing", lambda *args: [])
     monkeypatch.setattr(markers, "qdel_pbs_job", lambda job: state.cancelled.append(job) or True)
     monkeypatch.setattr(locks, "pbs_job_probe", lambda job: lambda: "terminal")
 
@@ -240,6 +241,38 @@ def test_archive_checkpoint_reaches_parse_and_update_renderer(backend, task, wor
     values = backend.rendered[f"render_blocksci_{task}_pbs"]
     assert values["blocksci"].expected_block_hash == "a" * 64
     assert values["blocksci"].max_block == 12
+
+
+@pytest.mark.parametrize("extra", [None, ".pbs/blocksci-notebook.done", "results/file", ".notebook/initial.json.bak"])
+def test_lab_notebook_handoff_accepts_only_the_seed_in_the_new_run(backend, monkeypatch, extra):
+    dest = "s3://bucket/runs/run-1/"
+    objects = [{"key": dest + ".notebook/initial.json"}]
+    listing = mock.Mock(return_value=objects)
+    monkeypatch.setattr(s3, "s3_listing", listing)
+    config = backend.config({
+        "stages.analysis": False, "blocksci.cache_source_run_id": "source", "blocksci.jupyter": True,
+    })
+    if extra:
+        objects.append({"key": dest + extra})
+        with pytest.raises(ArtifactTransportError, match="already contains artifacts"):
+            stage_submission.submit_pbs_graph(config)
+        assert not backend.events
+    else:
+        stage_submission.submit_pbs_graph(config)
+        assert [job.stage for job in backend.jobs] == ["blocksci-notebook"]
+    listing.assert_called_once_with(mock.ANY, dest + "*")
+
+
+def test_local_notebook_cannot_reuse_a_run_with_a_lab_seed(backend, tmp_path, monkeypatch):
+    notebook = tmp_path / "batch.ipynb"
+    notebook.write_text('{"nbformat":4,"cells":[]}')
+    monkeypatch.setattr(s3, "s3_listing", lambda *_: [{"key": "s3://bucket/runs/run-1/.notebook/initial.json"}])
+    config = backend.config({
+        "stages.analysis": False, "blocksci.cache_source_run_id": "source", "blocksci.notebook": str(notebook),
+    })
+    with pytest.raises(ArtifactTransportError, match="already contains artifacts"):
+        stage_submission.submit_pbs_graph(config)
+    assert not backend.events
 
 
 @pytest.mark.parametrize("text", ["bad JSON", '{"nbformat":4,"cells":[{}]}', '{"nbformat":4,"cells":[{"cell_type":"code"}]}'])
