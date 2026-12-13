@@ -146,6 +146,7 @@ def stage_kubernetes_run(args: PipelineConfiguration, publication: ManifestPubli
         kubeconfig_path,
         args.experiment.kubernetes.namespace,
         args.experiment.artifacts.secret_name,
+        full_run=args.experiment.action == "full-run",
     )
     require_unused_run_id(
         kubeconfig_path,

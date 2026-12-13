@@ -26,6 +26,7 @@ from coinjoin_pipeline.execution.kubernetes import (
 from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
 from coinjoin_pipeline.execution.emulation_retry import prepare_emulation_retry
 from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, wait_for_s3_marker
+from coinjoin_pipeline.execution.quota_admission import admission
 from coinjoin_pipeline.execution.staging import STAGED_EXPORTERS_COMPLETE, staged_exporters_state
 from coinjoin_pipeline.run_records import emulation_job_state, marker_state
 from coinjoin_pipeline.storage.s3 import (
@@ -81,9 +82,10 @@ def emulation_job(args: Experiment) -> dict | None:
 
 def _start_emulation_attempt(args: PipelineConfiguration, run_prefix: str, access: S3Access, attempt: int) -> None:
     attempts = args.experiment.emulation_retries + 1
-    if attempt > 1:
-        print(f"[full-run] Starting emulation attempt {attempt} of {attempts}")
-    run_kubernetes_emulation(args)
+    with admission(args, attempt) as admitted:
+        if attempt > 1:
+            print(f"[full-run] Starting emulation attempt {attempt} of {attempts}", flush=True)
+        run_kubernetes_emulation(admitted)
     record_emulation_attempt(access, run_prefix, attempt)
 
 
@@ -127,8 +129,8 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
                 if args.launch.dry_run:
                     print(f"[dry-run] Would start the emulation and wait for {done_uri}")
                     return
+                _start_emulation_attempt(args, run_prefix, access, 1)
                 submitted = 1
-                _start_emulation_attempt(args, run_prefix, access, submitted)
                 job = emulation_job(args.experiment)
             state = None if job is None else emulation_job_state(job)
             if job is not None and state not in {"done", "failed"}:
@@ -154,8 +156,8 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
             return
         print(f"[full-run] Emulation attempt {submitted} of {attempts} failed: {failure}", file=sys.stderr)
         prepare_emulation_retry(args.experiment, run_prefix, access, failed_attempt=submitted)
+        _start_emulation_attempt(args, run_prefix, access, submitted + 1)
         submitted += 1
-        _start_emulation_attempt(args, run_prefix, access, submitted)
 
 
 def wait_for_emulation_upload(args: Experiment, run_prefix: str, access: S3Access) -> None:

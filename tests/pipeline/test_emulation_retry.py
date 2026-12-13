@@ -9,7 +9,7 @@ from test_s3_temporary_secret import emulation_args
 
 from coinjoin_pipeline.execution import kubernetes
 from coinjoin_pipeline.execution import emulation_retry
-from coinjoin_pipeline.execution import emulation_drive
+from coinjoin_pipeline.execution import emulation_drive, quota_admission
 from coinjoin_pipeline.execution.markers import RunFailedError
 from coinjoin_pipeline.option_rules import cross_option_errors as configuration_errors
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access
@@ -61,8 +61,12 @@ class Run:
         self.prepared.append(failed_attempt)
         self.job = self.upload = None
 
-    def drive(self, args):
+    def drive(self, args, *, cluster=None):
         with (
+            mock.patch.object(
+                quota_admission, "kubectl", side_effect=cluster,
+                return_value=subprocess.CompletedProcess([], 0, '{"items":[]}', ""),
+            ),
             mock.patch.object(emulation_drive, "marker_state", side_effect=lambda *_: self.upload),
             mock.patch.object(emulation_drive, "emulation_job", side_effect=lambda _args: self.job),
             mock.patch.object(emulation_drive, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),

@@ -1,0 +1,196 @@
+"""Peak and available emulation resources, in millicores, bytes and pods.
+
+Use the Lab's planned-quota contract, including the not-yet-started part of other
+Jobs. A namespace's ResourceQuota and pod lists are different snapshots.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_CEILING
+
+from coinjoin_pipeline.execution.kubernetes import (
+    CONTROLLER_RESOURCE_LIMITS,
+    CONTROLLER_RESOURCE_REQUESTS,
+    OWNER_LABEL,
+    RUN_ID_LABEL,
+    UPLOADER_RESOURCE_LIMITS,
+    UPLOADER_RESOURCE_REQUESTS,
+)
+from coinjoin_pipeline.execution.markers import RunSetupError
+from coinjoin_pipeline.execution.planned_quota import PLANNED_QUOTA_ANNOTATION, PLANNED_QUOTA_RESOURCES
+
+Usage = Counter[str]
+MIB = 1024**2
+_ALIASES = {"cpu": "requests.cpu", "memory": "requests.memory"}
+_FACTORS = {unit: Decimal(1000) ** i for i, unit in enumerate(("", "k", "M", "G", "T", "P", "E"))}
+_FACTORS.update({unit: Decimal(1024) ** i for i, unit in enumerate(("Ki", "Mi", "Gi", "Ti", "Pi", "Ei"), 1)})
+_FACTORS.update({"m": Decimal("1e-3"), "u": Decimal("1e-6"), "n": Decimal("1e-9")})
+
+
+def quantity(key: str, value: str) -> int:
+    """Round up each individual request as the Kubernetes quota evaluator does."""
+    match = re.fullmatch(r"(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+|[a-zA-Z]*)", str(value))
+    if not match:
+        raise ValueError(f"invalid {key} quantity {value!r}")
+    number, suffix = match.groups()
+    if suffix in _FACTORS:
+        amount = Decimal(number) * _FACTORS[suffix]
+    elif suffix.startswith(("e", "E")) and suffix[1:].lstrip("+-").isdigit():
+        amount = Decimal(number + suffix)
+    else:
+        raise ValueError(f"unknown unit for {key}: {suffix}")
+    if key.endswith(".cpu"):
+        amount *= 1000
+    return int(amount.to_integral_value(rounding=ROUND_CEILING))
+
+
+def plan_usage(plan: dict) -> Usage:
+    return Usage({key: quantity(key, plan[key]) for key in PLANNED_QUOTA_RESOURCES if key in plan})
+
+
+def annotation(usage: Usage) -> str:
+    values = {k: str(Decimal(v) / 1000) if k.endswith(".cpu") else str(v) for k, v in usage.items()}
+    return json.dumps(values, sort_keys=True, separators=(",", ":"))
+
+
+def _container(resources: dict) -> Usage:
+    return Usage(
+        {
+            f"{kind}.{key}": quantity(f"{kind}.{key}", value)
+            for kind in ("requests", "limits")
+            for key, value in (resources.get(kind) or {}).items()
+            if key in ("cpu", "memory")
+        }
+    )
+
+
+def _pod(spec: dict) -> Usage:
+    # Restartable init containers keep running alongside subsequent containers.
+    peak, running = Usage(), Usage()
+    for init in spec.get("initContainers", []):
+        need = _container(init.get("resources", {}))
+        peak |= running + need
+        if init.get("restartPolicy") == "Always":
+            running += need
+    for container in spec["containers"]:
+        running += _container(container.get("resources", {}))
+    peak |= running
+    peak += _container({"requests": spec.get("overhead")})
+    peak["pods"] = 1
+    return peak
+
+
+def _engine_pod(cpu: float, memory_mib: int) -> Usage:
+    # The driver serializes cpu * 1.5 as a float: a 0.1 CPU wallet has a 151m limit.
+    return Usage(
+        {
+            "requests.cpu": quantity("requests.cpu", str(cpu)),
+            "limits.cpu": quantity("limits.cpu", str(cpu * 1.5)),
+            "requests.memory": memory_mib * MIB,
+            "limits.memory": memory_mib * MIB * 3 // 2,
+            "pods": 1,
+        }
+    )
+
+
+def scenario_peak(engine: str, scenario: dict) -> Usage:
+    """Fallback for CLI launches without a complete Lab plan. Mirror runNeed in quota.ts."""
+    peak = _container({"requests": CONTROLLER_RESOURCE_REQUESTS, "limits": CONTROLLER_RESOURCE_LIMITS})
+    peak += _container({"requests": UPLOADER_RESOURCE_REQUESTS, "limits": UPLOADER_RESOURCE_LIMITS})
+    peak["pods"] = 1
+    peak += _engine_pod(2, 2048)
+    wallets = scenario["wallets"]
+    if engine == "joinmarket":
+        peak += _engine_pod(0.25, 256) + _engine_pod(0.25, 256) + _engine_pod(1, 1024)
+        for _ in wallets:
+            peak += _engine_pod(0.05, 64)
+        return peak
+    default = scenario["default_version"]
+    clients = [wallet.get("version") or default for wallet in wallets]
+    versions = {default, scenario.get("distributor_version") or default, *clients}
+    if versions != {"latest"}:
+        peak += _engine_pod(8, 8192)
+    if any(v == "latest" or tuple(map(int, v.split("."))) >= (2, 6, 0) for v in versions):
+        peak += _engine_pod(4, 4096)
+    peak += _engine_pod(1, 2048)
+    for version in clients:
+        legacy = version != "latest" and tuple(map(int, version.split("."))) < (2, 0, 4)
+        peak += _engine_pod(0.3, 1024) if legacy else _engine_pod(0.1, 768)
+    return peak
+
+
+def _finished(job: dict) -> bool:
+    return any(
+        condition.get("type") in ("Complete", "Failed") and condition.get("status") == "True"
+        for condition in job.get("status", {}).get("conditions", [])
+    )
+
+
+def _committed(pods: list[dict], jobs: list[dict]) -> tuple[Usage, Usage]:
+    """Group plans and live pods by run and owner. Never subtract an unrelated pod."""
+    observed, pending = Usage(), Usage()
+    actual: dict[tuple[str, str], Usage] = {}
+    plans: dict[tuple[str, str], Usage] = {}
+    for pod in pods:
+        if pod.get("status", {}).get("phase") in ("Failed", "Succeeded"):
+            continue
+        labels = pod["metadata"].get("labels") or {}
+        usage = _pod(pod["spec"])
+        observed += usage
+        if RUN_ID_LABEL in labels:
+            key = (labels[RUN_ID_LABEL], labels.get(OWNER_LABEL, ""))
+            actual.setdefault(key, Usage()).update(usage)
+    for job in jobs:
+        meta = job["metadata"]
+        labels = meta.get("labels") or {}
+        plan = (meta.get("annotations") or {}).get(PLANNED_QUOTA_ANNOTATION)
+        if not plan or RUN_ID_LABEL not in labels or _finished(job):
+            continue
+        key = (labels[RUN_ID_LABEL], labels.get(OWNER_LABEL, ""))
+        plans[key] = plans.get(key, Usage()) | plan_usage(json.loads(plan))
+    for key, plan in plans.items():
+        pending += plan - actual.get(key, Usage())
+    return observed, pending
+
+
+@dataclass(frozen=True)
+class Decision:
+    fits: bool
+    detail: str
+
+
+def decide(quotas: list[dict], pods: list[dict], jobs: list[dict], need: Usage, owner: str | None) -> Decision:
+    observed, pending = _committed(pods, jobs)
+    shared = not owner or any((item["metadata"].get("labels") or {}).get(OWNER_LABEL) != owner for item in pods + jobs)
+    margin = {
+        "requests.cpu": 2000 if shared else 250,
+        "limits.cpu": 3000 if shared else 250,
+        "requests.memory": 512 * MIB,
+        "limits.memory": 512 * MIB,
+    }
+    fits = True
+    details = []
+    for quota in quotas:
+        status = quota.get("status") or {}
+        hard = quota.get("spec", {}).get("hard") or status["hard"]
+        for raw, value in hard.items():
+            key = _ALIASES.get(raw, raw)
+            if key not in PLANNED_QUOTA_RESOURCES:
+                continue
+            limit = quantity(key, value)
+            if limit != quantity(key, status["hard"][raw]):
+                raise ValueError(f"ResourceQuota has not reconciled {raw}")
+            if need[key] > limit:
+                raise RunSetupError(f"Even an empty namespace cannot fit {key}: need {need[key]}, hard {limit}")
+            used = max(observed[key], quantity(key, status["used"][raw]))
+            buffer = min(margin.get(key, 0), limit - need[key])
+            free = limit - used - pending[key] - buffer
+            fits = fits and free >= need[key]
+            details.append(
+                f"{key} need={need[key]} free={free} hard={limit} used={used} pending={pending[key]} margin={buffer}"
+            )
+    return Decision(fits, "; ".join(details))

@@ -1,0 +1,266 @@
+"""Offline tests of the conductor, including two competing submissions in one namespace."""
+
+import json
+import subprocess
+from dataclasses import replace
+from unittest import mock
+
+import pytest
+from test_emulation_retry import Run, full_run
+
+from coinjoin_pipeline.execution import emulation_quota as quota
+from coinjoin_pipeline.execution import kubernetes, quota_admission as gate
+from coinjoin_pipeline.execution.markers import RunSetupError
+from coinjoin_pipeline.storage.s3 import ArtifactTransportError
+
+
+def scenario(count=31, version="2.6.0"):
+    return {"default_version": version, "wallets": [{} for _ in range(count)]}
+
+
+def config(tmp_path):
+    settings = full_run(tmp_path, 2)
+    (tmp_path / "scenario.json").write_text(json.dumps(scenario()), encoding="utf-8")
+    return settings
+
+
+def limit(hard="70", used="0", key="requests.cpu"):
+    return {"status": {"hard": {key: hard}, "used": {key: used}}}
+
+
+def labels(run, owner="alice"):
+    return {"coinjoin.run-id": run, "coinjoin.owner": owner}
+
+
+def pod(cpu, run="other", owner="alice", phase="Running"):
+    return {
+        "metadata": {"labels": labels(run, owner)},
+        "spec": {"containers": [{"resources": {"requests": {"cpu": cpu}}}]},
+        "status": {"phase": phase},
+    }
+
+
+def job(cpu, run="other", owner="alice"):
+    return {
+        "metadata": {
+            "labels": labels(run, owner),
+            "annotations": {"coinjoin.io/planned-quota": json.dumps({"requests.cpu": cpu})},
+        }
+    }
+
+
+class Cluster:
+    """Model the API server's create-if-absent and resourceVersion precondition."""
+
+    def __init__(self):
+        self.quotas = [limit()]
+        self.pods = []
+        self.jobs = []
+        self.gate = None
+        self.calls = []
+        self.version = 0
+
+    def __call__(self, _path, verb, resource, *args, namespace, input_text):
+        assert namespace == "shared-ns"
+        self.calls.append((verb, resource))
+        if verb == "get":
+            if resource == "configmap":
+                assert args[0] == gate.GATE and "--ignore-not-found" in args
+                return self.reply(self.gate)
+            items = {"resourcequotas": self.quotas, "pods": self.pods, "jobs.batch": self.jobs}
+            return self.reply({"items": items[resource]})
+        if verb == "create":
+            if self.gate:
+                return self.reply(None, "AlreadyExists")
+            self.gate = json.loads(input_text)
+            assert self.gate["metadata"]["name"] == gate.GATE
+        else:
+            assert verb == "patch" and args[0] == gate.GATE
+            patch = json.loads(args[args.index("-p") + 1])
+            if patch["metadata"]["resourceVersion"] != str(self.version):
+                return self.reply(None, "Conflict")
+            self.gate["data"].update(patch["data"])
+        self.version += 1
+        self.gate["metadata"]["resourceVersion"] = str(self.version)
+        return self.reply(self.gate)
+
+    @staticmethod
+    def reply(value, error=""):
+        return subprocess.CompletedProcess([], int(bool(error)), "" if value is None else json.dumps(value), error)
+
+
+@pytest.mark.parametrize(
+    ("engine", "version", "size", "requests", "limits", "pods"),
+    [
+        ("wasabi", "2.6.0", 31, 18450, 28681, 36),
+        ("wasabi", "2.6.0", 62, 21550, 33362, 67),
+        ("wasabi", "latest", 10, 8350, 13510, 14),
+        ("wasabi", "2.0.3", 1, 11650, 18450, 5),
+        ("joinmarket", "joinmarket", 2, 3950, 6902, 7),
+    ],
+)
+def test_peak_includes_all_wallets_and_the_job(engine, version, size, requests, limits, pods):
+    need = quota.scenario_peak(engine, scenario(size, version))
+    assert (need["requests.cpu"], need["limits.cpu"], need["pods"]) == (requests, limits, pods)
+    assert quota.plan_usage(json.loads(quota.annotation(need))) == need
+
+
+def test_unallocated_peaks_live_pods_and_namespace_usage_are_not_double_counted():
+    pods = [pod("2"), pod("5", owner="bob"), pod("50", phase="Failed")]
+    jobs = [job("12"), job("11"), job("35", run="done")]
+    jobs[-1]["status"] = {"conditions": [{"type": "Complete", "status": "True"}]}
+    # 7 observed + (12 - 2) not yet started + 2 headroom + 18 requested.
+    need = quota.Usage({"requests.cpu": 18000})
+    assert quota.decide([limit("37", "4", "cpu")], pods, jobs, need, "alice").fits
+    assert not quota.decide([limit("37", "8")], pods, jobs, need, "alice").fits
+    assert not quota.decide([limit("50"), limit("36")], pods, jobs, need, "alice").fits
+
+
+@pytest.mark.parametrize(
+    ("key", "hard", "used"),
+    [
+        ("requests.memory", "4Gi", "1600Mi"),
+        ("memory", "4Gi", "2Gi"),
+        ("limits.memory", "4Gi", "2.1e9"),
+        ("limits.cpu", "10", "5500m"),
+        ("pods", "5", "4"),
+    ],
+)
+def test_each_resource_can_prevent_submission(key, hard, used):
+    need = quota.plan_usage({"requests.memory": "2Gi", "limits.memory": "2Gi", "limits.cpu": "2", "pods": "2"})
+    assert not quota.decide([limit(hard, used, key)], [], [], need, None).fits
+
+
+def test_waits_with_no_new_attempt_until_the_entire_scenario_fits(tmp_path, monkeypatch, capsys):
+    cluster = Cluster()
+    cluster.quotas = [limit(used="69970m")]
+    run = Run(upload="failed", submitted=1, waits=[None])
+    # First even the node cannot fit. Then the base fits but the wallets cannot.
+    # The third observation is sufficient for the entire peak and the margin.
+    polls = iter(["51", "49.55"])
+
+    def advance(seconds):
+        assert seconds > 0 and run.prepared == [1] and run.started == []
+        assert run.submitted == 1 and run.job is None and cluster.gate is None
+        cluster.quotas = [limit(used=next(polls))]
+
+    monkeypatch.setattr(gate.time, "sleep", advance)
+    run.drive(config(tmp_path), cluster=cluster)
+    assert run.started == [2] and run.prepared == [1]
+    assert cluster.calls.count(("get", "resourcequotas")) == 3
+    assert cluster.gate["data"]["until"] == "0"
+    text = capsys.readouterr().out
+    assert text.count("Starting emulation attempt 2") == 1
+    assert text.count("waiting 30s") == 2 and "used=69970" in text and "need=18450" in text
+
+
+def test_every_attempt_takes_a_fresh_snapshot_and_keeps_the_plan(tmp_path):
+    cluster = Cluster()
+    run = Run(waits=[ArtifactTransportError("failed"), ArtifactTransportError("failed"), None])
+    with mock.patch.object(run, "launch", wraps=run.launch) as launch:
+        run.drive(config(tmp_path), cluster=cluster)
+    assert run.started == [1, 2, 3]
+    for resource in ("resourcequotas", "jobs.batch", "pods"):
+        assert cluster.calls.count(("get", resource)) == 3
+    for call in launch.call_args_list:
+        plan = json.loads(call.args[0].experiment.kubernetes.planned_quota)
+        assert plan["requests.cpu"] == "18.45"
+
+
+def test_interrupted_wait_is_resumable_and_never_charges_a_retry(tmp_path, monkeypatch):
+    settings = config(tmp_path)
+    cluster = Cluster()
+    cluster.quotas = [limit(used="70")]
+    run = Run(job=None, submitted=2, waits=[None])
+    monkeypatch.setattr(gate.time, "sleep", mock.Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        run.drive(settings, cluster=cluster)
+    assert run.submitted == 2 and not run.started
+    cluster.quotas = [limit()]
+    run.drive(settings, cluster=cluster)
+    assert run.started == [3]
+
+
+def test_transient_api_error_and_missing_usage_never_admit_blindly(tmp_path, monkeypatch):
+    cluster = Cluster()
+    run = Run(submitted=1, waits=[None])
+    errors = iter([Cluster.reply(None, "transport timeout"), Cluster.reply({"items": [{"status": {}}]})])
+
+    def read(*args, **kwargs):
+        error = next(errors, None)
+        return error if error else cluster(*args, **kwargs)
+
+    sleep = mock.Mock()
+    monkeypatch.setattr(gate.time, "sleep", sleep)
+    run.drive(config(tmp_path), cluster=read)
+    assert sleep.call_count == 2 and run.started == [2]
+
+
+def test_impossible_peak_and_denied_access_fail_without_charging(tmp_path):
+    run = Run(submitted=1)
+    cluster = Cluster()
+    cluster.quotas = [limit("18")]
+    with pytest.raises(RunSetupError, match="empty namespace"):
+        run.drive(config(tmp_path), cluster=cluster)
+    with pytest.raises(RunSetupError, match="Forbidden"):
+        run.drive(config(tmp_path), cluster=lambda *_a, **_kw: Cluster.reply(None, "Error (Forbidden)"))
+    assert run.started == [] and run.submitted == 1
+
+
+def test_dry_run_and_adoption_never_take_a_reservation(tmp_path):
+    settings = config(tmp_path)
+    cluster = Cluster()
+    Run(submitted=1, upload="failed").drive(
+        replace(settings, launch=replace(settings.launch, dry_run=True)), cluster=cluster
+    )
+    Run(submitted=1, job={"status": {"active": 1}}, waits=[None]).drive(settings, cluster=cluster)
+    assert not cluster.calls
+
+
+def test_stale_snapshot_cannot_submit_after_another_conductor_won(tmp_path, monkeypatch):
+    cluster = Cluster()
+    settings = config(tmp_path)
+    cluster.quotas = [limit("30")]
+    other = gate._Namespace(tmp_path / "kubeconfig", "shared-ns")
+    monkeypatch.setattr(gate, "kubectl", cluster)
+    stale = other.revision()
+    with gate.admission(settings, 1):
+        with pytest.raises(RuntimeError, match="another conductor"):
+            other.revision()
+        cluster.jobs.append(job("18.45"))
+    with pytest.raises(RuntimeError, match="AlreadyExists"):
+        other.exchange(stale, 100)
+    revision = other.revision()
+    with mock.patch.object(gate.time, "sleep", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        with gate.admission(settings, 2):
+            pytest.fail("the existing Job has a plan even without visible pods")
+    cluster.jobs.clear()
+    with gate.admission(settings, 2):
+        with pytest.raises(RuntimeError, match="Conflict"):
+            other.exchange(revision, 100)
+
+
+def test_expired_claim_is_recovered_and_failed_apply_releases_it(tmp_path, monkeypatch):
+    cluster = Cluster()
+    monkeypatch.setattr(gate, "kubectl", cluster)
+    ns = gate._Namespace(tmp_path / "kubeconfig", "shared-ns")
+    stale = ns.exchange(None, 1)
+    run = Run(submitted=1)
+
+    def fail(_settings):
+        ns.release(stale)
+        assert int(cluster.gate["data"]["until"]) > 1
+        raise RuntimeError("real apply failure")
+
+    run.launch = fail
+    with pytest.raises(RuntimeError, match="real apply failure"):
+        run.drive(config(tmp_path), cluster=cluster)
+    assert cluster.gate["data"]["until"] == "0"
+    assert run.started == []
+
+
+def test_preflight_for_conductors_checks_namespace_permissions():
+    with mock.patch.object(kubernetes, "_preflight", return_value="yes") as check:
+        kubernetes.kubernetes_auth_preflight(mock.sentinel.path, "ns", None, full_run=True)
+    for verb, kind in [("list", "resourcequotas"), ("get", "configmaps"), ("patch", "configmaps")]:
+        check.assert_any_call(mock.sentinel.path, "auth", "can-i", verb, kind, namespace="ns")

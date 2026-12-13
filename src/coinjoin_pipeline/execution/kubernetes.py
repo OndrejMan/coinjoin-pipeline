@@ -115,6 +115,8 @@ def kubernetes_auth_preflight(
     kubeconfig_path: Path,
     namespace: str,
     secret_name: str | None,
+    *,
+    full_run: bool = False,
 ) -> None:
     """Validate permissions and prerequisites for the S3-compatible emulation Job.
 
@@ -141,6 +143,7 @@ def kubernetes_auth_preflight(
             ("delete", "jobs.batch"),
             ("list", "jobs.batch"),
             ("list", "pods"),
+            *((("list", "resourcequotas"), ("get", "configmaps")) if full_run else ()),
             *(
                 (("create", "secrets"), ("list", "secrets"), ("patch", "secrets"), ("delete", "secrets"))
                 if secret_name is None
