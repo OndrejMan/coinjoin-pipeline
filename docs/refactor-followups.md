@@ -13,7 +13,7 @@ when done.
   report input), then `current`.
 - [ ] `ruff format` is still dirty in files the refactor did not own: `arguments.py` (formatting
   collapses the multi-line usage string; needs `# fmt: off` or a reshaped string),
-  `coinjoin_research.py`, `manifest.py`, `test_index_store.py`, `test_kubernetes_diagnostics.py`,
+  `manifest.py`, `test_index_store.py`, `test_kubernetes_diagnostics.py`,
   `test_liquidity.py`, `test_coinjoin_tools.py`.
 
 ## Small, non-breaking

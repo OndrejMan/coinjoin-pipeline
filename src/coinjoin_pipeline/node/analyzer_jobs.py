@@ -124,13 +124,13 @@ def coinjoin_tools(stage: Stage) -> None:
     if settings.get("input_uri"):
         source = str(settings["input_uri"]).rstrip("/")
         stage.storage.run("sync", f"{source}/*", f"{output / 'input'}/", check=True, timeout=None)
-    elif settings["run_input"]:
+    else:
         experiment = output / "input" / stage.run_id
         experiment.mkdir(parents=True)
         stage.download_optional(COINJOIN_ANALYSIS_DIR, experiment)
         stage.download_optional(EMULATOR_DATA_DIR, experiment / "data")
         if not any(path.is_file() for path in experiment.rglob("*")):
-            raise StageFailure("The run has no baseline or emulator data; provide analysis_input_uri")
+            raise StageFailure("The run has no baseline or emulator data; provide coinjoin_analysis.input_uri")
     (output / "invocation.json").write_text(json.dumps(settings["invocation"], indent=2) + "\n")
     for name, content in settings["files"].items():
         (output / name).write_text(content)

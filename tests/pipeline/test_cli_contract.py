@@ -70,7 +70,7 @@ def test_set_replaces_yaml_keys_with_their_types(tmp_path):
             "--set",
             "coinjoin_analysis.actions=detect_coordinators",
             "--set",
-            'coinjoin_analysis.research.input_indices=[0, 2]',
+            'coinjoin_analysis.target_paths=["first", "second"]',
             "--set",
             'kubernetes.planned_quota={"cpu": 2}',
         ]
@@ -79,7 +79,7 @@ def test_set_replaces_yaml_keys_with_their_types(tmp_path):
     assert config.pbs.walltime == "00:30:00"
     assert config.stages.blocksci is True
     assert config.coinjoin_analysis.actions == ("detect_coordinators",)
-    assert config.coinjoin_analysis.research.input_indices == (0, 2)
+    assert config.coinjoin_analysis.target_paths == ("first", "second")
     assert config.kubernetes.planned_quota == '{"cpu": 2}'
 
 

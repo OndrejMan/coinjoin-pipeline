@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
-import json
 from pathlib import Path, PurePosixPath
 import shlex
-import re
 from typing import TYPE_CHECKING
-
 
 from coinjoin_pipeline.storage.s3 import validate_artifact_uri
 
@@ -29,81 +25,14 @@ PROGRAM_ACTIONS = {
     "file_check": (),
     "visualize_coordinators": (),
     "perf_processing": (),
-    "analyze_tx_size": (),
-    "generate_llm_inputs": (),
-    "update_txids_with_wabisator": (),
     # The CRoCS daily workflow over a Dumplings snapshot; its operations are the protocols to process.
     "coinjoin_statistics": ("wasabi2", "wasabi1", "joinmarket"),
 }
 POSITIONAL_PROGRAMS = frozenset({"scan_results_plot", "file_check", "visualize_coordinators", "perf_processing"})
-RESEARCH_PROGRAMS = frozenset({"analyze_tx_size", "generate_llm_inputs", "update_txids_with_wabisator"})
 # Sequences of existing coinjoin-analysis commands, run by a shipped shell script.
 WORKFLOW_PROGRAMS = frozenset({"coinjoin_statistics"})
 WORKFLOW_SCRIPTS = {"coinjoin_statistics": Path(__file__).parent / "pbs/templates/coinjoin_statistics.sh"}
-MAINNET_PROGRAMS = frozenset(
-    {"parse_dumplings", "visualize_coordinators", "update_txids_with_wabisator", "coinjoin_statistics"}
-)
-EMULATION_PROGRAMS = frozenset({"parse_cj_logs", "generate_llm_inputs"})
-RESEARCH_FIELDS = {
-    "analyze_tx_size": {"txid", "tx_hex", "transaction_file", "input_indices", "output_indices", "allow_network"},
-    "generate_llm_inputs": {
-        "min_wallets",
-        "depth",
-        "permute_inputs",
-        "permute_outputs",
-        "force_limit_anon_score",
-        "plot",
-    },
-    "update_txids_with_wabisator": {"coordinator_file", "allow_network"},
-}
-
-
-def uses_run_input(options: CoinjoinAnalysisConfiguration) -> bool:
-    if options.program == "update_txids_with_wabisator":
-        return bool(options.research.coordinator_file)
-    if options.program == "analyze_tx_size":
-        return not options.research.tx_hex and not (
-            options.data_mode == "mainnet" and options.research.allow_network and not options.research.transaction_file
-        )
-    return True
-
-
-def research_option_errors(config: PipelineConfiguration) -> list[str]:
-    options, errors = config.coinjoin_analysis, []
-    settings = options.research
-    prefix = "coinjoin_analysis.research."
-    supplied = {path.removeprefix(prefix) for path in config.provided if path.startswith(prefix)}
-    unexpected = supplied - RESEARCH_FIELDS.get(options.program or "", set())
-    if unexpected:
-        errors.append(f"research options not supported by {options.program}: {', '.join(sorted(unexpected))}")
-    if options.program not in RESEARCH_PROGRAMS:
-        return errors
-    if options.env_vars or options.load_config or options.filename:
-        errors.append("research adapters use coinjoin_analysis.research settings, not parser switches")
-    if options.program != "generate_llm_inputs" and options.target_paths:
-        errors.append("this research adapter uses its named input file settings, not coinjoin_analysis.target_paths")
-    if settings.allow_network and options.data_mode != "mainnet":
-        errors.append("online sources are only available for mainnet data")
-    if settings.txid is not None and re.fullmatch(r"[0-9a-fA-F]{64}", settings.txid) is None:
-        errors.append("coinjoin_analysis.research.txid must contain 64 hexadecimal characters")
-    if options.program == "analyze_tx_size":
-        if settings.tx_hex and settings.transaction_file:
-            errors.append("choose raw tx_hex or transaction_file, not both")
-        if not (settings.txid or settings.tx_hex or settings.transaction_file):
-            errors.append("transaction size requires a TXID, raw tx_hex or transaction_file")
-        if settings.tx_hex and (len(settings.tx_hex) % 2 or re.fullmatch(r"[0-9a-fA-F]+", settings.tx_hex) is None):
-            errors.append("coinjoin_analysis.research.tx_hex must contain even-length hexadecimal data")
-        if not (settings.input_indices or settings.output_indices):
-            errors.append("select at least one input or output index for the transaction size calculation")
-        for indices in (settings.input_indices, settings.output_indices):
-            if any(index < 0 for index in indices) or len(indices) != len(set(indices)):
-                errors.append("transaction indices must be non-negative and must not repeat")
-    if options.program == "update_txids_with_wabisator" and not settings.allow_network:
-        errors.append("coordinator refresh needs coinjoin_analysis.research.allow_network for Wabisator and mempool.space")
-    for path in (settings.transaction_file, settings.coordinator_file):
-        if path is not None and not relative_path(path):
-            errors.append("research input files must be relative to the input dataset, without '..'")
-    return errors
+MAINNET_PROGRAMS = frozenset({"parse_dumplings", "visualize_coordinators", "coinjoin_statistics"})
 
 
 def relative_path(value: str) -> bool:
@@ -129,7 +58,6 @@ def option_errors(config: PipelineConfiguration) -> list[str]:
         )
     return [
         *_data_mode_errors(options),
-        *research_option_errors(config),
         *_placement_errors(config),
         *_operation_errors(options),
         *_input_errors(config),
@@ -141,7 +69,7 @@ def _data_mode_errors(options: CoinjoinAnalysisConfiguration) -> list[str]:
     errors = []
     if options.program in MAINNET_PROGRAMS and options.data_mode != "mainnet":
         errors.append(f"{options.program} is a mainnet operation; set coinjoin_analysis.data_mode mainnet")
-    if options.program in EMULATION_PROGRAMS and options.data_mode != "emulation":
+    if options.program == "parse_cj_logs" and options.data_mode != "emulation":
         errors.append(f"{options.program} requires emulation data with wallet labels")
     if options.program == "ww2_analyze_client":
         if options.data_mode == "mainnet" and "process_emulations" in options.actions:
@@ -221,25 +149,6 @@ def command_argv(options: CoinjoinAnalysisConfiguration, run_id: str) -> list[st
     """Pass public CLI flags as values, retaining multiple actions/targets where supported."""
     if options.program not in PROGRAM_ACTIONS:
         raise ValueError("select a coinjoin-analysis program")
-    if options.program in RESEARCH_PROGRAMS:
-        argv = [
-            "python",
-            "/work/coinjoin_research.py",
-            "--program",
-            options.program,
-            "--data-mode",
-            options.data_mode,
-            "--run-id",
-            run_id,
-            "--settings",
-            json.dumps(asdict(options.research)),
-        ]
-        paths = options.target_paths
-        if options.program == "generate_llm_inputs" and not paths and options.input_uri:
-            paths = ("coinjoin_tx_info.json",)
-        for path in paths:
-            argv.extend(["--target-path", path])
-        return argv
     if options.program in WORKFLOW_PROGRAMS:
         return ["bash", f"/work/{options.program}.sh", *options.actions]
     default = (

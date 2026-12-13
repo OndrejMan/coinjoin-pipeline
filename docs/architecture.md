@@ -198,7 +198,6 @@ Exporters (`pipeline/exporters/`, a standalone tree that never imports the host 
 | Report manifest: input hashes, images, reproducibility diff | `manifest.py` |
 | Report assembly and presentation | `cli.py`, `report_builder.py`, `markdown_report.py`, `report_types.py` |
 | Python explanations of the BlockSci detector rules | `heuristics.py` |
-| Research adapters copied into a coinjoin-analysis invocation | `coinjoin_research.py` |
 
 ## A Kubernetes → S3 → PBS run, step by step
 
@@ -570,11 +569,6 @@ the analyzer's existing public commands through `coinjoin_analysis.*`.
 runner uses the ordinary analysis job lifecycle. These jobs retain separate
 invocation outputs in `coinjoin-analysis-tools_data/` and do not replace the
 comparison baseline or run the report.
-The optional research adapters invoke existing functions for transaction size,
-labeled emulation sequences and mainnet coordinator refresh. They are delivered
-with each invocation rather than rebuilt into the analyzer image. Data-origin
-validation keeps wallet-ground-truth operations in emulation and public-chain
-lookups/coordinator refresh in mainnet.
 
 ## Images and their digests
 

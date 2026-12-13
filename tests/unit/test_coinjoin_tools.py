@@ -15,6 +15,8 @@ from coinjoin_pipeline.execution import coinjoin_tools
 from job_scripts import embedded_file
 from coinjoin_pipeline.execution.pbs.renderers import render_coinjoin_tools_pbs
 from coinjoin_pipeline.execution.stage_submission import StageRunner, full_run_plan_from_args
+from coinjoin_pipeline.node import analyzer_jobs
+from coinjoin_pipeline.node.stage import Stage, StageFailure
 from coinjoin_pipeline.storage.s3 import S3Target
 from s3_settings import S3_SETTINGS
 
@@ -47,7 +49,7 @@ def config(options, **overrides):
     [
         (program, actions)
         for program, actions in coinjoin_tools.PROGRAM_ACTIONS.items()
-        if program not in coinjoin_tools.RESEARCH_PROGRAMS | coinjoin_tools.WORKFLOW_PROGRAMS
+        if program not in coinjoin_tools.WORKFLOW_PROGRAMS
     ],
 )
 def test_catalog_matches_the_analyzers_public_argparse_choices(program, actions):
@@ -95,10 +97,7 @@ def test_catalog_covers_all_existing_commands_with_configurable_cli_inputs():
         )
         if parser or positional:
             commands.add(path.stem)
-    assert (
-        commands
-        == set(coinjoin_tools.PROGRAM_ACTIONS) - coinjoin_tools.RESEARCH_PROGRAMS - coinjoin_tools.WORKFLOW_PROGRAMS
-    )
+    assert commands == set(coinjoin_tools.PROGRAM_ACTIONS) - coinjoin_tools.WORKFLOW_PROGRAMS
 
 
 @pytest.mark.parametrize("program,actions", coinjoin_tools.PROGRAM_ACTIONS.items())
@@ -111,10 +110,6 @@ def test_every_public_operation_can_be_selected_without_report_dependencies(prog
             options["target_paths"] = ["memlog.csv"]
         if program == "ww2_analyze_client" and action != "process_emulations":
             options["data_mode"] = "mainnet"
-        if program == "analyze_tx_size":
-            options["research"] = {"tx_hex": "00", "input_indices": [0]}
-        if program == "update_txids_with_wabisator":
-            options["research"] = {"allow_network": True}
         model = config(options)
         model.validate()
         assert [stage.name for stage in full_run_plan_from_args(model).scheduled()] == ["coinjoin-analysis"]
@@ -146,6 +141,7 @@ def test_cli_accepts_multiple_actions_targets_and_switches_as_values():
     "options,match",
     [
         ({"program": "parse_cj_logs", "actions": ["plot_coinjoins"]}, "invalid operation"),
+        ({"program": "parse_cj_logs", "data_mode": "mainnet", "actions": ["analyze_only"]}, "wallet labels"),
         ({"program": "parse_cj_logs", "actions": ["collect_docker", "analyze_only"]}, "exactly one"),
         ({"program": "parse_cj_logs", "actions": ["analyze_only"], "target_paths": ["../outside"]}, "relative"),
         ({"program": "parse_dumplings", "actions": ["plot_coinjoins"]}, "own input dataset"),
@@ -207,8 +203,16 @@ def test_s3_runner_dispatches_the_selected_program_and_retains_all_outputs(monke
     assert (settings["output_directory"], settings["program"]) == ("coinjoin-analysis-tools_data", "parse_dumplings")
 
 
-
-
+def test_tools_without_input_uri_require_data_from_the_selected_run(tmp_path):
+    model = config({"program": "parse_cj_logs", "actions": ["analyze_only"]})
+    script = render_coinjoin_tools_pbs(S3Target.from_args(model), "docker://test/image", model.coinjoin_analysis)
+    stage = Stage(json.loads(embedded_file(script, "settings.json")), tmp_path)
+    stage.storage = Mock()
+    stage.storage.listing.return_value = []
+    stage.singularity = Mock()
+    with pytest.raises(StageFailure, match="coinjoin_analysis.input_uri"):
+        analyzer_jobs.coinjoin_tools(stage)
+    stage.singularity.assert_not_called()
 
 
 def test_rendered_shell_handles_quoted_values(tmp_path):

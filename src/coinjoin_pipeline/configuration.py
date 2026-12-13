@@ -288,23 +288,6 @@ class MainnetSyncConfiguration(ConfigurationModel):
 
 
 @dataclass(frozen=True, slots=True)
-class ResearchAnalysisConfiguration(ConfigurationModel):
-    txid: str | None = option(None)
-    tx_hex: str | None = option(None)
-    transaction_file: str | None = option(None)
-    input_indices: tuple[int, ...] = option(())
-    output_indices: tuple[int, ...] = option(())
-    allow_network: bool = option(False)
-    min_wallets: int = option(1, minimum=1)
-    depth: int = option(100, minimum=1)
-    permute_inputs: bool = option(False)
-    permute_outputs: bool = option(False)
-    force_limit_anon_score: float = option(100.0, minimum=0)
-    plot: bool = option(False)
-    coordinator_file: str | None = option(None)
-
-
-@dataclass(frozen=True, slots=True)
 class CoinjoinAnalysisConfiguration(ConfigurationModel):
     program: (
         Literal[
@@ -315,9 +298,6 @@ class CoinjoinAnalysisConfiguration(ConfigurationModel):
             "file_check",
             "visualize_coordinators",
             "perf_processing",
-            "analyze_tx_size",
-            "generate_llm_inputs",
-            "update_txids_with_wabisator",
             "coinjoin_statistics",
         ]
         | None
@@ -330,7 +310,6 @@ class CoinjoinAnalysisConfiguration(ConfigurationModel):
     input_uri: str | None = option(None)
     filename: str | None = option(None)
     data_mode: Literal["emulation", "mainnet"] = option("emulation")
-    research: ResearchAnalysisConfiguration = field(default_factory=ResearchAnalysisConfiguration)
 
 
 @dataclass(frozen=True, slots=True)
