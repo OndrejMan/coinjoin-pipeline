@@ -90,6 +90,8 @@ def test_the_bundle_is_a_checkout_the_conductor_can_run_from(tmp_path: Path) -> 
     assert {
         "src/coinjoin_pipeline/cli.py",
         "src/coinjoin_pipeline/execution/resume.py",
+        "src/coinjoin_pipeline/execution/quota_admission.py",
+        "src/coinjoin_pipeline/execution/emulation_quota.py",
         "src/coinjoin_pipeline/execution/pbs/templates/conductor.sh",
         "pipeline/exporters/worker.py",
     } <= names

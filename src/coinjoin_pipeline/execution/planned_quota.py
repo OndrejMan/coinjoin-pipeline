@@ -3,8 +3,9 @@
 The emulator creates its wallet pods over minutes, so the namespace quota's ``used`` lags the
 run's real share. A launcher that knows the run's pod sizes (the Scenario Lab, from its
 src/domain/quota.ts) passes the run's peak as ``kubernetes.planned_quota``; the Job carries it, so a
-queue in any Lab reading the namespace can reserve that space before the pods exist. The
-pipeline does not model pod sizes and only checks the shape.
+queue in any Lab reading the namespace can reserve that space before the pods exist.
+This module validates the wire format. The full-run conductor checks the peak again
+before each submission and fills missing estimates in emulation_quota.
 """
 
 from __future__ import annotations

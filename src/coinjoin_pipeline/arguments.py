@@ -156,7 +156,8 @@ HELP = {
     "emulation_timeout": "seconds to wait for the emulation before giving up",
     "emulation_retries": (
         "S3 full-run: how many times a failed or timed-out emulation runs again under the same run ID; "
-        "each failed attempt moves to .pipeline/attempts/<n>/ of the run prefix. The job that drives the "
+        "waiting for namespace quota costs no attempt. Each failed attempt moves to "
+        ".pipeline/attempts/<n>/ of the run prefix. The job that drives the "
         "run also drives it again that many times after S3, Kubernetes or PBS failed it, not after a "
         "setup only the user can fix (a missing kubeconfig, credentials Kubernetes rejects)"
     ),

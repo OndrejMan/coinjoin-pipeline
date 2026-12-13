@@ -485,9 +485,13 @@ Extra rules for the S3 chain:
   run's objects by its labels, waits until no Job, pod, service or temporary
   Secret carries the run ID, moves everything the failed attempt left outside
   `.pipeline/` and `research_manifest.json` to `.pipeline/attempts/<attempt>/`
-  of the prefix, and creates the Job again under the same run ID, at most N
-  times. Each attempt gets the whole `emulation_timeout`. A Job that could not
-  be created is not retried. The number of the attempt whose Job was applied is
+  of the prefix, and waits for quota before creating the Job again under the
+  same run ID, at most N times. Each attempt gets the whole `emulation_timeout`.
+  The conductor checks CPU, memory and pod capacity before every submission.
+  Insufficient room, transient read failures and competing submissions wait
+  30 seconds before a fresh check. This wait only uses conductor walltime.
+  An explicit quota rejection of the temporary Secret or the Job at submission
+  also goes back through this check. Other apply errors propagate. The number of the attempt whose Job was applied is
   kept in `.pipeline/conductor/emulation-attempt`, so a conductor that continues
   the run (`--resume-run`) waits for a live attempt, retries a failed one only
   while N allows, and never starts an emulation whose attempts are used up.
@@ -499,6 +503,8 @@ Extra rules for the S3 chain:
 
 ## Requirements checked before submission
 
+- A full run checks the right to list ResourceQuotas and to read ConfigMaps
+  in addition to the Job's existing permissions. See [emulation quota](architecture.md#emulation-quota).
 - An external Bitcoin or BlockSci directory, a script and a notebook given by path
   must resolve under `/storage/` (MetaCentrum shared storage).
 - A `pbs-from-s3` mappings or report job without the baseline in the same command

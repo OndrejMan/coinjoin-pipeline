@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
 from coinjoin_pipeline.execution.kubernetes import (
     EMULATION_JOB_START_TIMEOUT_SECONDS,
+    SubmissionQuotaError,
     collect_emulation_diagnostics,
     delete_emulation_job,
     delete_temporary_s3_secret,
@@ -22,10 +24,11 @@ from coinjoin_pipeline.execution.kubernetes import (
     kubernetes_job_probe,
     resolve_kubeconfig,
     emulation_job_name,
+    wait_until_run_id_unused,
 )
 from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
 from coinjoin_pipeline.execution.emulation_retry import prepare_emulation_retry
-from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, wait_for_s3_marker
+from coinjoin_pipeline.execution.markers import S3_POLL_INTERVAL_SECONDS, RunFailedError, RunSetupError, wait_for_s3_marker
 from coinjoin_pipeline.execution.quota_admission import admission
 from coinjoin_pipeline.execution.staging import STAGED_EXPORTERS_COMPLETE, staged_exporters_state
 from coinjoin_pipeline.run_records import emulation_job_state, marker_state
@@ -81,11 +84,26 @@ def emulation_job(args: Experiment) -> dict | None:
 
 
 def _start_emulation_attempt(args: PipelineConfiguration, run_prefix: str, access: S3Access, attempt: int) -> None:
-    attempts = args.experiment.emulation_retries + 1
-    with admission(args, attempt) as admitted:
-        if attempt > 1:
-            print(f"[full-run] Starting emulation attempt {attempt} of {attempts}", flush=True)
-        run_kubernetes_emulation(admitted)
+    experiment = args.experiment
+    cluster = experiment.kubernetes
+    while True:
+        try:
+            with admission(args, attempt) as admitted:
+                if attempt > 1:
+                    print(f"[full-run] Starting emulation attempt {attempt} of {experiment.emulation_retries + 1}", flush=True)
+                run_kubernetes_emulation(admitted)
+            break
+        except SubmissionQuotaError as error:
+            # A different workload may have filled the namespace since the last read.
+            # No Job was admitted. Let partial support resources disappear, then resample.
+            print(f"[quota] {error}, waiting {S3_POLL_INTERVAL_SECONDS}s before rechecking attempt {attempt}", flush=True)
+            time.sleep(S3_POLL_INTERVAL_SECONDS)
+            wait_until_run_id_unused(
+                resolve_kubeconfig(cluster.kubeconfig),
+                cluster.namespace,
+                required(experiment.run_id, "run_id"),
+                secrets=experiment.artifacts.secret_name is None,
+            )
     record_emulation_attempt(access, run_prefix, attempt)
 
 
@@ -147,13 +165,16 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
                 # The uploader writes a marker before the Job ends, so an ended Job without one lost its data.
                 ended = "is gone" if job is None else f"ended ({state})"
                 failure = f"the emulation Job of run {run_id} {ended} without an upload marker; its artifacts are lost"
-        # An attempt nobody recorded still happened: its marker or its Job is the evidence.
-        submitted = max(submitted, 1)
-        if submitted >= attempts:
+        # A predecessor may have applied the Job but died before recording it.
+        # Preserve its number before archiving the only evidence and waiting for room.
+        if max(submitted, 1) >= attempts:
             raise RunFailedError(f"{failure}, start a new run")
         if args.launch.dry_run:
-            print(f"[dry-run] Would run the emulation again as attempt {submitted + 1} of {attempts}")
+            print(f"[dry-run] Would check quota and run the emulation again as attempt {max(submitted, 1) + 1} of {attempts}")
             return
+        if not submitted:
+            submitted = 1
+            record_emulation_attempt(access, run_prefix, submitted)
         print(f"[full-run] Emulation attempt {submitted} of {attempts} failed: {failure}", file=sys.stderr)
         prepare_emulation_retry(args.experiment, run_prefix, access, failed_attempt=submitted)
         _start_emulation_attempt(args, run_prefix, access, submitted + 1)

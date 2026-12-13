@@ -55,6 +55,10 @@ CONTROLLER_FATAL_SUMMARY_MARKERS = (
 )
 
 
+class SubmissionQuotaError(RuntimeError):
+    """Kubernetes explicitly refused creation before the emulation Job existed."""
+
+
 def resolve_kubeconfig(value: str | None) -> Path:
     """The kubeconfig option, else the first file of $KUBECONFIG, else ~/.kube/config, as kubectl reads them."""
     if not value:
@@ -447,6 +451,8 @@ def create_temporary_s3_secret(
             f"Secret {name} already exists in namespace {namespace}; it is not this run's, "
             "so it is left alone. Choose another run ID"
         )
+    if created.returncode and "exceeded quota:" in _output(created).lower():
+        raise SubmissionQuotaError(f"quota rejected temporary Secret {name}")
     if created.returncode:
         raise RuntimeError(f"could not create the temporary S3 Secret {name}: {_output(created)}")
     print(f"[kubernetes] Created temporary S3 Secret {name}; it is deleted after the upload")
@@ -711,10 +717,21 @@ def apply_emulation_resources(manifest: str, kubeconfig_path: Path, *, temporary
     # The manifest orders the support resources before the Job, so a partial
     # apply can leave them behind with no Job to own them.
     applied = subprocess.run(
-        kubectl_command(kubeconfig_path, "apply", "-f", "-"), input=manifest, text=True, check=False
+        kubectl_command(kubeconfig_path, "apply", "-f", "-"),
+        input=manifest,
+        text=True,
+        check=False,
+        stderr=subprocess.PIPE,
     )
+    if applied.stderr:
+        print(applied.stderr, file=sys.stderr, end="")
     if applied.returncode:
-        raise roll_back(f"kubectl apply failed with exit {applied.returncode}")
+        failure = roll_back(f"kubectl apply failed with exit {applied.returncode}")
+        # A partial apply can have created the Job despite another object's error.
+        # Repeat only when the server explicitly refused this Job itself.
+        if f'jobs.batch "{job_name}" is forbidden: exceeded quota:' in (applied.stderr or ""):
+            raise SubmissionQuotaError(f"quota rejected Job {job_name}") from failure
+        raise failure
     uid_result = kubectl(kubeconfig_path, "get", "job", job_name, "-o", "jsonpath={.metadata.uid}", namespace=namespace)
     job_uid = (uid_result.stdout or "").strip()
     if uid_result.returncode or not job_uid:

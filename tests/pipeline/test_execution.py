@@ -97,6 +97,8 @@ class FullRunS3OrchestrationTest(unittest.TestCase):
             "qdel_pbs_job": f"{markers}.qdel_pbs_job",
         }
         patches = {name: mock.patch(target) for name, target in targets.items()}
+        # These tests model the conductor with no live cluster, including its pre-submit check.
+        patches["quota"] = mock.patch("coinjoin_pipeline.execution.quota_admission._Namespace.items", return_value=[])
         # The records of a new run: nothing uploaded, no attempt applied, no job, and a Job only once one is.
         patches["marker_state"] = mock.patch(f"{workflow}.marker_state", return_value=None)
         patches["stage_marker_state"] = mock.patch(f"{resume}.stage_marker", return_value=None)

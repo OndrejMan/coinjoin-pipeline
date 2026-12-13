@@ -273,6 +273,8 @@ request the queue never grants. A quota that is full for now stays retryable.
    `research_manifest.json`. A failed preflight therefore leaves nothing behind
    under the run ID.
 3. **Emulate** (`emulation.py`, `kubernetes.render_emulation_resources`).
+   Before each new `full-run` Job, including the first and resumed retries, the
+   conductor [waits for namespace capacity](#emulation-quota).
    One `kubectl apply` creates a ServiceAccount, a ConfigMap with the scenario, a
    Role, a RoleBinding and the Job; the Job is then made the owner of the other
    four, so deleting it removes them. The namespace must already exist; the pipeline
@@ -306,10 +308,11 @@ request the queue never grants. A quota that is full for now stays retryable.
    probes the Job with `kubectl` (`kubernetes_job_probe`). On a failure it prints the
    collected Kubernetes diagnostics and deletes the Job. With `emulation_retries` it then
    clears the run's Kubernetes objects, moves the attempt's artifacts to
-   `.pipeline/attempts/<n>/` and starts the next attempt under the same run ID. The number
+   `.pipeline/attempts/<n>/` and waits for capacity before starting the next
+   attempt under the same run ID. The number
    of the attempt whose Job was applied is in `.pipeline/conductor/emulation-attempt`, so
    a conductor that continues the run neither repeats a live attempt nor exceeds the
-   retries.
+   retries. Merely waiting for capacity creates no Job or attempt receipt.
 5. **Submit the PBS graph** (`stage_submission.submit_pbs_graph`). Under the
    run's `.pbs-submit.lock`, a fresh submission refuses to overlap an active or
    unverifiable job. A resume keeps completed work and adopts live jobs whose
@@ -337,6 +340,43 @@ over 13.5 hours: a twelve-hour ticket, replaced about every six hours, `qstat` p
 throughout; how long that goes on, and a `qsub` from a job past its twelfth hour, are not
 measured. Hosts without `kinit` and the local PBS container skip the check;
 `pbs-from-s3` and `mainnet-sync` only submit and return, so they need no renewal.
+
+### Emulation quota
+
+The queue picks a namespace. In that namespace every `full-run` conductor
+checks capacity immediately before a new submission, including the first
+launch and every retry (`execution/quota_admission.py`). A dry run, an
+already uploaded emulation and adoption of a live Job skip this check.
+Standalone `emulate` has no conductor or retries.
+
+- Use the Lab's `kubernetes.planned_quota` for the whole run. For CLI calls
+  with an incomplete plan, fill it from the bundled scenario and keep the
+  larger value per resource. Keep `execution/emulation_quota.py` in sync
+  with the emulator's pod sizes and the Lab's `src/domain/quota.ts`.
+- At every check, read the namespace ResourceQuotas, Jobs and pods. For CPU
+  and memory requests and limits, and pod count, start with the higher of
+  quota usage and live pods. Add only the unallocated part of each unfinished
+  Job's plan, grouped by run ID and owner. Include unlabelled pods in usage.
+  Leave 512 MiB and 250m CPU in reserve. With unknown or other owners,
+  reserve 2 CPU for requests and 3 CPU for limits. Cap the reserve at the
+  space left by this run in an empty namespace.
+- In a quota-managed namespace, conductors coordinate through a single
+  ConfigMap, `coinjoin-emulation-admission-v1`. Its conditional create or
+  patch uses the revision read before listing Jobs and pods. A competing
+  submission invalidates that revision. Only the winner submits a Job with
+  its plan annotation. It clears the claim by revision after submission or
+  failure. A crashed process leaves a claim that expires after five minutes.
+  The empty coordination object remains for the next submission. It has no
+  run labels or credentials. Other launchers can still consume capacity.
+- On a shortage or an inconclusive read, wait 30 seconds and take a new
+  snapshot without holding the claim. The conductor log records the run,
+  namespace, attempt, resource totals and decision. CPU is in millicores
+  and memory in bytes. Invalid permissions and an impossible peak are setup
+  errors. A temporary quota refusal of the Secret or Job at creation also
+  waits and rechecks. Once the Job is applied, a later pod failure belongs
+  to that attempt. Waiting uses PBS walltime but does not start the Job
+  timeout or consume a retry. The conductor records the attempt in S3 only
+  after submission.
 
 ### The stage graph
 

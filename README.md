@@ -398,7 +398,12 @@ cancels dependent mappings/report jobs if a prerequisite fails, and prints `kube
 diagnostics if the emulation fails. With `emulation_retries: N` (default 0) a
 failed or timed-out emulation runs again under the same run ID, at most N times;
 each failed attempt's artifacts move to `.pipeline/attempts/<attempt>/` of the
-run prefix. A still-running sibling analyzer job is
+run prefix. Before the first Job and every retry, the conductor checks the
+namespace quota for the whole scenario, including wallets that start later.
+It waits in 30-second intervals for enough room. This uses PBS walltime but
+does not spend an emulation attempt or its execution timeout. Look for
+`[quota]` in the conductor log. The [admission check](docs/architecture.md#emulation-quota)
+also accounts for other launching runs. A still-running sibling analyzer job is
 deliberately left in place on failure — its results upload to the bucket
 independently and remain usable; cancel it with `qdel` if they are not needed. `parallel`
 and a full-run `blocksci.script` are not supported in S3 mode. Optional

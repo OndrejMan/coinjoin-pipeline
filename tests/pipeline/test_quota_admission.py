@@ -181,6 +181,23 @@ def test_interrupted_wait_is_resumable_and_never_charges_a_retry(tmp_path, monke
     assert run.started == [3]
 
 
+def test_missing_first_receipt_survives_interruption_after_archiving(tmp_path, monkeypatch):
+    settings = config(tmp_path)
+    cluster = Cluster()
+    cluster.quotas = [limit(used="70")]
+    run = Run(upload="failed", submitted=0, waits=[None])
+    monkeypatch.setattr(gate.time, "sleep", mock.Mock(side_effect=KeyboardInterrupt))
+    with mock.patch.object(run, "launch", wraps=run.launch) as launch:
+        with pytest.raises(KeyboardInterrupt):
+            run.drive(settings, cluster=cluster)
+        launch.assert_not_called()
+        assert run.submitted == 1 and run.upload is None
+        cluster.quotas = [limit()]
+        run.drive(settings, cluster=cluster)
+        launch.assert_called_once()
+    assert run.submitted == 2
+
+
 def test_transient_api_error_and_missing_usage_never_admit_blindly(tmp_path, monkeypatch):
     cluster = Cluster()
     run = Run(submitted=1, waits=[None])
@@ -264,3 +281,83 @@ def test_preflight_for_conductors_checks_namespace_permissions():
         kubernetes.kubernetes_auth_preflight(mock.sentinel.path, "ns", None, full_run=True)
     for verb, kind in [("list", "resourcequotas"), ("get", "configmaps"), ("patch", "configmaps")]:
         check.assert_any_call(mock.sentinel.path, "auth", "can-i", verb, kind, namespace="ns")
+
+
+def test_real_lab_plan_takes_precedence_and_no_job_starts_while_waiting(tmp_path, monkeypatch):
+    settings = full_run(tmp_path, 1)
+    peak = quota.scenario_peak("wasabi", scenario(62))
+    plan = quota.annotation(peak)
+    cluster = Cluster()
+    cluster.quotas = [limit(used="49")]
+    config_with_plan = replace(settings.experiment.kubernetes, planned_quota=plan)
+    settings = replace(settings, experiment=replace(settings.experiment, kubernetes=config_with_plan))
+    run = Run(submitted=1, waits=[None])
+
+    def clear(_seconds):
+        assert not run.started and run.job is None
+        cluster.quotas = [limit(used="20")]
+
+    monkeypatch.setattr(gate.time, "sleep", clear)
+    with mock.patch.object(run, "launch", wraps=run.launch) as launch:
+        run.drive(settings, cluster=cluster)
+    assert run.started == [2] and cluster.calls.count(("get", "resourcequotas")) == 2
+    assert launch.call_args.args[0].experiment.kubernetes.planned_quota == plan
+
+
+def test_job_refusal_during_apply_rechecks_without_spending_an_attempt(tmp_path, monkeypatch):
+    run = Run(submitted=1, waits=[None])
+    cluster = Cluster()
+    original = run.launch
+    submissions = []
+
+    def submit(settings):
+        submissions.append(settings)
+        if len(submissions) == 1:
+            raise kubernetes.SubmissionQuotaError("quota rejected Job")
+        original(settings)
+
+    run.launch = submit
+    sleep = mock.Mock()
+    monkeypatch.setattr(gate.time, "sleep", sleep)
+    with mock.patch("coinjoin_pipeline.execution.emulation_drive.wait_until_run_id_unused") as cleared:
+        run.drive(config(tmp_path), cluster=cluster)
+    cleared.assert_called_once()
+    sleep.assert_called_once()
+    assert cluster.calls.count(("get", "resourcequotas")) == 2
+    assert run.started == [2] and run.prepared == [1] and len(submissions) == 2
+
+
+@pytest.mark.parametrize("kind", ["jobs.batch", "configmaps"])
+def test_partial_apply_is_only_retried_on_explicit_job_refusal(tmp_path, kind):
+    manifest = json.dumps(
+        {
+            "items": [
+                {"kind": "Job", "metadata": {"name": "cj-run", "namespace": "ns", "labels": {"coinjoin.run-id": "run"}}}
+            ]
+        }
+    )
+    denial = f'{kind} "cj-run" is forbidden: exceeded quota: ns'
+    with (
+        mock.patch.object(kubernetes.subprocess, "run", return_value=Cluster.reply(None, denial)),
+        mock.patch.object(kubernetes, "delete_emulation_run_resources") as rollback,
+        pytest.raises(RuntimeError) as error,
+    ):
+        kubernetes.apply_emulation_resources(manifest, tmp_path / "kubeconfig")
+    rollback.assert_called_once()
+    assert isinstance(error.value, kubernetes.SubmissionQuotaError) == (kind == "jobs.batch")
+
+
+def test_no_quota_does_not_create_shared_resources(tmp_path):
+    cluster = Cluster()
+    cluster.quotas.clear()
+    run = Run(submitted=1, waits=[None]).drive(full_run(tmp_path, 1), cluster=cluster)
+    assert run.started == [2]
+    assert cluster.calls == [("get", "resourcequotas")]
+
+
+def test_foreign_configmap_is_never_modified(tmp_path):
+    cluster = Cluster()
+    cluster.gate = {"metadata": {"labels": {"other": "true"}}}
+    with pytest.raises(RunSetupError, match="another application"):
+        Run(submitted=1).drive(config(tmp_path), cluster=cluster)
+    assert all(verb == "get" for verb, _ in cluster.calls)
