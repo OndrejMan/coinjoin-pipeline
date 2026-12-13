@@ -25,6 +25,7 @@ from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.execution import stage_submission
 from coinjoin_pipeline.execution.pbs import analysis_modes
 from coinjoin_pipeline.execution.pbs import renderers
+from coinjoin_pipeline.execution.pbs.validation import PBSError
 from job_scripts import embedded_file
 from coinjoin_pipeline.images import IMAGE_ENVIRONMENT, REGISTRY_ENVIRONMENT
 
@@ -65,7 +66,7 @@ CASES: dict[str, dict] = {
     "notebook-over-the-index-in-place": index_job(
         "notebook-in-place",
         MULTIJOB,
-        task="notebook",
+        jupyter=True,
         index_dir=INDEX,
         dumplings_dir="/scratch/multijob-brno/user/mainnet/dumplings/Scanner",
         notebook_port=9000,
@@ -74,7 +75,7 @@ CASES: dict[str, dict] = {
     "notebook-with-the-index-in-its-scratch": index_job(
         "notebook-in-scratch",
         MULTIJOB,
-        task="notebook",
+        jupyter=True,
         index_dir=INDEX,
         index_backup_uri=BACKUP,
         index_in_scratch=True,
@@ -83,7 +84,7 @@ CASES: dict[str, dict] = {
     "notebook-restoring-a-kept-index": index_job(
         "notebook-restore",
         MULTIJOB,
-        task="notebook",
+        jupyter=True,
         index_dir=INDEX,
         index_backup_uri=BACKUP,
         restore_index=True,
@@ -93,7 +94,7 @@ CASES: dict[str, dict] = {
     "script-over-the-persistent-index": index_job(
         "script-persistent",
         MULTIJOB,
-        task="script",
+        task="analyze",
         script="scripts/blocksci_script_smoke.py",
         index_dir=INDEX,
         pin_height=850000,
@@ -103,7 +104,7 @@ CASES: dict[str, dict] = {
     "external-report-with-false-positives": index_job(
         "external-report",
         MULTIJOB,
-        task="external",
+        task="analyze",
         index_dir=INDEX,
         index_backup_uri=BACKUP,
         index_in_scratch=True,
@@ -183,6 +184,8 @@ def render(arguments: list[str], tmp_path: Path) -> dict:
 
 def describe(script: str) -> dict:
     settings = json.loads(embedded_file(script, "settings.json"))
+    if "script_text" in settings:
+        assert settings.pop("script_text") == Path(settings["user_script"]).read_text(encoding="utf-8")
     if "files" in settings:
         # Sources shipped with a tools job: their names matter here, their text does not.
         settings["files"] = sorted(settings["files"])
@@ -234,3 +237,40 @@ def test_notebook_can_require_one_pbs_vnode(tmp_path):
 
     with pytest.raises(renderers.PBSError, match="Invalid PBS vnode"):
         render(["run", str(path), "--set", "blocksci.notebook_vnode=^compute-01"], tmp_path)
+
+
+def test_cli_notebook_runs_an_editable_copy_then_exits_without_a_report(tmp_path):
+    from types import SimpleNamespace
+    from coinjoin_pipeline.node.blocksci_analysis_jobs import seed_notebook
+
+    source = tmp_path / "example.ipynb"
+    source.write_text(json.dumps({"nbformat": 4, "cells": [], "metadata": {}}))
+    data = index_job("batch", task="analyze", notebook=str(source))
+    del data["blocksci"]["workflow"]
+    path = tmp_path / "job.yaml"
+    path.write_text(yaml.safe_dump(data))
+    jobs = render(["run", str(path)], tmp_path)
+    assert list(jobs) == ["blocksci-notebook"]
+    settings = jobs["blocksci-notebook"]["settings"]
+    assert settings["output"]["notebook"]
+    output = tmp_path / "workspace"
+    output.mkdir()
+    assert seed_notebook(SimpleNamespace(), output, settings["initial_notebook"]) == {
+        "name": source.name, "exit": True,
+    }
+    assert (output / source.name).read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("name, text", [
+    ("bad.ipynb", "invalid"),
+    ("bad.ipynb", '{"nbformat": 3, "cells": []}'),
+    ("bad.ipynb", '{"nbformat": 4, "cells": [123]}'),
+    ("not-a-notebook.py", "print(1)"),
+])
+def test_bad_notebook_refused_before_submission(tmp_path, name, text):
+    source = tmp_path / name
+    source.write_text(text)
+    path = tmp_path / "job.yaml"
+    path.write_text(yaml.safe_dump(index_job("batch", task="analyze", notebook=str(source))))
+    with pytest.raises(PBSError, match=r"blocksci\.notebook"):
+        render(["run", str(path)], tmp_path)

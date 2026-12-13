@@ -26,7 +26,7 @@ stages:
 blocksci:
   # Parse once and run detection from the checksummed reusable cache.
   workflow: reusable
-  task: detect
+  task: analyze
 
 mappings:
   mining_fee_rate: 1

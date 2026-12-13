@@ -353,10 +353,19 @@ BlockSci part depends on `blocksci.workflow` and `blocksci.task`:
 | task `parse` | `blocksci-parse` alone |
 | task `update` | `blocksci-update` alone |
 
-The work stage is `blocksci-analyze` for `detect` and `blocksci-<task>` for
-`script`, `notebook`, `external` and `backup`. The report exists only for
-`detect`, and in a `full-run` only when the baseline runs too
-(`runs_unified_report`). Stage names are part of the marker and log protocol, so
+The optional `blocksci.workflow` defaults to `combined` for `full-run`.
+For `pbs-from-s3` it defaults to `reusable` for `parse` and `cached` otherwise.
+A cached analysis over a run checks for the manifest, archive and checksum
+before submitting any jobs. Re-parsing an emulation requires an explicit
+`combined` (standard analysis) or `reusable` (any analysis).
+
+The `analyze` task selects one worker. Plain analysis runs `blocksci-analyze`
+and feeds `unified-report` when a baseline is available. `blocksci.script`
+selects `blocksci-script`. `blocksci.notebook` (batch) and `blocksci.jupyter`
+(interactive) select `blocksci-notebook`. `blocksci.external_baseline_uri`
+selects `blocksci-external`, which builds the external report in the same job.
+The index backup task runs `blocksci-backup`.
+Stage names are part of the marker and log protocol, so
 runners dispatch on `StageKind`, and several names share one PBS budget
 (`RESOURCE_GROUPS`).
 
@@ -413,7 +422,7 @@ from `pipeline/exporters/artifact_paths.py`.
 | `blocksci_data/` | BlockSci parse | the working index (`config.json`, `parsed/`); on the S3 path it stays on job scratch |
 | `blocksci-parse_data/` | BlockSci parse (S3 runs) | the published index: archive, `.sha256`, manifest |
 | `blocksci-analysis_data/` | BlockSci analysis | `blocksci_analysis.json`, the only BlockSci input of the report |
-| `blocksci-custom-analysis_data/`, `blocksci-notebooks_data/` | `script` and `notebook` tasks | their outputs |
+| `blocksci-custom-analysis_data/`, `blocksci-notebooks_data/` | Script and notebook analyses | their outputs |
 | `coinjoin-mappings_data/` | mappings | `coinjoin_mappings.json` |
 | `dumplings_data/` | Dumplings (`stages.dumplings`) | `dumplings_detection.json`, the scanner's `Scanner/` and the Core and Dumplings logs |
 | `coinjoinPipeline_data/` | report | `unified_report.json` and `.md`, `emulator_data.json`, `liquidity_dataset.json`, `liquidity_events.csv` |

@@ -14,7 +14,7 @@ from types import NoneType, UnionType
 from typing import Literal, Mapping, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from coinjoin_pipeline.execution.pbs.defaults import PBSMultijob, PBSScratchType
-from coinjoin_pipeline.execution.stages import BlockSciWorkflow
+from coinjoin_pipeline.execution.stages import BlockSciOperation, BlockSciTask, BlockSciWorkflow
 
 T = TypeVar("T")
 
@@ -35,7 +35,6 @@ def required(value: T | None, name: str) -> T:
 PipelineAction = Literal["full-run", "emulate", "pbs-from-s3", "compare-versions", "mainnet-sync"]
 Engine = Literal["wasabi", "joinmarket"]
 CoinjoinType = Literal["wasabi2", "joinmarket"]
-BlockSciTask = Literal["detect", "parse", "update", "script", "notebook", "external", "backup"]
 BlockSciNetwork = Literal["bitcoin", "bitcoin_testnet", "bitcoin_regtest"]
 JoinMarketDetector = Literal["possible", "definite"]
 MappingMode = Literal["numeric", "all"]
@@ -106,8 +105,10 @@ class ImageConfiguration(ConfigurationModel):
 @dataclass(frozen=True, slots=True)
 class BlockSciConfiguration(ConfigurationModel):
     workflow: BlockSciWorkflow = option("combined")
-    task: BlockSciTask = option("detect")
+    task: BlockSciTask = option("analyze")
     script: str | None = option(None)
+    notebook: str | None = option(None)
+    jupyter: bool = option(False)
     cache_source_run_id: str | None = option(None)
     notebook_port: int = option(8888, minimum=1)
     notebook_vnode: str | None = option(None, actions=("pbs-from-s3",))
@@ -121,7 +122,7 @@ class BlockSciConfiguration(ConfigurationModel):
     network: BlockSciNetwork | None = option(None)
     max_block: int | None = option(None, minimum=0)
     expected_block_hash: str | None = option(None)
-    # Script task only: the last height the analysis may see (Blockchain(config, pin_height + 1))
+    # Scripts and external comparisons: the last height the analysis may see (Blockchain(config, pin_height + 1))
     # and the half-open range [scan_start_height, scan_end_height) it scans.
     pin_height: int | None = option(None, minimum=0)
     scan_start_height: int | None = option(None, minimum=0)
@@ -142,6 +143,19 @@ class BlockSciConfiguration(ConfigurationModel):
     dumplings_dir: str | None = option(None)
     # With restore_index: S3 object where the job reports the size of the kept copy.
     storage_report_uri: str | None = option(None)
+
+    @property
+    def operation(self) -> BlockSciOperation:
+        """Resolve the public task into one job. Validation rejects conflicting selectors."""
+        if self.task != "analyze":
+            return self.task
+        if self.script is not None:
+            return "script"
+        if self.notebook is not None or self.jupyter:
+            return "notebook"
+        if self.external_baseline_uri is not None:
+            return "external"
+        return "analyze"
 
 
 @dataclass(frozen=True, slots=True)

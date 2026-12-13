@@ -96,3 +96,12 @@ def test_notebook_directory_is_validated_on_compute_node_not_submitting_containe
         "blocksci-notebook", BlockSciConfiguration(notebooks_dir="/storage/not-present-locally/notebooks")
     )
     assert settings["output"]["notebooks_dir"] == "/storage/not-present-locally/notebooks"
+
+
+def test_local_script_is_the_exact_source_sent_to_the_node(tmp_path):
+    path = tmp_path / "test.py"
+    source = b"print('actual script')\r\n"
+    path.write_bytes(source)
+    mode = analysis_mode_settings("blocksci-script", BlockSciConfiguration(script=str(path)))
+    assert mode["script_text"].encode() == source
+    assert mode["output"]["relative"] == "blocksci-custom-analysis_data"

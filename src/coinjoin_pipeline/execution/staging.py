@@ -101,13 +101,8 @@ def pbs_stages_need_exporters(args: PipelineConfiguration) -> bool:
     """Return whether this S3 PBS invocation runs the exporter checkout."""
     if not args.stages.blocksci:
         return False
-    task = args.blocksci.task
-    return args.blocksci.workflow == "combined" or task in {
-        "detect",
-        "external",
-        "parse",
-        "update",
-    }
+    # A reusable script or notebook also schedules the parser, which needs worker.py.
+    return args.blocksci.workflow == "reusable" or args.blocksci.operation in {"analyze", "external", "update"}
 
 
 def ensure_staged_exporters(args: PipelineConfiguration) -> None:

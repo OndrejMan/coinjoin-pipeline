@@ -52,18 +52,18 @@ VALID = {
     "persistent update": persistent("update", index_backup_uri=BACKUP, **ARCHIVE),
     "persistent backup": persistent("backup", index_backup_uri=BACKUP),
     "notebook over the index in place": persistent(
-        "notebook", dumplings_dir="/scratch/multijob-brno/user/dumplings/Scanner"
+        "analyze", jupyter=True, dumplings_dir="/scratch/multijob-brno/user/dumplings/Scanner"
     ),
     "notebook with the index in its scratch": persistent(
-        "notebook", index_backup_uri=BACKUP, index_in_scratch=True, dumplings_uri="s3://bucket/dumplings"
+        "analyze", jupyter=True, index_backup_uri=BACKUP, index_in_scratch=True, dumplings_uri="s3://bucket/dumplings"
     ),
     "notebook restoring a kept index": persistent(
-        "notebook", index_backup_uri=BACKUP, restore_index=True, storage_report_uri="s3://bucket/report.json"
+        "analyze", jupyter=True, index_backup_uri=BACKUP, restore_index=True, storage_report_uri="s3://bucket/report.json"
     ),
-    "script over another run's cache": job(task="script", script=SCRIPT, cache_source_run_id="run-1"),
+    "script over another run's cache": job(task="analyze", script=SCRIPT, cache_source_run_id="run-1"),
     "update of another run's cache": job(task="update", cache_source_run_id="run-1", **REGTEST_ARCHIVE),
     "external report": job(
-        task="external",
+        task="analyze",
         cache_source_run_id="run-1",
         external_baseline_uri="s3://bucket/dumplings/coinjoin_tx_info.json",
         external_false_cjtxs_uri="s3://bucket/dumplings/false_cjtxs.json",
@@ -89,11 +89,11 @@ INVALID = {
         "pbs.blocksci.multijob brno requires blocksci.index_dir under /scratch/multijob-brno/",
     ),
     "a multijob without any index": (
-        job(MULTIJOB, task="script", script=SCRIPT, cache_source_run_id="run-1"),
+        job(MULTIJOB, task="analyze", script=SCRIPT, cache_source_run_id="run-1"),
         "pbs.blocksci.multijob requires blocksci.index_dir on that multijob scratch",
     ),
     "a backup prefix without an index": (
-        job(task="script", script=SCRIPT, cache_source_run_id="run-1", index_backup_uri=BACKUP),
+        job(task="analyze", script=SCRIPT, cache_source_run_id="run-1", index_backup_uri=BACKUP),
         "blocksci.index_backup_uri requires blocksci.index_dir",
     ),
     "a backup prefix that is not an S3 URI": (
@@ -102,7 +102,7 @@ INVALID = {
     ),
     **{
         f"{option} without an index": (
-            job(task="notebook", cache_source_run_id="run-1", **{option: value}),
+            job(jupyter=True, cache_source_run_id="run-1", **{option: value}),
             f"blocksci.{option} requires blocksci.index_dir",
         )
         for option, value in (
@@ -114,11 +114,11 @@ INVALID = {
         )
     },
     "detection over a persistent index": (
-        persistent("detect"),
-        "blocksci.index_dir requires blocksci.task parse, update, backup, script, external, or notebook",
+        persistent("analyze"),
+        "blocksci.index_dir requires parse, update, backup, a script, a notebook or an external comparison",
     ),
     "a persistent index and another run's cache": (
-        persistent("script", script=SCRIPT, cache_source_run_id="run-1"),
+        persistent("analyze", script=SCRIPT, cache_source_run_id="run-1"),
         "choose one index source: blocksci.index_dir or blocksci.cache_source_run_id",
     ),
     "a persistent parse without a block source": (
@@ -131,31 +131,31 @@ INVALID = {
     ),
     # How a reading job gets its copy of the index and of Dumplings.
     "an index in scratch without a backup": (
-        persistent("notebook", index_in_scratch=True),
-        "blocksci.index_in_scratch requires blocksci.index_backup_uri and blocksci.task",
+        persistent("analyze", jupyter=True, index_in_scratch=True),
+        "blocksci.index_in_scratch requires blocksci.index_backup_uri and a script",
     ),
     "a restored index for a script": (
-        persistent("script", script=SCRIPT, index_backup_uri=BACKUP, restore_index=True),
-        "blocksci.restore_index requires blocksci.index_backup_uri and blocksci.task notebook",
+        persistent("analyze", script=SCRIPT, index_backup_uri=BACKUP, restore_index=True),
+        "blocksci.restore_index requires blocksci.index_backup_uri and blocksci.notebook or blocksci.jupyter",
     ),
     "a storage report without a kept copy": (
-        persistent("notebook", storage_report_uri="s3://bucket/report.json"),
+        persistent("analyze", jupyter=True, storage_report_uri="s3://bucket/report.json"),
         "blocksci.storage_report_uri requires blocksci.restore_index",
     ),
     "a Dumplings copy for an index read in place": (
-        persistent("notebook", dumplings_uri="s3://bucket/dumplings"),
+        persistent("analyze", jupyter=True, dumplings_uri="s3://bucket/dumplings"),
         "blocksci.dumplings_uri requires blocksci.index_in_scratch or blocksci.restore_index",
     ),
     "a Dumplings directory for an index in scratch": (
-        persistent("notebook", index_backup_uri=BACKUP, index_in_scratch=True, dumplings_dir="/storage/Scanner"),
-        "blocksci.dumplings_dir requires blocksci.task notebook and blocksci.index_dir",
+        persistent("analyze", jupyter=True, index_backup_uri=BACKUP, index_in_scratch=True, dumplings_dir="/storage/Scanner"),
+        "blocksci.dumplings_dir requires blocksci.notebook or blocksci.jupyter and blocksci.index_dir",
     ),
     "a Dumplings directory outside shared storage": (
-        persistent("notebook", dumplings_dir="/tmp/Scanner"),
+        persistent("analyze", jupyter=True, dumplings_dir="/tmp/Scanner"),
         "blocksci.dumplings_dir must be under /scratch/multijob-<location>/ or /storage/, without '..'",
     ),
     "a Dumplings directory that climbs out": (
-        persistent("notebook", dumplings_dir="/scratch/multijob-brno/user/../other/Scanner"),
+        persistent("analyze", jupyter=True, dumplings_dir="/scratch/multijob-brno/user/../other/Scanner"),
         "blocksci.dumplings_dir must be under /scratch/multijob-<location>/ or /storage/, without '..'",
     ),
     "an index on an unknown multijob": (
@@ -193,41 +193,41 @@ INVALID = {
         "blocksci.cache_source_run_id must differ from target run_id",
     ),
     "a script reading its own run as a source": (
-        job(task="script", script=SCRIPT, cache_source_run_id="run-2"),
+        job(task="analyze", script=SCRIPT, cache_source_run_id="run-2"),
         "blocksci.cache_source_run_id must differ from target run_id",
     ),
     "detection over another run's cache": (
-        job(task="detect", cache_source_run_id="run-1"),
-        "blocksci.cache_source_run_id requires blocksci.task update, script, external, or notebook",
+        job(task="analyze", cache_source_run_id="run-1"),
+        "blocksci.cache_source_run_id requires update, a script, a notebook or an external comparison",
     ),
     "a malformed source run ID": (
-        job(task="script", script=SCRIPT, cache_source_run_id="bad/run"),
+        job(task="analyze", script=SCRIPT, cache_source_run_id="bad/run"),
         "blocksci.cache_source_run_id must be at most 63 characters",
     ),
     # What each analysis task needs.
-    "a script task without a script": (
-        job(task="script", cache_source_run_id="run-1"),
-        "blocksci.task script requires blocksci.script",
+    "a script on a backup job": (
+        persistent("backup", index_backup_uri=BACKUP, script=SCRIPT),
+        "require blocksci.task analyze",
     ),
     "a script that does not exist": (
-        job(task="script", script="/storage/home/user/missing.py", cache_source_run_id="run-1"),
+        job(task="analyze", script="/storage/home/user/missing.py", cache_source_run_id="run-1"),
         "BlockSci script not found: /storage/home/user/missing.py",
     ),
-    "an external report without a baseline": (
-        job(task="external", cache_source_run_id="run-1"),
-        "blocksci.task external requires blocksci.external_baseline_uri",
+    "a script with an external baseline": (
+        job(script=SCRIPT, external_baseline_uri="s3://bucket/external.json"),
+        "choose only one BlockSci analysis",
     ),
     "a false-positive list for a script": (
         job(
-            task="script",
+            task="analyze",
             script=SCRIPT,
             cache_source_run_id="run-1",
             external_false_cjtxs_uri="s3://bucket/false_cjtxs.json",
         ),
-        "blocksci.external_false_cjtxs_uri requires blocksci.task external",
+        "blocksci.external_false_cjtxs_uri requires blocksci.external_baseline_uri",
     ),
     "a privileged notebook port": (
-        persistent("notebook", notebook_port=80),
+        persistent("analyze", jupyter=True, notebook_port=80),
         "blocksci.notebook_port must be between 1024 and 65535",
     ),
 }
@@ -244,3 +244,53 @@ def test_an_unsupported_index_job_names_its_rule(name):
 
     with pytest.raises(ValueError, match=re.escape(message)):
         resolve_configuration(PipelineConfiguration.from_mapping(mapping))
+
+
+@pytest.mark.parametrize("old", ["detect", "script", "notebook", "external"])
+def test_removed_task_values_are_refused(old):
+    with pytest.raises(ValueError, match=r"blocksci\.task"):
+        PipelineConfiguration.from_mapping(job(task=old))
+
+
+@pytest.mark.parametrize(
+    "selectors",
+    [
+        {"script": SCRIPT, "jupyter": True},
+        {"notebook": SCRIPT, "jupyter": True},
+        {"script": SCRIPT, "notebook": SCRIPT},
+        {"external_baseline_uri": BACKUP, "notebook": SCRIPT},
+        {"external_baseline_uri": BACKUP, "jupyter": True},
+        {"external_baseline_uri": BACKUP, "script": SCRIPT},
+    ],
+)
+def test_analyze_rejects_multiple_selectors(selectors):
+    with pytest.raises(ValueError, match="choose only one BlockSci analysis"):
+        resolve_configuration(PipelineConfiguration.from_mapping(job(**selectors)))
+
+
+@pytest.mark.parametrize("option", ["script", "notebook", "jupyter", "external_baseline_uri"])
+def test_analysis_selectors_are_invalid_on_index_jobs(option):
+    with pytest.raises(ValueError, match="require blocksci.task analyze"):
+        resolve_configuration(PipelineConfiguration.from_mapping(
+            persistent("backup", index_backup_uri=BACKUP, **{option: True if option == "jupyter" else SCRIPT})
+        ))
+
+
+def test_a_custom_analysis_never_silently_runs_combined_detection():
+    with pytest.raises(ValueError, match="reusable or cached"):
+        resolve_configuration(PipelineConfiguration.from_mapping(job(workflow="combined", jupyter=True)))
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("persistent parse", "reusable"),
+    ("persistent update", "cached"),
+    ("persistent backup", "cached"),
+    ("notebook over the index in place", "cached"),
+    ("script over another run's cache", "cached"),
+    ("external report", "cached"),
+])
+def test_implicit_index_workflow(name, expected):
+    data = VALID[name]
+    values = {key: value for key, value in data["blocksci"].items() if key != "workflow"}
+    config = resolve_configuration(PipelineConfiguration.from_mapping({**data, "blocksci": values}))
+    assert config.blocksci.workflow == expected

@@ -20,7 +20,7 @@ artifacts:
 
 blocksci:
   workflow: combined
-  task: detect
+  task: analyze
 
 joinmarket:
   detector: definite

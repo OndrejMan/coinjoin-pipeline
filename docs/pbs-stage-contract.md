@@ -34,7 +34,7 @@ of the node. The mappings job runs the enumerator and Sake from `templates/mappi
 | S3 `dumplings` | `stages.dumplings` | `dumplings_jobs.py` (`dumplings`), shipped only with this job |
 | S3 `blocksci-parse` | reusable BlockSci workflow | `blocksci_jobs.py` (`blocksci_parse`) |
 | S3 `blocksci-update` | versioned incremental cache update from a coin directory or the block archive | `blocksci_jobs.py` (`blocksci_update`) |
-| S3 cached work | `detect`, `script`, `external` or `notebook` over a reusable parse | `blocksci_analysis_jobs.py` (`blocksci_analysis`) |
+| S3 cached work | `analyze` over a reusable parse | `blocksci_analysis_jobs.py` (`blocksci_analysis`) |
 | S3 `blocksci-backup` | `blocksci.task backup` of a persistent index | `blocksci_jobs.py` (`blocksci_backup`) |
 | S3 `unified-report` | BlockSci detect selected, after selected analyzers; a `full-run` also needs coinjoin-analysis | `analyzer_jobs.py` (`unified_report`) |
 
@@ -143,14 +143,14 @@ matches, and downloads only that last file onwards plus older files holding a
 height above the source maximum. The source run is never modified. A failed target
 is not reusable as a target; choose another fresh `--run-id` after diagnosis.
 
-The `script`, `external`, and `notebook` tasks of the `cached` workflow may read
+Scripts, external comparisons and notebooks with `workflow: cached` may read
 another run's cache read-only with the same `blocksci.cache_source_run_id`.
 The frontend applies the same preflight (source manifest present, target
 prefix empty); the job streams the source archive, requires its
 manifest `run_id` to be the source run, and writes outputs, `.pbs` markers,
 logs, and a copy of the source manifest (`blocksci-cache-manifest.json` in the
-output directory) under the target run only. `detect` cannot use a source cache
-because it reads the emulator data of its own run. For the `script` task,
+output directory) under the target run only. Plain `analyze` cannot use a source cache
+because it reads the emulator data of its own run. For a custom script,
 `blocksci.pin_height` and the half-open `blocksci.scan_start_height` /
 `blocksci.scan_end_height` are exported as `BLOCKSCI_MAX_BLOCK`
 (`pin_height + 1`, the block count `Blockchain(config, n)` opens),
@@ -163,8 +163,8 @@ or `/storage/`, optionally with an S3 backup prefix `blocksci.index_backup_uri`
 `pbs.blocksci.multijob: <location>`, which adds `:multijob=<location>` to the
 job's `select`. `parse` (from a block archive or an external Bitcoin datadir)
 parses straight into the directory and refuses one that already holds an index;
-`update` needs no `blocksci.cache_source_run_id` and updates in place; `backup`,
-`script`, `external`, and `notebook` read it. Every job binds the directory at its own
+`update` needs no `blocksci.cache_source_run_id` and updates in place. A backup,
+scripts, external comparisons and notebooks read it. Every job binds the directory at its own
 path, links `parsed/` into the run and keeps `config.json` run-local
 (`node/index_store.py`, which the mainnet synchronization jobs use too).
 
@@ -326,19 +326,23 @@ manifest records `source_kind` and `network`. Cached `script` and `notebook`
 jobs download only this cache, while `blocksci-analyze` also downloads the
 emulator and exporter inputs required by the standard detector contract.
 
-`blocksci.task parse` submits only the cache producer. `script` and
-`notebook` submit `blocksci-script` and `blocksci-notebook` work jobs and do
-not submit a unified report. `external` downloads a Dumplings
-`coinjoin_tx_info.json` from `blocksci.external_baseline_uri`, reuses a verified cache,
-and writes an external-mode unified report. It compares agreement with that
-baseline; it never claims emulator ground-truth precision/recall. A custom
-script is bound read-only from shared
-`/storage` and its output is uploaded under
-`blocksci-custom-analysis_data/`. The notebook is intentionally a long-lived
-independent PBS job; its termination marker describes notebook shutdown, not
-completion of the standard analysis graph.
+`blocksci.task: parse` submits only the cache producer. For `blocksci.task: analyze`,
+select at most one of `script`, `notebook`, `jupyter: true` and `external_baseline_uri`.
+A selector defaults the workflow to `cached`. The launcher validates and embeds a batch notebook
+before submitting any PBS job, including the parser in a reusable workflow.
+With no selector, standard detection writes
+the artifact for the unified report. An external comparison downloads the
+Dumplings `coinjoin_tx_info.json` and reports agreement in `blocksci-external`.
 
-For `blocksci.task: notebook`, an optional `blocksci.notebook_vnode` adds
+Scripts and notebooks run as `blocksci-script` and `blocksci-notebook` without
+a report. A script travels with the job or is copied from shared storage.
+The worker binds the saved copy read-only and uploads its hash and results in
+`blocksci-custom-analysis_data/`. A local `notebook` travels in the PBS job as
+a validated version 4 notebook (up to 256 KiB). It runs at start and the job
+exits with its status. `jupyter: true` starts a session that can instead receive
+the Lab's initial file from S3.
+
+For either notebook mode, an optional `blocksci.notebook_vnode` adds
 `vnode=<name>` to the PBS resource selection. PBS can start the job only on
 that vnode when it has the requested resources. By default PBS chooses the vnode.
 

@@ -20,9 +20,11 @@ from exporters.artifact_paths import (
 
 from coinjoin_pipeline.configuration import BlockSciConfiguration, required
 
+from coinjoin_pipeline.node.blocksci_analysis_jobs import validate_notebook_seed
+from coinjoin_pipeline.node.stage import StageFailure
 from coinjoin_pipeline.node.stage_settings import AnalysisModeSettings, InputSettings, OutputSettings
 from .scripts import validated_s3_uri
-from .validation import require_storage_path
+from .validation import SHARED_STORAGE_ROOTS, PBSError, require_storage_path
 
 # The run directory each mode writes: uploaded after the job, with the manifest of the index it read.
 MODE_OUTPUTS = {
@@ -65,12 +67,27 @@ def analysis_mode_settings(mode: str, blocksci: BlockSciConfiguration) -> Analys
                 }
             )
     elif mode == "blocksci-script":
-        # The configuration rules checked that the script exists; the node reads it from shared storage.
         script_path = Path(required(blocksci.script, "blocksci.script")).expanduser().resolve()
-        require_storage_path(script_path)
         settings["user_script"] = str(script_path)
+        if str(script_path).startswith(SHARED_STORAGE_ROOTS):
+            require_storage_path(script_path)
+        else:
+            # The compute node cannot see the submitter's local checkout.
+            settings["script_text"] = script_path.read_bytes().decode("utf-8")
     else:
         output["notebook"] = True
+        if blocksci.notebook is not None:
+            path = Path(blocksci.notebook).expanduser()
+            if path.suffix != ".ipynb":
+                raise PBSError("blocksci.notebook requires an .ipynb file")
+            try:
+                seed: dict[str, object] = {
+                    "name": path.name, "text": path.read_bytes().decode("utf-8"), "run": True, "exitOnFinish": True
+                }
+                validate_notebook_seed(seed)
+            except (OSError, StageFailure, ValueError) as error:
+                raise PBSError(f"Invalid blocksci.notebook {path}: {error}") from error
+            settings["initial_notebook"] = seed
         if blocksci.notebooks_dir:
             notebook_path = Path(blocksci.notebooks_dir).expanduser().resolve()
             require_storage_path(notebook_path)

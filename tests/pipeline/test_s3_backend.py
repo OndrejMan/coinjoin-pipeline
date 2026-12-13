@@ -1100,29 +1100,26 @@ def exporter_need_args(overrides=None) -> SimpleNamespace:
         "stages.blocksci": True,
         "stages.mappings": False,
         "blocksci.workflow": "reusable",
-        "blocksci.task": "detect",
+        "blocksci.task": "analyze",
     }
     defaults.update(overrides or {})
     return configuration(defaults)
 
 
 def test_only_stages_that_run_the_exporters_require_them() -> None:
-    # Baseline, mappings, parse, update, script and notebook jobs bind an empty
-    # exporters directory at most; staging for them would let a local exporter
-    # problem block a job that cannot use one.
+    # A cached script or notebook needs only the index. A reusable job also runs the parser.
     assert pbs_stages_need_exporters(exporter_need_args()) is True
     assert pbs_stages_need_exporters(exporter_need_args({"blocksci.workflow": "combined"})) is True
-    assert (
-        pbs_stages_need_exporters(exporter_need_args({"blocksci.workflow": "combined", "blocksci.task": "notebook"}))
-        is True
-    )
+    assert pbs_stages_need_exporters(exporter_need_args({"blocksci.external_baseline_uri": "s3://bucket/txs.json"}))
     assert pbs_stages_need_exporters(exporter_need_args({"blocksci.task": "parse"}))
     assert pbs_stages_need_exporters(exporter_need_args({"blocksci.workflow": "cached", "blocksci.task": "update"}))
+    assert pbs_stages_need_exporters(exporter_need_args({"blocksci.script": "analysis.py"}))
+    assert pbs_stages_need_exporters(exporter_need_args({"blocksci.jupyter": True}))
     for overrides in (
         {"stages.blocksci": False, "stages.analysis": True},
         {"stages.blocksci": False, "stages.mappings": True},
-        {"blocksci.task": "script"},
-        {"blocksci.task": "notebook"},
+        {"blocksci.workflow": "cached", "blocksci.script": "analysis.py"},
+        {"blocksci.workflow": "cached", "blocksci.jupyter": True},
     ):
         assert pbs_stages_need_exporters(exporter_need_args(overrides)) is False, overrides
 

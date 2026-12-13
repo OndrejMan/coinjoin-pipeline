@@ -41,6 +41,7 @@ from coinjoin_pipeline.execution.pbs_settings import pbs_image, stage_pbs_resour
 from coinjoin_pipeline.execution.markers import rollback_pbs_submissions
 from coinjoin_pipeline.execution.staging import ensure_staged_exporters, pbs_stages_need_exporters
 from coinjoin_pipeline.execution.stages import StageGraph, StageKind, StagePlan, full_run_plan
+from coinjoin_pipeline.node.index_store import ARCHIVE as INDEX_ARCHIVE
 from coinjoin_pipeline.registry import pinned_reference
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
@@ -62,7 +63,7 @@ def full_run_plan_from_args(args: PipelineConfiguration) -> StageGraph:
         mappings_pbs=args.stages.mappings,
         dumplings_pbs=args.stages.dumplings,
         blocksci_workflow=args.blocksci.workflow,
-        blocksci_task=args.blocksci.task,
+        blocksci_operation=args.blocksci.operation,
         action=args.action,
     )
 
@@ -97,11 +98,17 @@ class StageRunner:
             StageKind.DUMPLINGS: self._dumplings,
             StageKind.BLOCKSCI_UPDATE: self._update,
             StageKind.BLOCKSCI_PARSE: self._parse,
-            StageKind.BLOCKSCI_WORK: self._blocksci_work,
             StageKind.REPORT: self._report,
         }
-        for stage in self.plan.scheduled():
-            if stage.name not in self.jobs and stage.name not in self.completed:
+        pending = [
+            stage for stage in self.plan.scheduled() if stage.name not in self.jobs and stage.name not in self.completed
+        ]
+        # Freeze the validated local inputs before submitting even the parser they depend on.
+        work = {stage.name: self._blocksci_work_script(stage) for stage in pending if stage.kind is StageKind.BLOCKSCI_WORK}
+        for stage in pending:
+            if stage.name in work:
+                self._submit(stage, work[stage.name], depends=True)
+            else:
                 handlers[stage.kind](stage)
 
     def _submit(self, stage: StagePlan, script: str, *, depends: bool = False) -> None:
@@ -196,32 +203,26 @@ class StageRunner:
         script = render_blocksci_parse_pbs(**self._blocksci(), **self._index(), command=command)
         self._submit(stage, script)
 
-    def _blocksci_work(self, stage: StagePlan) -> None:
-        blocksci, task = self.args.blocksci, self.args.blocksci.task
-        if task == "backup":
+    def _blocksci_work_script(self, stage: StagePlan) -> str:
+        blocksci = self.args.blocksci
+        if blocksci.task == "backup":
             # The backup only archives the index; it runs no BlockSci image.
-            script = render_blocksci_index_backup_pbs(
+            return render_blocksci_index_backup_pbs(
                 target=self.target, resources=stage_pbs_resources(self.args, "blocksci"), **self._index()
             )
-            self._submit(stage, script)
-            return
         if stage.name == "blocksci":
-            # The combined workflow admits only the detect task, whose report has its own stage.
-            script = render_blocksci_pbs(
+            return render_blocksci_pbs(
                 **self._blocksci(), command=blocksci_pbs_command(self.target.run_id, self.args)
             )
-            self._submit(stage, script)
-            return
         commands = {
-            "detect": lambda: blocksci_analysis_pbs_command(self.target.run_id, self.args),
+            "analyze": lambda: blocksci_analysis_pbs_command(self.target.run_id, self.args),
             "external": lambda: blocksci_external_report_pbs_command(self.target.run_id, self.args),
             "script": lambda: blocksci_script_pbs_command(self.target.run_id, self.args),
             "notebook": lambda: blocksci_notebook_pbs_command(blocksci.notebook_port),
         }
-        script = render_blocksci_analyze_pbs(
-            **self._blocksci(), **self._index(), command=commands[task](), mode=stage.name
+        return render_blocksci_analyze_pbs(
+            **self._blocksci(), **self._index(), command=commands[blocksci.operation](), mode=stage.name
         )
-        self._submit(stage, script, depends=True)
 
     def _report(self, stage: StagePlan) -> None:
         satisfied = len(self.plan.dependency_ids(stage.name, self.jobs)) + len(self.completed & set(stage.dependencies))
@@ -273,6 +274,21 @@ def submit_pbs_graph(args: PipelineConfiguration, resumed: ResumedGraph | None =
         raise
 
 
+def _check_index_cache(target: S3Target, source_run_id: str | None) -> None:
+    """Check all cache objects before scheduling any jobs. Never fall back to a parse."""
+    run_id = source_run_id or target.run_id
+    prefix = f"{run_prefix_uri(target.artifact_uri, run_id)}/{BLOCKSCI_PARSE_DIR}"
+    s3_access_preflight(target.access, target.artifact_uri)
+    for name in ("manifest.json", INDEX_ARCHIVE, f"{INDEX_ARCHIVE}.sha256"):
+        if not s3_object_exists(target.access, f"{prefix}/{name}"):
+            raise ArtifactTransportError(
+                f"Missing BlockSci index for run {run_id}: {prefix}/{name}. "
+                "Choose a complete cache or request parsing explicitly."
+            )
+    if source_run_id:
+        ensure_empty_run_prefix(target.access, target.artifact_uri, target.run_id)
+
+
 def _submit_pbs_stages(
     args: PipelineConfiguration, submitted_jobs: list[tuple[str, str]], resumed: ResumedGraph | None = None
 ) -> dict[str, str]:
@@ -281,15 +297,11 @@ def _submit_pbs_stages(
     access = target.access
     plan = full_run_plan_from_args(args)
     source_run_id = args.blocksci.cache_source_run_id
-    # Update and read-only analyses both start a fresh run from another run's published cache.
-    if source_run_id and not args.dry_run and resumed is None:
-        s3_access_preflight(access, target.artifact_uri)
-        if not s3_object_exists(
-            access,
-            f"{run_prefix_uri(target.artifact_uri, source_run_id)}/{BLOCKSCI_PARSE_DIR}/manifest.json",
-        ):
-            raise ArtifactTransportError(f"source BlockSci cache manifest does not exist for run {source_run_id}")
-        ensure_empty_run_prefix(access, target.artifact_uri, target.run_id)
+    if (
+        not args.dry_run and resumed is None and args.stages.blocksci
+        and args.blocksci.workflow == "cached" and not args.blocksci.index_dir
+    ):
+        _check_index_cache(target, source_run_id)
     reads_baseline = any(stage.kind in (StageKind.REPORT, StageKind.MAPPINGS) for stage in plan.stages)
     if not args.dry_run and not args.stages.analysis and reads_baseline:
         s3_access_preflight(access, target.artifact_uri)

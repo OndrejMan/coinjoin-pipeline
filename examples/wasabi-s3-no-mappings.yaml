@@ -24,7 +24,7 @@ stages:
 
 blocksci:
   workflow: combined
-  task: detect
+  task: analyze
 
 pbs:
   # The PBS job that drives the run, so the host that launched it may go away: MetaCentrum's

@@ -15,7 +15,7 @@ def test_every_stage_of_the_layout_is_a_real_stage() -> None:
         blocksci_pbs=True,
         mappings_pbs=False,
         blocksci_workflow="combined",
-        blocksci_task="detect",
+        blocksci_operation="analyze",
     )
     stages = {stage.name for stage in (*plan.stages, *version_comparison_plan([]).stages)}
     stages |= {f"mainnet-{stage}" for stage in SYNC_STAGES}

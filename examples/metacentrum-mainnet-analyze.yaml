@@ -20,8 +20,7 @@ stages:
 
 blocksci:
   workflow: cached
-  task: script
-  # Custom PBS scripts must be readable from MetaCentrum shared storage.
+  task: analyze
   # Relative paths resolve against the directory cjp is invoked from, so run
   # this from the coinjoin-pipeline checkout.
   script: ./scripts/metacentrum_mainnet_coinjoin_scan.py

@@ -95,7 +95,7 @@ def test_s3_plan_stops_after_the_parser_for_a_parse_task() -> None:
         mappings_pbs=False,
         blocksci_workflow="reusable",
         analysis_pbs=False,
-        blocksci_task="parse",
+        blocksci_operation="parse",
     )
 
     assert [stage.name for stage in stages] == [
@@ -165,14 +165,38 @@ def test_graph_orders_dependencies_and_rejects_cycles():
 @pytest.mark.parametrize(
     ("action", "analysis", "blocksci", "task", "expected"),
     [
-        ("full-run", True, True, "detect", True),
-        ("full-run", False, True, "detect", False),
-        ("pbs-from-s3", False, True, "detect", True),
-        ("pbs-from-s3", True, False, "detect", False),
+        ("full-run", True, True, "analyze", True),
+        ("full-run", False, True, "analyze", False),
+        ("pbs-from-s3", False, True, "analyze", True),
+        ("pbs-from-s3", True, False, "analyze", False),
         ("pbs-from-s3", False, True, "parse", False),
+        ("pbs-from-s3", False, True, "script", False),
+        ("pbs-from-s3", False, True, "notebook", False),
+        ("pbs-from-s3", False, True, "external", False),
     ],
 )
 def test_unified_report_needs_detection_and_a_baseline(action, analysis, blocksci, task, expected) -> None:
     assert (
-        runs_unified_report(action=action, analysis_pbs=analysis, blocksci_pbs=blocksci, blocksci_task=task) is expected
+        runs_unified_report(action=action, analysis_pbs=analysis, blocksci_pbs=blocksci, blocksci_operation=task) is expected
     )
+
+
+@pytest.mark.parametrize("action, expected", [
+    ("full-run", ["blocksci", "unified-report"]),
+    ("pbs-from-s3", ["blocksci-analyze", "unified-report"]),
+])
+def test_analysis_default_workflow_depends_on_the_action(action, expected):
+    graph = full_run_plan(action=action, mappings_pbs=False)
+    assert [job.name for job in graph.scheduled()] == ["coinjoin-analysis", *expected]
+
+
+@pytest.mark.parametrize("operation", ["script", "notebook", "external"])
+def test_reusable_explicitly_parses_before_the_selected_analysis(operation):
+    graph = full_run_plan(
+        action="pbs-from-s3", analysis_pbs=False, mappings_pbs=False,
+        blocksci_workflow="reusable", blocksci_operation=operation,
+    )
+    parse, analysis = graph.scheduled()
+    assert parse.name == "blocksci-parse"
+    assert analysis.name == f"blocksci-{operation}"
+    assert analysis.dependencies == (parse.name,)

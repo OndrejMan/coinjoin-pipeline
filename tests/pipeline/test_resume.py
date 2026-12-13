@@ -18,7 +18,7 @@ PLAN = full_run_plan(
     blocksci_pbs=True,
     mappings_pbs=False,
     blocksci_workflow="combined",
-    blocksci_task="detect",
+    blocksci_operation="analyze",
 )
 
 
@@ -131,7 +131,7 @@ def test_the_runner_skips_kept_stages_and_counts_finished_dependencies(tmp_path)
     submitted = []
     with (
         mock.patch.object(StageRunner, "_analysis") as analysis,
-        mock.patch.object(StageRunner, "_blocksci_work") as blocksci,
+        mock.patch.object(StageRunner, "_blocksci_work_script") as blocksci,
         mock.patch.object(stage_submission, "render_unified_report_pbs", return_value="#PBS report"),
         mock.patch.object(stage_submission, "blocksci_export_pbs_command", return_value="report"),
         mock.patch.object(stage_submission, "resolve_unified_report_image", return_value="report:tag"),

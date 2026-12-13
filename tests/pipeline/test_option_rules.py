@@ -34,7 +34,7 @@ EMULATION_OVERRIDES = {
 }
 # A mainnet analysis that only reads the published index of another run.
 MAINNET_SCAN = str(Path(__file__).resolve().parents[2] / "scripts" / "metacentrum_mainnet_coinjoin_scan.py")
-READ_ONLY_SCRIPT = {**PBS_FROM_S3, "stages.blocksci": True, "blocksci.task": "script", "blocksci.script": MAINNET_SCAN}
+READ_ONLY_SCRIPT = {**PBS_FROM_S3, "stages.blocksci": True, "blocksci.task": "analyze", "blocksci.script": MAINNET_SCAN}
 SOURCE = {"blocksci.cache_source_run_id": "mainnet-index"}
 PINNED_RANGE = {"blocksci.pin_height": 850000, "blocksci.scan_start_height": 741213, "blocksci.scan_end_height": 850001}
 PERSISTENT_UPDATE = {
@@ -215,18 +215,8 @@ INVALID = {
         "blocksci.task": "parse",
         "blocksci.network": "bitcoin",
     },
-    "script task without a script": {
-        **PBS_FROM_S3,
-        "stages.blocksci": True,
-        "blocksci.workflow": "reusable",
-        "blocksci.task": "script",
-    },
-    "external task without a baseline": {
-        **PBS_FROM_S3,
-        "stages.blocksci": True,
-        "blocksci.workflow": "reusable",
-        "blocksci.task": "external",
-    },
+    "script and notebook together": {**READ_ONLY_SCRIPT, "blocksci.jupyter": True},
+    "empty baseline": {**PBS_FROM_S3, "stages.blocksci": True, "blocksci.external_baseline_uri": ""},
     "source cache for detect": {**PBS_FROM_S3, "stages.blocksci": True, "blocksci.workflow": "cached", **SOURCE},
     "source cache for an analysis without the cached workflow": {
         **READ_ONLY_SCRIPT,
@@ -242,7 +232,7 @@ INVALID = {
         **PBS_FROM_S3,
         "stages.blocksci": True,
         "blocksci.workflow": "cached",
-        "blocksci.task": "notebook",
+        "blocksci.jupyter": True,
         "blocksci.pin_height": 850000,
     },
     "empty scan range": {
@@ -328,10 +318,10 @@ def test_an_invalid_experiment_is_refused(values, tmp_path):
 @pytest.mark.parametrize(
     "case,message",
     [
-        ("source cache for detect", "requires blocksci.task update, script, external, or notebook"),
+        ("source cache for detect", "requires update, a script, a notebook or an external comparison"),
         ("source cache for an analysis without the cached workflow", "requires blocksci.workflow cached"),
         ("analysis reading its own run as the source", "must differ from target run_id"),
-        ("pin height outside a script task", "blocksci.pin_height requires blocksci.task script"),
+        ("pin height outside a script task", "blocksci.pin_height requires blocksci.script"),
         ("empty scan range", "must be below blocksci.scan_end_height"),
         ("scan range past the pin", "must not exceed blocksci.pin_height + 1"),
         ("multijob index without the multijob resource", "requires pbs.blocksci.multijob brno"),
@@ -341,11 +331,11 @@ def test_an_invalid_experiment_is_refused(values, tmp_path):
         ("both a persistent index and a source run", "choose one index source"),
         ("index backup outside S3", "artifact URI must use s3://"),
         ("backup task without a backup prefix", "blocksci.task backup requires blocksci.index_backup_uri"),
-        ("persistent index for detect", "blocksci.index_dir requires blocksci.task parse"),
+        ("persistent index for detect", "blocksci.index_dir requires parse"),
         ("index state prefix for an analysis", "blocksci.index_state_uri requires blocksci.index_dir"),
         (
             "false positives outside the external task",
-            "blocksci.external_false_cjtxs_uri requires blocksci.task external",
+            "blocksci.external_false_cjtxs_uri requires blocksci.external_baseline_uri",
         ),
         ("Dumplings baseline without its PBS stage", "dumplings_uri requires pbs-from-s3 stages.analysis"),
         ("Dumplings with a Dumplings baseline", "dumplings_uri does not support stages.dumplings"),

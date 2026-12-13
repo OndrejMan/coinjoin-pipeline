@@ -19,7 +19,7 @@ stages:
 
 blocksci:
   workflow: cached
-  task: external
+  task: analyze
   # Object produced by Dumplings + coinjoin-analysis parse_dumplings.py.
   external_baseline_uri: s3://your-bucket/dumplings/joinmarket/coinjoin_tx_info.json
 

@@ -87,6 +87,8 @@ class AnalysisModeSettings(_AnalysisIO, total=False):
     """What detection, an external comparison, a user script or a notebook needs (analysis_modes)."""
 
     user_script: str
+    script_text: str
+    initial_notebook: dict[str, object]
     connection_help: list[str]
 
 

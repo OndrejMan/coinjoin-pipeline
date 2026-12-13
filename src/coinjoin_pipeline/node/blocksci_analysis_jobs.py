@@ -185,16 +185,17 @@ def publish_output(stage: Stage, output: Path, settings: OutputSettings) -> None
     stage.log(f"notebooks are in {prefix}; removed {output}")
 
 
-def seed_notebook(stage: Stage, output: Path) -> dict[str, object] | None:
-    """Write the optional initial file the submitter staged in ``.notebook/initial.json`` into the notebook directory.
+def valid_notebook_cell(cell: object) -> bool:
+    if not isinstance(cell, dict) or cell.get("cell_type") not in ("code", "markdown", "raw"):
+        return False
+    source = cell.get("source")
+    return isinstance(source, str) or (isinstance(source, list) and all(isinstance(line, str) for line in source))
 
-    Returns ``{"name", "exit"}`` when the submitter asked to run it at start (``"run": true``),
-    with ``exit`` from ``"exitOnFinish"`` (end the job once it ran), else None.
-    """
-    uri = f"{stage.run_prefix}/.notebook/initial.json"
-    if not stage.storage.exists(uri):
-        return None
-    seed = stage.storage.cat_json(uri)
+
+def validate_notebook_seed(seed: dict[str, object]) -> tuple[str, str, bool, bool]:
+    """Apply the same checks to a CLI notebook and a Lab upload."""
+    if not isinstance(seed, dict):
+        raise StageFailure("Invalid initial notebook file")
     name, text = seed.get("name"), seed.get("text")
     run, exit_on_finish = seed.get("run", False), seed.get("exitOnFinish", False)
     if (
@@ -204,18 +205,30 @@ def seed_notebook(stage: Stage, output: Path) -> dict[str, object] | None:
         or len(text.encode("utf-8")) > 256 * 1024
         or "\0" in text
     ):
-        raise StageFailure("Invalid initial notebook file in S3")
+        raise StageFailure("Invalid initial notebook file")
     # Exit on finish only ends a notebook that runs at start.
     if not isinstance(run, bool) or not isinstance(exit_on_finish, bool) or (exit_on_finish and not run):
-        raise StageFailure("Invalid initial notebook file in S3: bad run flags")
+        raise StageFailure("Invalid initial notebook file: bad run flags")
     if name.endswith(".ipynb"):
         document = json.loads(text)
         if (
             not isinstance(document, dict)
             or document.get("nbformat") != 4
             or not isinstance(document.get("cells"), list)
+            or not all(valid_notebook_cell(cell) for cell in document["cells"])
         ):
             raise StageFailure("Invalid version 4 initial notebook")
+    return name, text, run, exit_on_finish
+
+
+def seed_notebook(stage: Stage, output: Path, seed: dict[str, object] | None = None) -> dict[str, object] | None:
+    """A CLI notebook travels with its job. A Lab session may instead have a file staged in S3."""
+    if seed is None:
+        uri = f"{stage.run_prefix}/.notebook/initial.json"
+        if not stage.storage.exists(uri):
+            return None
+        seed = stage.storage.cat_json(uri)
+    name, text, run, exit_on_finish = validate_notebook_seed(seed)
     # Never overwrite an edited notebook, including when the same run is retried.
     descriptor = os.open(str(output / name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -331,14 +344,17 @@ def blocksci_analysis(stage: Stage) -> None:
             parsed = f"{BLOCKSCI_DIR}/parsed"
             binds.append(f"{stage.work / parsed}:{container_run(stage)}/{parsed}:ro")
     if settings.get("user_script"):
-        script = Path(str(settings["user_script"]))
-        shutil.copyfile(script, output / "script.py")
+        script = output / "script.py"
+        if "script_text" in settings:
+            script.write_bytes(settings["script_text"].encode("utf-8"))
+        else:
+            shutil.copyfile(settings["user_script"], script)
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        (output / "script.py.sha256").write_text(f"{digest}  {script}\n")
+        (output / "script.py.sha256").write_text(f"{digest}  {settings['user_script']}\n")
         binds.append(f"{script}:/mnt/user-analysis.py:ro")
     control = None
     if settings["output"].get("notebook"):
-        autorun = seed_notebook(stage, output)
+        autorun = seed_notebook(stage, output, settings.get("initial_notebook"))
         control = notebook_control(stage)
         control.mkdir(parents=True, exist_ok=True)
         control.chmod(0o700)

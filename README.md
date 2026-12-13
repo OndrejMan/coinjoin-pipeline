@@ -202,9 +202,8 @@ unified output. `--pbs` adds PBS stdout/stderr to the Kubernetes stream, while
 `--pbs-only` needs no kubeconfig. PBS job IDs are discovered from
 `.pbs/*.jobid`, from `$HOME/<run-id>-full-run.log`, or supplied explicitly with
 repeatable `--pbs-job STAGE=JOB_ID`; job state changes are included in the
-prefixed stream. Pipeline actions are `full-run`, `emulate`, `clean`, `analyze`,
-`export`, `coinjoin-analysis`, `pbs-from-s3`, `mappings`, `mainnet-sync`, and
-`initialize`, plus the `runs`, `scenarios`, and `external` command groups.
+prefixed stream. Pipeline actions are `full-run`, `emulate`, `pbs-from-s3`,
+`compare-versions` and `mainnet-sync`. BlockSci tasks belong under `blocksci.task`.
 
 `cjp --help` lists every YAML key grouped by configuration section, each with
 its description and default, and the launch overrides; every utility answers
@@ -439,7 +438,7 @@ thresholds, and leaves the larger global/mainnet PBS defaults unchanged.
 # Produces a checksummed reusable BlockSci cache from the external mainnet datadir.
 ./runIt.sh run examples/metacentrum-mainnet-parse.yaml
 
-# Reuses that run ID and cache to produce joinmarket-mainnet-summary.json.
+# Reads that index via cache_source_run_id and writes joinmarket-mainnet-summary.json under a new ID.
 ./runIt.sh run examples/metacentrum-mainnet-analyze.yaml
 ```
 
@@ -468,11 +467,11 @@ not ground-truth precision/recall.
 ./runIt.sh run examples/metacentrum-mainnet-dumplings-report.yaml
 ```
 
-Before submission, set the same `run_id` and immutable `images.version` in
-both mainnet files, update the inclusive `blocksci.max_block`, and replace the
-`/storage` paths. The analyze job writes the summary under
-`blocksci-custom-analysis_data/` in the same S3 run. It is detector output
-without emulator ground truth, not a precision/recall unified report.
+For the archive and external comparison pair, use the same `run_id` and
+immutable `images.version` in both files. Update the inclusive `blocksci.max_block`
+and replace the example paths. The external comparison writes a unified report
+under `coinjoinPipeline_data/`. A custom scan instead publishes its own results
+under `blocksci-custom-analysis_data/`.
 
 A YAML file must name its `action`; there is no default, so a file without one
 never starts a full emulation by accident. A launch override after `cjp run FILE`
@@ -534,6 +533,10 @@ artifacts:
 stages:
   analysis: true
   blocksci: true
+blocksci:
+  # The emulation just uploaded raw data. Build its first index in the detection job.
+  task: analyze
+  workflow: combined
 ```
 
 ```bash
@@ -603,7 +606,7 @@ All S3 PBS parsing workflows publish the same
 a backup in the format of the persistent index's: the zstd archive holds the index's
 `config.json`, `files.txt`, `manifest.json` and `parsed/`, and the schema 1.1
 manifest records its run, image, source, exported maximum block, members and SHA-256.
-The default `blocksci.workflow: combined` parses and analyzes in one job.
+`blocksci.workflow: combined` is the `full-run` default and parses and analyzes in one job.
 `reusable` splits parsing and analysis into dependent jobs; `cached` skips
 parsing and reads a saved index. The job arrangement does not change the S3 format.
 S3 never receives the loose working index.
@@ -704,14 +707,28 @@ rejected before block downloads. A mainnet archive update needs a new
 Use the new target run ID for later
 `cached` script or notebook jobs.
 
-After either command finishes, use the normal `cached` `notebook` or `script`
-command for the same `<id>`. Those tasks need only the cache. The standard
-`detect` task additionally needs the run's emulator labels and exported block
-metadata, so an otherwise empty external-data run is intended for notebook or
-custom-script analysis rather than the unified emulator comparison report.
+The four BlockSci tasks are `parse`, `update`, `backup` and `analyze` (the default).
+For `analyze`, choose at most one of the following selectors in the `blocksci` section.
 
-An analysis can read such a cache without touching it: give the script,
-external, or notebook task a fresh run ID, `blocksci.workflow: cached`
+| Setting | What runs | Result |
+| --- | --- | --- |
+| None | Standard detection using the run's emulator data | `blocksci_analysis.json` for the unified report |
+| `script: ./scan.py` | Custom Python analysis | `blocksci-custom-analysis_data/` |
+| `notebook: ./scan.ipynb` | Run the notebook once and exit | Executed copy in `blocksci-notebooks_data/` |
+| `jupyter: true` | Open JupyterLab | Saved work in `blocksci-notebooks_data/` |
+| `external_baseline_uri: s3://bucket/path/coinjoin_tx_info.json` | Compare to an external baseline | External unified report |
+
+The four selectors require `action: pbs-from-s3` and `stages.blocksci: true` with
+`stages.analysis` off. Scripts and notebooks run independently of the unified report.
+
+`blocksci.workflow` is optional. A `full-run` defaults to `combined`, which parses
+and analyzes in one job. Select `reusable` for two jobs. Both publish the index.
+For `pbs-from-s3` the default is `reusable` for `parse` and `cached` for
+`analyze`, `update` and `backup`. A missing cache stops submission. To parse a
+stored emulation again, explicitly choose `combined` for standard analysis or
+`reusable` to parse before any analysis, including a script or notebook.
+
+To read another run's cache, choose a fresh run ID, `blocksci.workflow: cached`
 and `blocksci.cache_source_run_id` of the cache run. The job checks the
 source manifest, writes outputs and markers under its own run, and stores the
 source manifest next to the outputs as `blocksci-cache-manifest.json`. For the
@@ -739,11 +756,12 @@ stages:
   blocksci: true
 blocksci:
   workflow: cached
-  task: detect
+  task: analyze
 ```
 
-Custom scripts must be on shared `/storage` so the PBS compute node can bind
-them read-only. They receive `ACTIVE_RUN_ID`, `BLOCKSCI_CONFIG`,
+Paths are relative to the directory where you run `cjp`. The job carries local
+scripts and notebooks in its PBS script (also visible in `--dry-run`).
+Scripts on shared storage are copied on the node. They receive `ACTIVE_RUN_ID`, `BLOCKSCI_CONFIG`,
 `BLOCKSCI_RUN_DIR`, and `BLOCKSCI_OUTPUT_DIR`; outputs under the latter are
 uploaded to `blocksci-custom-analysis_data/`:
 
@@ -752,25 +770,27 @@ stages:
   blocksci: true
 blocksci:
   workflow: cached
-  task: script
+  task: analyze
   script: /storage/brno2/home/<login>/analysis.py
 ```
 
-Jupyter is a separate long-lived PBS task and never blocks `full-run` or the
-unified report. The current BlockSci image installs Jupyter at image-build
-time, so this task does not call `build.sh`, compile BlockSci, or parse again:
+For a batch run, set `notebook: ./analysis.ipynb` instead of `jupyter: true`
+below. Use a version 4 notebook of up to 256 KiB. It runs once and saves the
+outputs in `analysis.autorun.ipynb`. For an interactive session, use the
+JupyterLab installation in the BlockSci image.
 
 ```yaml
 stages:
   blocksci: true
 blocksci:
   workflow: cached
-  task: notebook
+  task: analyze
+  jupyter: true
   notebook_port: 8888
   notebooks_dir: /storage/brno2/home/<login>/notebooks
 ```
 
-The PBS output prints the assigned node, port, and Jupyter token. Stream that
+The PBS output prints the assigned node, port and tunnel command. Stream that
 output with `./runIt.sh watch --run-id '<id>' --pbs-only --pbs` and create an
 SSH tunnel to the assigned compute node through the normal MetaCentrum access
 path. Stop the PBS job when finished. Without `blocksci.notebooks_dir` Jupyter

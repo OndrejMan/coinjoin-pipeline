@@ -19,9 +19,9 @@ from .run_ids import is_valid_run_id, RUN_ID_RULE
 if TYPE_CHECKING:
     from .configuration import PipelineConfiguration, PBSResourceConfiguration
 
-# Tasks that may read the index of another run (blocksci.cache_source_run_id) without writing to it.
-READ_ONLY_CACHE_TASKS = frozenset({"script", "external", "notebook"})
-PERSISTENT_INDEX_TASKS = frozenset({"parse", "update", "backup"}) | READ_ONLY_CACHE_TASKS
+# Analyses that may read the index of another run (blocksci.cache_source_run_id) without writing to it.
+READ_ONLY_ANALYSES = frozenset({"script", "external", "notebook"})
+PERSISTENT_INDEX_OPERATIONS = frozenset({"parse", "update", "backup"}) | READ_ONLY_ANALYSES
 # Resource groups only the mainnet synchronization submits; other actions use pbs.blocksci too.
 MAINNET_ONLY_PBS_GROUPS = tuple(f"pbs.{stage}." for stage in MAINNET_SYNC_RESOURCES if stage != "blocksci")
 # Settings only compare-versions reads.
@@ -79,8 +79,8 @@ def _persistent_index_errors(config: PipelineConfiguration) -> list[str]:
         if blocksci.task == "backup":
             errors.append("blocksci.task backup requires blocksci.index_dir")
         return errors
-    if blocksci.task not in PERSISTENT_INDEX_TASKS:
-        errors.append("blocksci.index_dir requires blocksci.task parse, update, backup, script, external, or notebook")
+    if blocksci.operation not in PERSISTENT_INDEX_OPERATIONS:
+        errors.append("blocksci.index_dir requires parse, update, backup, a script, a notebook or an external comparison")
     if blocksci.cache_source_run_id:
         errors.append("choose one index source: blocksci.index_dir or blocksci.cache_source_run_id")
     if blocksci.task == "parse" and not (blocksci.bitcoin_blocks_uri or blocksci.external_bitcoin_datadir):
@@ -100,14 +100,13 @@ def _persistent_index_errors(config: PipelineConfiguration) -> list[str]:
         errors.append("blocksci.index_dir must not contain '..'")
     if blocksci.task == "backup" and not backup_uri:
         errors.append("blocksci.task backup requires blocksci.index_backup_uri")
-    if blocksci.index_in_scratch and (not backup_uri or blocksci.task not in {"script", "external", "notebook"}):
+    if blocksci.index_in_scratch and (not backup_uri or blocksci.operation not in READ_ONLY_ANALYSES):
         errors.append(
-            "blocksci.index_in_scratch requires blocksci.index_backup_uri and blocksci.task "
-            "script, external or notebook"
+            "blocksci.index_in_scratch requires blocksci.index_backup_uri and a script, notebook or external comparison"
         )
-    if blocksci.restore_index and (not backup_uri or blocksci.task != "notebook" or blocksci.index_in_scratch):
+    if blocksci.restore_index and (not backup_uri or blocksci.operation != "notebook" or blocksci.index_in_scratch):
         errors.append(
-            "blocksci.restore_index requires blocksci.index_backup_uri and blocksci.task notebook, "
+            "blocksci.restore_index requires blocksci.index_backup_uri and blocksci.notebook or blocksci.jupyter, "
             "without blocksci.index_in_scratch"
         )
     if blocksci.storage_report_uri and not blocksci.restore_index:
@@ -115,10 +114,10 @@ def _persistent_index_errors(config: PipelineConfiguration) -> list[str]:
     if blocksci.dumplings_uri and not (blocksci.index_in_scratch or blocksci.restore_index):
         errors.append("blocksci.dumplings_uri requires blocksci.index_in_scratch or blocksci.restore_index")
     if blocksci.dumplings_dir and (
-        blocksci.task != "notebook" or not blocksci.index_dir or blocksci.index_in_scratch or blocksci.restore_index
+        blocksci.operation != "notebook" or not blocksci.index_dir or blocksci.index_in_scratch or blocksci.restore_index
     ):
         errors.append(
-            "blocksci.dumplings_dir requires blocksci.task notebook and blocksci.index_dir, "
+            "blocksci.dumplings_dir requires blocksci.notebook or blocksci.jupyter and blocksci.index_dir, "
             "without blocksci.index_in_scratch or blocksci.restore_index"
         )
     if blocksci.dumplings_dir and not kept_between_jobs(blocksci.dumplings_dir):
@@ -205,7 +204,6 @@ def _action_errors(config: PipelineConfiguration) -> list[str]:
         *_dumplings_errors(config, stages),
         *_height_errors(config),
         *_blocksci_source_errors(config),
-        *_external_baseline_errors(config, stages),
         *_run_errors(config, stages),
         *_remaining_errors(config, stages),
     ]
@@ -246,25 +244,35 @@ def _blocksci_task_errors(config: PipelineConfiguration, stages: _PbsStages) -> 
             errors.append(f"blocksci.task {task} requires pbs-from-s3 blocksci.workflow {required_workflow}")
         if not stages.blocksci_alone:
             errors.append(f"blocksci.task {task} requires stages.blocksci without stages.analysis")
-    elif task not in {"detect", "external"}:
-        if action != "pbs-from-s3":
-            errors.append("BlockSci reusable tasks are submitted with pbs-from-s3")
-        if workflow == "combined":
-            errors.append("BlockSci reusable tasks require blocksci.workflow reusable or cached")
+    elif blocksci.operation != "analyze":
+        if action != "pbs-from-s3" or workflow == "combined":
+            errors.append("BlockSci index jobs require pbs-from-s3 with blocksci.workflow reusable or cached")
         if not stages.blocksci_alone:
-            errors.append("BlockSci reusable tasks require stages.blocksci without stages.analysis")
-    if action == "pbs-from-s3" and task == "script" and not blocksci.script:
-        errors.append("blocksci.task script requires blocksci.script")
-    if action == "pbs-from-s3" and task != "script" and _supplied(config, "blocksci.script", blocksci.script):
-        errors.append("blocksci.script requires blocksci.task script")
-    if task != "notebook":
+            errors.append("BlockSci index jobs require stages.blocksci without stages.analysis")
+    selectors = [
+        key for key, enabled in (
+            ("blocksci.script", blocksci.script is not None),
+            ("blocksci.notebook", blocksci.notebook is not None),
+            ("blocksci.jupyter", blocksci.jupyter),
+            ("blocksci.external_baseline_uri", blocksci.external_baseline_uri is not None),
+        ) if enabled
+    ]
+    if selectors and task != "analyze":
+        errors.append(f"{', '.join(selectors)} require blocksci.task analyze")
+    if len(selectors) > 1:
+        errors.append(f"choose only one BlockSci analysis: {', '.join(selectors)}")
+    if blocksci.external_baseline_uri is not None and not blocksci.external_baseline_uri.strip():
+        errors.append("blocksci.external_baseline_uri cannot be empty")
+    if blocksci.external_false_cjtxs_uri and not blocksci.external_baseline_uri:
+        errors.append("blocksci.external_false_cjtxs_uri requires blocksci.external_baseline_uri")
+    if blocksci.operation != "notebook":
         for path, value in (
             ("blocksci.notebooks_dir", blocksci.notebooks_dir),
             ("blocksci.notebook_port", blocksci.notebook_port),
             ("blocksci.notebook_vnode", blocksci.notebook_vnode),
         ):
             if _supplied(config, path, value):
-                errors.append(f"{path} requires blocksci.task notebook")
+                errors.append(f"{path} requires blocksci.notebook or blocksci.jupyter")
     return errors
 
 
@@ -284,14 +292,14 @@ def _cache_source_errors(config: PipelineConfiguration) -> list[str]:
             errors.append("blocksci.task update does not support blocksci.external_blocksci_dir")
         if source_run_id and config.run_id == source_run_id:
             errors.append("blocksci.cache_source_run_id must differ from target run_id")
-    elif blocksci.task in READ_ONLY_CACHE_TASKS and source_run_id:
+    elif blocksci.operation in READ_ONLY_ANALYSES and source_run_id:
         # The analysis only reads the source cache; its outputs and markers belong to its own run.
         if blocksci.workflow != "cached":
             errors.append("blocksci.cache_source_run_id with an analysis task requires blocksci.workflow cached")
         if config.run_id == source_run_id:
             errors.append("blocksci.cache_source_run_id must differ from target run_id")
     elif source_run_id:
-        errors.append("blocksci.cache_source_run_id requires blocksci.task update, script, external, or notebook")
+        errors.append("blocksci.cache_source_run_id requires update, a script, a notebook or an external comparison")
     return errors
 
 
@@ -314,14 +322,14 @@ def _height_errors(config: PipelineConfiguration) -> list[str]:
     errors: list[str] = []
     blocksci = config.blocksci
     pin_height, scan_start, scan_end = blocksci.pin_height, blocksci.scan_start_height, blocksci.scan_end_height
-    if blocksci.task not in {"script", "external"}:
+    if blocksci.operation not in {"script", "external"}:
         for path, height in (
             ("blocksci.pin_height", pin_height),
             ("blocksci.scan_start_height", scan_start),
             ("blocksci.scan_end_height", scan_end),
         ):
             if _supplied(config, path, height):
-                errors.append(f"{path} requires blocksci.task script or external")
+                errors.append(f"{path} requires blocksci.script or blocksci.external_baseline_uri")
     if scan_start is not None and scan_end is not None and scan_start >= scan_end:
         errors.append("blocksci.scan_start_height must be below blocksci.scan_end_height")
     if pin_height is not None and scan_end is not None and scan_end > pin_height + 1:
@@ -372,23 +380,6 @@ def _blocksci_source_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _external_baseline_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
-    errors: list[str] = []
-    blocksci = config.blocksci
-    if blocksci.task == "external":
-        if config.action != "pbs-from-s3" or blocksci.workflow == "combined":
-            errors.append("blocksci.task external requires pbs-from-s3 with reusable or cached workflow")
-        if not stages.blocksci_alone:
-            errors.append("blocksci.task external requires stages.blocksci without stages.analysis")
-        if not blocksci.external_baseline_uri:
-            errors.append("blocksci.task external requires blocksci.external_baseline_uri")
-    elif blocksci.external_baseline_uri:
-        errors.append("blocksci.external_baseline_uri requires blocksci.task external")
-    if blocksci.external_false_cjtxs_uri and blocksci.task != "external":
-        errors.append("blocksci.external_false_cjtxs_uri requires blocksci.task external")
-    return errors
-
-
 def _missing_s3_options(config: PipelineConfiguration) -> list[str]:
     """YAML keys of the S3 settings an S3 run lacks, in their documented order.
 
@@ -419,7 +410,7 @@ def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
             action=action,
             analysis_pbs=stages.analysis,
             blocksci_pbs=stages.blocksci,
-            blocksci_task=config.blocksci.task,
+            blocksci_operation=config.blocksci.operation,
             dumplings_pbs=stages.dumplings,
         )
     ):
@@ -427,8 +418,8 @@ def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
             "unified-report PBS resource overrides require a unified-report job: "
             "BlockSci detection with a coinjoin-analysis baseline"
         )
-    if stages.dumplings and config.blocksci.task != "detect":
-        errors.append("stages.dumplings requires blocksci.task detect")
+    if stages.dumplings and config.blocksci.operation != "analyze":
+        errors.append("stages.dumplings requires standard BlockSci analysis")
     if action in ("full-run", "emulate"):
         errors.extend(f"{action} requires {key}" for key in _missing_s3_options(config))
     emulation = action in ("full-run", "emulate")
@@ -468,16 +459,16 @@ def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
         # coinjoin-analysis baseline, which a fresh run has only if it computes it.
         if stages.mappings and not stages.analysis:
             errors.append("full-run stages.mappings requires stages.analysis")
-        if _supplied(config, "blocksci.script", config.blocksci.script):
-            errors.append("full-run does not support blocksci.script")
     return errors
 
 
 def _remaining_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     errors: list[str] = []
     blocksci = config.blocksci
-    if blocksci.script and not Path(blocksci.script).expanduser().is_file():
+    if blocksci.script is not None and not Path(blocksci.script).expanduser().is_file():
         errors.append(f"BlockSci script not found: {blocksci.script}")
+    if blocksci.notebook is not None and not Path(blocksci.notebook).expanduser().is_file():
+        errors.append(f"BlockSci notebook not found: {blocksci.notebook}")
     if stages.mappings and config.engine != "wasabi":
         errors.append("stages.mappings is supported only with engine wasabi")
     if stages.mappings and config.coinjoin_type != "wasabi2":

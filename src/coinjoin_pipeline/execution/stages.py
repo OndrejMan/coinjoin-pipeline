@@ -22,6 +22,16 @@ COMPARISON_STAGE = "version-comparison"
 DUMPLINGS_STAGE = "dumplings"
 # The configuration takes this from here, so the dependency graph imports nothing of the package.
 BlockSciWorkflow = Literal["combined", "reusable", "cached"]
+BlockSciTask = Literal["analyze", "parse", "update", "backup"]
+# An analysis selector chooses the worker, its output contract and its PBS markers.
+BlockSciOperation = BlockSciTask | Literal["script", "notebook", "external"]
+
+
+def default_blocksci_workflow(action: str, operation: BlockSciOperation) -> BlockSciWorkflow:
+    """Only a fresh emulation or explicit parse should build an index by default."""
+    if operation == "parse":
+        return "reusable"
+    return "combined" if action == "full-run" else "cached"
 
 
 class StageKind(Enum):
@@ -186,7 +196,7 @@ def _report_stage(runner: RunnerName, *analyzers: StagePlan | None) -> StagePlan
 
 
 def runs_unified_report(
-    *, action: str, analysis_pbs: bool, blocksci_pbs: bool, blocksci_task: str, dumplings_pbs: bool = False
+    *, action: str, analysis_pbs: bool, blocksci_pbs: bool, blocksci_operation: BlockSciOperation, dumplings_pbs: bool = False
 ) -> bool:
     """Whether an S3 invocation has a unified-report stage.
 
@@ -196,7 +206,7 @@ def runs_unified_report(
     to a finished run rebuilds the report over the analyzer outputs already in S3.
     """
     if blocksci_pbs:
-        return blocksci_task == "detect" and (analysis_pbs or action != "full-run")
+        return blocksci_operation == "analyze" and (analysis_pbs or action != "full-run")
     return dumplings_pbs and action == "pbs-from-s3"
 
 
@@ -205,7 +215,7 @@ def _blocksci_stages(
     emulation: StagePlan,
     blocksci_pbs: bool,
     blocksci_workflow: BlockSciWorkflow,
-    blocksci_task: str,
+    blocksci_operation: BlockSciOperation,
 ) -> tuple[StagePlan | None, StagePlan | None]:
     """Return the ``(parse, work)`` BlockSci stages for one S3 invocation.
 
@@ -215,7 +225,7 @@ def _blocksci_stages(
     """
     if not blocksci_pbs:
         return None, None
-    if blocksci_task == "update":
+    if blocksci_operation == "update":
         return None, StagePlan(
             name="blocksci-update",
             kind=StageKind.BLOCKSCI_UPDATE,
@@ -242,10 +252,10 @@ def _blocksci_stages(
         if blocksci_workflow == "reusable"
         else None
     )
-    if blocksci_task == "parse":
+    if blocksci_operation == "parse":
         return parse, None
     work = StagePlan(
-        name=f"blocksci-{'analyze' if blocksci_task == 'detect' else blocksci_task}",
+        name=f"blocksci-{blocksci_operation}",
         kind=StageKind.BLOCKSCI_WORK,
         runner="pbs",
         dependencies=((parse or emulation).name,),
@@ -257,10 +267,10 @@ def full_run_plan(
     *,
     mappings_pbs: bool,
     dumplings_pbs: bool = False,
-    blocksci_workflow: BlockSciWorkflow = "combined",
+    blocksci_workflow: BlockSciWorkflow | None = None,
     analysis_pbs: bool = True,
     blocksci_pbs: bool = True,
-    blocksci_task: str = "detect",
+    blocksci_operation: BlockSciOperation = "analyze",
     action: str = "pbs-from-s3",
 ) -> StageGraph:
     """Build the canonical Kubernetes → S3 → PBS graph for one invocation.
@@ -289,8 +299,8 @@ def full_run_plan(
     parse, work = _blocksci_stages(
         emulation=emulation,
         blocksci_pbs=blocksci_pbs,
-        blocksci_workflow=blocksci_workflow,
-        blocksci_task=blocksci_task,
+        blocksci_workflow=blocksci_workflow or default_blocksci_workflow(action, blocksci_operation),
+        blocksci_operation=blocksci_operation,
     )
     dumplings = _dumplings_stage(emulation) if dumplings_pbs else None
     # Completion order: the analyzers publish independently, and mappings and
@@ -300,7 +310,7 @@ def full_run_plan(
         action=action,
         analysis_pbs=analysis_pbs,
         blocksci_pbs=blocksci_pbs,
-        blocksci_task=blocksci_task,
+        blocksci_operation=blocksci_operation,
         dumplings_pbs=dumplings_pbs,
     ):
         stages.append(_report_stage("pbs", baseline, work, mappings, dumplings))

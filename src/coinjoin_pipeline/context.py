@@ -15,6 +15,7 @@ from .configuration import (
     config_value,
     replace_path,
 )
+from .execution.stages import default_blocksci_workflow
 from .images import Images, resolve_images
 from .paths import default_runs_root
 from .runs import run_id_for
@@ -70,12 +71,14 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
         value = config_value(config, path)
         if value is not None:
             config = replace_path(config, path, validator(value))
-    if config.blocksci.script:
-        config = replace_path(
-            config,
-            "blocksci.script",
-            str(Path(config.blocksci.script).expanduser().resolve()),
-        )
+    blocksci = config.blocksci
+    if config.stages.blocksci and "blocksci.workflow" not in provided:
+        blocksci = replace(blocksci, workflow=default_blocksci_workflow(config.action, blocksci.operation))
+    if blocksci.script:
+        blocksci = replace(blocksci, script=str(Path(blocksci.script).expanduser().resolve()))
+    if blocksci.notebook:
+        blocksci = replace(blocksci, notebook=str(Path(blocksci.notebook).expanduser().resolve()))
+    config = replace(config, blocksci=blocksci)
     if config.scenario and Path(config.scenario).expanduser().is_file():
         config = replace(config, scenario=str(Path(config.scenario).expanduser().resolve()))
     config.validate()

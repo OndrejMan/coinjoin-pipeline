@@ -1,11 +1,8 @@
 # Run a custom BlockSci script on PBS over an existing S3 run (no emulation).
-# A combined-workflow run has no parse cache yet, so the first submission uses
-# the reusable workflow: blocksci-parse publishes blocksci-parse_data/ and
-# blocksci-script runs over it. Later scripts on the same run only need
-# workflow: cached, which skips the parse job.
+# Use reusable to publish an index before running the script, or cached when a
+# previous combined or reusable run has already published the index.
 # Output lands in <run>/blocksci-custom-analysis_data/ (summary.json, script.py,
-# script.py.sha256). The script must be on /storage, so run cjp from the
-# checkout there.
+# script.py.sha256). Relative paths start at the directory where you run cjp.
 action: pbs-from-s3
 engine: wasabi
 coinjoin_type: wasabi2
@@ -25,7 +22,7 @@ stages:
 
 blocksci:
   workflow: reusable
-  task: script
+  task: analyze
   script: ./scripts/blocksci_script_smoke.py
 
 pbs:

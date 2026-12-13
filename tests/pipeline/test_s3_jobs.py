@@ -1,5 +1,6 @@
 """Scheduler wiring through the single job submission boundary, without PBS or S3."""
 
+import json
 import shlex
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +15,11 @@ from coinjoin_pipeline.execution import locks
 from coinjoin_pipeline.execution import markers
 from coinjoin_pipeline.execution import staging
 from coinjoin_pipeline.execution import stage_submission
+from coinjoin_pipeline.execution.pbs import renderers
 from coinjoin_pipeline.execution.pbs.submission import PBSJobSpec, submit_pbs_job
+from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
+from job_scripts import embedded_file
 
 
 @pytest.fixture
@@ -107,7 +111,7 @@ def test_independent_analyzers_then_report_with_persisted_jobs(backend):
     stage_submission.submit_pbs_graph(config)
     assert [job.stage for job in backend.jobs] == [
         "coinjoin-analysis",
-        "blocksci",
+        "blocksci-analyze",
         "unified-report",
     ]
     assert backend.jobs[0].dependencies == backend.jobs[1].dependencies == ()
@@ -115,7 +119,7 @@ def test_independent_analyzers_then_report_with_persisted_jobs(backend):
     # Each job ID reaches S3 right after its submission, from the local record.
     assert backend.events == [
         event
-        for number, stage in enumerate(("coinjoin-analysis", "blocksci", "unified-report"), 1)
+        for number, stage in enumerate(("coinjoin-analysis", "blocksci-analyze", "unified-report"), 1)
         for event in (
             ("clear", stage),
             ("submit", stage),
@@ -134,12 +138,12 @@ def test_failed_submission_rolls_back_every_recorded_job(backend):
 
 
 def test_a_job_id_that_cannot_reach_s3_rolls_back_the_submission(backend):
-    backend.fail_upload = "blocksci"
+    backend.fail_upload = "blocksci-analyze"
     with pytest.raises(ArtifactTransportError, match="refused the job ID"):
         stage_submission.submit_pbs_graph(backend.config())
     # The job whose ID S3 refused is cancelled too: no other frontend could find it.
     assert set(backend.cancelled) == {"1.server", "2.server"}
-    assert [job.stage for job in backend.jobs] == ["coinjoin-analysis", "blocksci"]
+    assert [job.stage for job in backend.jobs] == ["coinjoin-analysis", "blocksci-analyze"]
 
 
 def test_overlap_is_rejected_before_new_submission(backend, monkeypatch):
@@ -179,12 +183,12 @@ def test_mappings_wait_for_baseline_and_gate_the_report(backend):
     ids = {job.stage: f"{index}.server" for index, job in enumerate(backend.jobs, 1)}
     assert by_name["coinjoin-mappings"].dependencies == (ids["coinjoin-analysis"],)
     assert set(by_name["unified-report"].dependencies) == {
-        ids[name] for name in ("coinjoin-analysis", "blocksci", "coinjoin-mappings")
+        ids[name] for name in ("coinjoin-analysis", "blocksci-analyze", "coinjoin-mappings")
     }
 
 
-def test_resume_requires_existing_baseline(backend):
-    backend.exists = False
+def test_resume_requires_existing_baseline(backend, monkeypatch):
+    monkeypatch.setattr(stage_submission, "s3_object_exists", lambda _, uri: "blocksci-parse_data" in uri)
     with pytest.raises(ArtifactTransportError, match="existing"):
         stage_submission.submit_pbs_graph(backend.config({"stages.analysis": False}))
     assert backend.jobs == []
@@ -192,9 +196,9 @@ def test_resume_requires_existing_baseline(backend):
 
 def test_blocksci_resume_still_has_a_report_stage(backend):
     stage_submission.submit_pbs_graph(backend.config({"stages.analysis": False}))
-    assert [job.stage for job in backend.jobs] == ["blocksci", "unified-report"]
+    assert [job.stage for job in backend.jobs] == ["blocksci-analyze", "unified-report"]
     assert backend.jobs[-1].dependencies == ("1.server",)
-    assert "--report" not in backend.rendered["render_blocksci_pbs"]["command"]
+    assert "--report" not in backend.rendered["render_blocksci_analyze_pbs"]["command"]
 
 
 def test_reusable_chain_uses_parser_analysis_and_report_dependencies(backend):
@@ -238,9 +242,45 @@ def test_archive_checkpoint_reaches_parse_and_update_renderer(backend, task, wor
     assert values["blocksci"].max_block == 12
 
 
+@pytest.mark.parametrize("text", ["bad JSON", '{"nbformat":4,"cells":[{}]}', '{"nbformat":4,"cells":[{"cell_type":"code"}]}'])
+def test_bad_notebook_refused_before_reusable_parser(backend, tmp_path, monkeypatch, text):
+    monkeypatch.setattr(stage_submission, "render_blocksci_analyze_pbs", renderers.render_blocksci_analyze_pbs)
+    notebook = tmp_path / "batch.ipynb"
+    notebook.write_text(text)
+    config = backend.config({
+        "stages.analysis": False, "blocksci.workflow": "reusable", "blocksci.notebook": str(notebook),
+    })
+    with pytest.raises(PBSError, match="Invalid blocksci.notebook"):
+        stage_submission.submit_pbs_graph(config)
+    assert not backend.events
+
+
+def test_notebook_is_frozen_before_submitting_the_parser(backend, tmp_path, monkeypatch):
+    monkeypatch.setattr(stage_submission, "render_blocksci_analyze_pbs", renderers.render_blocksci_analyze_pbs)
+    notebook = tmp_path / "batch.ipynb"
+    content = b'{"nbformat":4,"cells":[{"cell_type":"code","source":["1"]}]}\r\n'
+    notebook.write_bytes(content)
+    submit = stage_submission.submit_pbs_job
+
+    def submit_then_change(job, dry_run):
+        job_id = submit(job, dry_run)
+        if job.stage == "blocksci-parse":
+            notebook.write_bytes(b"edited")
+        return job_id
+
+    monkeypatch.setattr(stage_submission, "submit_pbs_job", submit_then_change)
+    stage_submission.submit_pbs_graph(backend.config({
+        "stages.analysis": False, "blocksci.workflow": "reusable", "blocksci.notebook": str(notebook),
+    }))
+    parse, analysis = backend.jobs
+    assert parse.stage == "blocksci-parse" and analysis.dependencies == ("1.server",)
+    settings = json.loads(embedded_file(analysis.script, "settings.json"))
+    assert settings["initial_notebook"]["text"].encode() == content
+
+
 def test_cached_notebook_has_no_report_or_worker_staging(backend):
     stage_submission.submit_pbs_graph(
-        backend.config({"stages.analysis": False, "blocksci.workflow": "cached", "blocksci.task": "notebook"})
+        backend.config({"stages.analysis": False, "blocksci.workflow": "cached", "blocksci.jupyter": True})
     )
     assert [job.stage for job in backend.jobs] == ["blocksci-notebook"]
     assert backend.staged == []
@@ -252,13 +292,13 @@ def test_notebook_refuses_a_source_runs_loose_index_without_an_archive(backend, 
         "s3_object_exists",
         lambda access, uri: uri.endswith(("/blocksci_data/config.json", "/blocksci_data/parsed/chain/block.dat")),
     )
-    with pytest.raises(ArtifactTransportError, match="source BlockSci cache manifest"):
+    with pytest.raises(ArtifactTransportError, match="Missing BlockSci index for run source"):
         stage_submission.submit_pbs_graph(
             backend.config(
                 {
                     "stages.analysis": False,
                     "blocksci.workflow": "cached",
-                    "blocksci.task": "notebook",
+                    "blocksci.jupyter": True,
                     "blocksci.cache_source_run_id": "source",
                 }
             )
@@ -278,8 +318,8 @@ def test_resource_and_image_overrides_reach_the_actual_job_renderers(backend):
         )
     )
     assert backend.rendered["render_coinjoin_analysis_pbs"]["resources"].ncpus == 6
-    assert backend.rendered["render_blocksci_pbs"]["resources"].ncpus == 12
-    assert backend.rendered["render_blocksci_pbs"]["image"] == "docker://blocksci:chosen"
+    assert backend.rendered["render_blocksci_analyze_pbs"]["resources"].ncpus == 12
+    assert backend.rendered["render_blocksci_analyze_pbs"]["image"] == "docker://blocksci:chosen"
     assert backend.rendered["render_unified_report_pbs"]["resources"].ncpus == 2
 
 
@@ -345,7 +385,7 @@ def test_read_only_analysis_passes_its_source_cache_to_the_renderer(backend, tmp
             {
                 "stages.analysis": False,
                 "blocksci.workflow": "cached",
-                "blocksci.task": "script",
+                "blocksci.task": "analyze",
                 "blocksci.script": str(script),
                 "blocksci.cache_source_run_id": "mainnet-index",
             }
@@ -365,7 +405,7 @@ def test_read_only_analysis_needs_a_published_source_cache(backend, tmp_path):
                 {
                     "stages.analysis": False,
                     "blocksci.workflow": "cached",
-                    "blocksci.task": "script",
+                    "blocksci.task": "analyze",
                     "blocksci.script": str(script),
                     "blocksci.cache_source_run_id": "mainnet-index",
                 }
@@ -492,3 +532,60 @@ def test_a_dumplings_uri_turns_the_baseline_into_the_mainnet_one(backend):
     assert values["dumplings_uri"] == "s3://bucket/dumplings"
     assert values["coinjoin_type"] == "joinmarket"
     assert "render_coinjoin_analysis_pbs" not in backend.rendered
+
+
+@pytest.mark.parametrize(
+    "selectors, expected",
+    [
+        ({}, ["blocksci-analyze", "unified-report"]),
+        ({"blocksci.jupyter": True}, ["blocksci-notebook"]),
+        ({"blocksci.external_baseline_uri": "s3://bucket/txs.json"}, ["blocksci-external"]),
+    ],
+)
+def test_analyze_selects_the_right_worker_and_report_contract(backend, selectors, expected):
+    config = backend.config({
+        "stages.analysis": False,
+        "blocksci.task": "analyze",
+        "blocksci.workflow": "cached",
+        **selectors,
+    })
+    stage_submission.submit_pbs_graph(config)
+    assert [job.stage for job in backend.jobs] == expected
+    worker = backend.rendered["render_blocksci_analyze_pbs"]
+    assert worker["mode"] == expected[0]
+    assert ("--report" in worker["command"]) == ("blocksci-external" in expected)
+
+
+@pytest.mark.parametrize("missing", ["manifest.json", "blocksci_index.tar.zst", "blocksci_index.tar.zst.sha256"])
+def test_missing_cached_index_stops_before_any_submission(backend, monkeypatch, missing):
+    def exists(_access, uri):
+        return not uri.endswith(f"/blocksci-parse_data/{missing}")
+
+    monkeypatch.setattr(stage_submission, "s3_object_exists", exists)
+    with pytest.raises(ArtifactTransportError, match="Missing BlockSci index for run run-1"):
+        stage_submission.submit_pbs_graph(backend.config())
+    assert backend.events == []
+    assert backend.staged == []
+
+
+@pytest.mark.parametrize("workflow, expected", [
+    ("combined", ["blocksci"]),
+    ("reusable", ["blocksci-parse", "blocksci-analyze"]),
+])
+def test_explicit_reparse_can_run_without_a_cache(backend, workflow, expected):
+    backend.exists = False
+    stage_submission.submit_pbs_graph(backend.config({"blocksci.workflow": workflow}))
+    assert [job.stage for job in backend.jobs] == ["coinjoin-analysis", *expected, "unified-report"]
+
+
+def test_reusable_script_stages_parser_then_runs_script_without_a_report(backend, tmp_path):
+    script = tmp_path / "example.py"
+    script.write_text("print('ok')")
+    stage_submission.submit_pbs_graph(backend.config({
+        "stages.analysis": False,
+        "blocksci.workflow": "reusable",
+        "blocksci.script": str(script),
+    }))
+    assert backend.staged == ["run-1"]
+    assert [job.stage for job in backend.jobs] == ["blocksci-parse", "blocksci-script"]
+    assert backend.jobs[1].dependencies == ("1.server",)
