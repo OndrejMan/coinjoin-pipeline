@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from exporters.artifact_paths import ANALYSIS_ARTIFACT_FILE, BASELINE_FILE, DUMPLINGS_FILE
 from exporters.worker import parse_args as parse_worker_args
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
@@ -14,6 +15,7 @@ from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.execution import locks
 from coinjoin_pipeline.execution import markers
 from coinjoin_pipeline.execution import staging
+from coinjoin_pipeline.execution import stage_scripts
 from coinjoin_pipeline.execution import stage_submission
 from coinjoin_pipeline.execution.pbs import renderers
 from coinjoin_pipeline.execution.pbs.submission import PBSJobSpec, submit_pbs_job
@@ -38,6 +40,7 @@ def backend(monkeypatch, tmp_path):
     for name in (
         "render_coinjoin_analysis_pbs",
         "render_mappings_pbs",
+        "render_dumplings_pbs",
         "render_blocksci_pbs",
         "render_blocksci_parse_pbs",
         "render_blocksci_update_pbs",
@@ -51,7 +54,7 @@ def backend(monkeypatch, tmp_path):
             state.rendered[_name] = values
             return _name
 
-        monkeypatch.setattr(stage_submission, name, render)
+        monkeypatch.setattr(stage_scripts, name, render)
 
     def submit(job, dry_run):
         if dry_run:
@@ -103,8 +106,7 @@ def backend(monkeypatch, tmp_path):
         return RunContext.prepare(PipelineConfiguration.from_paths(values)).config
 
     state.config = config
-    yield state
-    locks.close_locks()
+    return state
 
 
 def test_independent_analyzers_then_report_with_persisted_jobs(backend):
@@ -127,7 +129,7 @@ def test_independent_analyzers_then_report_with_persisted_jobs(backend):
             ("upload", stage, "s3://bucket/runs/run-1", f"{number}.server\n"),
         )
     ]
-    marker = Path(config.runs_root) / config.run_id / ".pbs/unified-report.jobid"
+    marker = Path(config.launch.runs_root) / config.experiment.run_id / ".pbs/unified-report.jobid"
     assert marker.read_text() == "3.server\n"
 
 
@@ -136,6 +138,53 @@ def test_failed_submission_rolls_back_every_recorded_job(backend):
     with pytest.raises(RuntimeError, match="refused"):
         stage_submission.submit_pbs_graph(backend.config())
     assert set(backend.cancelled) == {"1.server", "2.server"}
+
+
+def test_a_late_rendering_error_precedes_all_submissions_and_staging(backend, monkeypatch):
+    def refuse(**_):
+        raise PBSError("bad report configuration")
+
+    monkeypatch.setattr(stage_scripts, "render_unified_report_pbs", refuse)
+    with pytest.raises(PBSError, match="bad report configuration"):
+        stage_submission.submit_pbs_graph(backend.config())
+    assert backend.events == backend.staged == backend.cancelled == []
+
+
+def test_failed_resubmission_rolls_back_only_the_new_jobs(backend):
+    backend.fail_stage = "unified-report"
+    kept = stage_submission.ResumedGraph(adopted={"coinjoin-analysis": "old.server"})
+    with pytest.raises(RuntimeError, match="refused"):
+        stage_submission.submit_pbs_graph(backend.config({"blocksci.workflow": "combined"}), kept)
+    assert [job.stage for job in backend.jobs] == ["blocksci"]
+    assert backend.cancelled == ["1.server"]
+
+
+@pytest.mark.parametrize("missing", [BASELINE_FILE, ANALYSIS_ARTIFACT_FILE])
+def test_resume_checks_results_of_completed_producers_before_sending_report(backend, monkeypatch, missing):
+    config = backend.config({"blocksci.workflow": "combined"})
+    kept = stage_submission.ResumedGraph(completed=frozenset({"coinjoin-analysis", "blocksci"}))
+    monkeypatch.setattr(stage_submission, "s3_object_exists", lambda _, uri: not uri.endswith(missing))
+    with pytest.raises(ArtifactTransportError, match=missing):
+        stage_submission.submit_pbs_graph(config, kept)
+    assert backend.events == backend.staged == []
+
+
+def test_resume_keeps_live_and_new_producers_as_dependencies(backend, monkeypatch):
+    config = backend.config({"blocksci.workflow": "combined"})
+    kept = stage_submission.ResumedGraph(adopted={"blocksci": "old.server"})
+    monkeypatch.setattr(stage_submission, "s3_object_exists", lambda *_: pytest.fail("premature probe"))
+    stage_submission.submit_pbs_graph(config, kept)
+    assert [job.stage for job in backend.jobs] == ["coinjoin-analysis", "unified-report"]
+    assert backend.jobs[-1].dependencies == ("1.server", "old.server")
+
+
+def test_resume_checks_completed_parse_before_new_analysis(backend):
+    config = backend.config({"blocksci.workflow": "reusable"})
+    kept = stage_submission.ResumedGraph(completed=frozenset({"blocksci-parse"}))
+    backend.exists = False
+    with pytest.raises(ArtifactTransportError, match="Missing BlockSci index"):
+        stage_submission.submit_pbs_graph(config, kept)
+    assert backend.events == []
 
 
 def test_a_job_id_that_cannot_reach_s3_rolls_back_the_submission(backend):
@@ -149,7 +198,7 @@ def test_a_job_id_that_cannot_reach_s3_rolls_back_the_submission(backend):
 
 def test_overlap_is_rejected_before_new_submission(backend, monkeypatch):
     config = backend.config()
-    path = Path(config.runs_root) / config.run_id / ".pbs/blocksci.jobid"
+    path = Path(config.launch.runs_root) / config.experiment.run_id / ".pbs/blocksci.jobid"
     path.parent.mkdir(parents=True)
     path.write_text("old.server")
     monkeypatch.setattr(locks, "pbs_job_probe", lambda job: lambda: "running")
@@ -164,7 +213,59 @@ def test_dry_run_has_no_remote_writes_or_local_locks(backend):
     assert backend.jobs == []
     assert backend.staged == []
     assert all(event == "render" for event, stage in backend.events)
-    assert not (Path(config.runs_root) / config.run_id).exists()
+    assert not (Path(config.launch.runs_root) / config.experiment.run_id).exists()
+
+
+def test_preview_shows_logical_dependencies_and_effective_resources_without_probing(backend, capsys, monkeypatch):
+    monkeypatch.setattr(stage_submission, "s3_access_preflight", lambda *_: pytest.fail("unexpected S3 access"))
+    config = backend.config({"dry_run": True, "pbs.unified_report.ncpus": 3, "pbs.scratch_type": "local"})
+    stage_submission.submit_pbs_graph(config)
+    preview = capsys.readouterr().out
+    assert "unified-report afterok=coinjoin-analysis,blocksci-analyze ncpus=3" in preview
+    assert "scratch_local=10gb walltime=01:00:00" in preview
+    assert BASELINE_FILE in preview and ANALYSIS_ARTIFACT_FILE in preview
+
+
+@pytest.mark.parametrize("missing", [BASELINE_FILE, ANALYSIS_ARTIFACT_FILE])
+def test_dumplings_only_requires_both_stored_results_before_submission(backend, monkeypatch, missing):
+    monkeypatch.setattr(stage_submission, "s3_object_exists", lambda _, uri: uri != f"s3://bucket/runs/run-1/{missing}")
+    config = backend.config({"stages.analysis": False, "stages.blocksci": False, "stages.dumplings": True})
+    with pytest.raises(ArtifactTransportError, match=missing):
+        stage_submission.submit_pbs_graph(config)
+    assert backend.events == backend.staged == []
+
+
+def test_dumplings_only_stages_the_report_worker_and_waits_only_for_dumplings(backend):
+    config = backend.config({"stages.analysis": False, "stages.blocksci": False, "stages.dumplings": True})
+    stage_submission.submit_pbs_graph(config)
+    assert backend.staged == ["run-1"]
+    assert [job.stage for job in backend.jobs] == ["dumplings", "unified-report"]
+    assert backend.jobs[-1].dependencies == ("1.server",)
+    assert DUMPLINGS_FILE in backend.rendered["render_unified_report_pbs"]["artifacts"].required_files
+
+
+def test_dumplings_with_a_new_baseline_checks_only_the_stored_blocksci_result(backend, monkeypatch):
+    exists = mock.Mock(return_value=True)
+    monkeypatch.setattr(stage_submission, "s3_object_exists", exists)
+    stage_submission.submit_pbs_graph(backend.config({"stages.blocksci": False, "stages.dumplings": True}))
+    exists.assert_called_once_with(mock.ANY, f"s3://bucket/runs/run-1/{ANALYSIS_ARTIFACT_FILE}")
+    assert backend.jobs[-1].dependencies == ("1.server", "2.server")
+
+
+def test_extra_contract_file_is_checked_without_another_preflight_rule(backend, monkeypatch):
+    from dataclasses import replace
+    from coinjoin_pipeline.execution.plan import full_run_plan_from_args
+
+    config = backend.config({"stages.analysis": False, "stages.blocksci": False, "stages.dumplings": True})
+    plan = full_run_plan_from_args(config.experiment)
+    report = plan.stages[-1]
+    extra = "additional_data/input.json"
+    contract = replace(report.artifacts, required_files=(*report.artifacts.required_files, extra))
+    changed = replace(plan, stages=(*plan.stages[:-1], replace(report, artifacts=contract)))
+    monkeypatch.setattr(stage_submission, "s3_object_exists", lambda _, uri: not uri.endswith(extra))
+    with pytest.raises(ArtifactTransportError, match=extra):
+        stage_submission.submit_pbs_graph(config, plan=changed)
+    assert backend.events == backend.staged == []
 
 
 def test_mapping_fee_options_reach_the_s3_mappings_job(backend):
@@ -277,7 +378,7 @@ def test_local_notebook_cannot_reuse_a_run_with_a_lab_seed(backend, tmp_path, mo
 
 @pytest.mark.parametrize("text", ["bad JSON", '{"nbformat":4,"cells":[{}]}', '{"nbformat":4,"cells":[{"cell_type":"code"}]}'])
 def test_bad_notebook_refused_before_reusable_parser(backend, tmp_path, monkeypatch, text):
-    monkeypatch.setattr(stage_submission, "render_blocksci_analyze_pbs", renderers.render_blocksci_analyze_pbs)
+    monkeypatch.setattr(stage_scripts, "render_blocksci_analyze_pbs", renderers.render_blocksci_analyze_pbs)
     notebook = tmp_path / "batch.ipynb"
     notebook.write_text(text)
     config = backend.config({
@@ -289,7 +390,7 @@ def test_bad_notebook_refused_before_reusable_parser(backend, tmp_path, monkeypa
 
 
 def test_notebook_is_frozen_before_submitting_the_parser(backend, tmp_path, monkeypatch):
-    monkeypatch.setattr(stage_submission, "render_blocksci_analyze_pbs", renderers.render_blocksci_analyze_pbs)
+    monkeypatch.setattr(stage_scripts, "render_blocksci_analyze_pbs", renderers.render_blocksci_analyze_pbs)
     notebook = tmp_path / "batch.ipynb"
     content = b'{"nbformat":4,"cells":[{"cell_type":"code","source":["1"]}]}\r\n'
     notebook.write_bytes(content)
@@ -538,8 +639,8 @@ def test_a_fixed_state_prefix_always_refreshes_its_exporters(backend, monkeypatc
             "blocksci.expected_block_hash": "a" * 64,
         }
     )
-    staging.ensure_staged_exporters(config)
-    staging.ensure_staged_exporters(config)
+    staging.ensure_staged_exporters(config.experiment)
+    staging.ensure_staged_exporters(config.experiment)
     assert uploads == ["s3://bucket/bitcoin-mainnet/index", "s3://bucket/bitcoin-mainnet/index"]
 
 

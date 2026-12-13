@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import signal
 import sys
-from contextlib import contextmanager
-from dataclasses import dataclass, fields, replace
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .configuration import (
     ConfigurationError,
+    LaunchOptions,
     PipelineConfiguration,
     config_value,
     replace_path,
 )
+from .execution.run_manifest import ManifestPublication
 from .execution.stages import default_blocksci_workflow
 from .images import Images, resolve_images
 from .paths import default_runs_root
@@ -27,17 +29,18 @@ from .storage.s3 import (
 )
 
 
-def runs_root(config: PipelineConfiguration) -> Path:
+def runs_root(launch: LaunchOptions) -> Path:
     """The configured runs root, else the default one, as an absolute path."""
-    return Path(config.runs_root).expanduser().resolve() if config.runs_root else default_runs_root()
+    return Path(launch.runs_root).expanduser().resolve() if launch.runs_root else default_runs_root()
 
 
-def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguration:
+def resolve_configuration(settings: PipelineConfiguration) -> PipelineConfiguration:
+    launch = replace(settings.launch, runs_root=str(runs_root(settings.launch)))
+    config = settings.experiment
     try:
         ZoneInfo(config.run_timezone)
     except (KeyError, ValueError) as error:
         raise ConfigurationError(f"invalid run timezone: {config.run_timezone}") from error
-    config = replace(config, runs_root=str(runs_root(config)))
     provided = set(config.provided)
     for stage in ("analysis", "blocksci", "mappings", "dumplings"):
         path = f"stages.{stage}"
@@ -56,7 +59,7 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
     if config.engine == "joinmarket" and "coinjoin_type" not in provided:
         config = replace(config, coinjoin_type="joinmarket")
     # A resume continues an existing run, so it never invents one.
-    if config.action in {"full-run", "emulate"} and not config.resume_run:
+    if config.action in {"full-run", "emulate"} and not launch.resume_run:
         config = replace(config, run_id=run_id_for(config))
         provided.add("run_id")
     config = replace(config, _provided=frozenset(provided))
@@ -79,14 +82,16 @@ def resolve_configuration(config: PipelineConfiguration) -> PipelineConfiguratio
     if blocksci.notebook:
         blocksci = replace(blocksci, notebook=str(Path(blocksci.notebook).expanduser().resolve()))
     config = replace(config, blocksci=blocksci)
-    if config.scenario and Path(config.scenario).expanduser().is_file():
+    if not launch.resume_run and config.scenario and Path(config.scenario).expanduser().is_file():
         config = replace(config, scenario=str(Path(config.scenario).expanduser().resolve()))
-    config.validate()
-    return config
+    resolved = PipelineConfiguration(config, launch)
+    resolved.validate()
+    return resolved
 
 
-def resolve_run_images(config: PipelineConfiguration) -> tuple[PipelineConfiguration, Images]:
+def resolve_run_images(settings: PipelineConfiguration) -> tuple[PipelineConfiguration, Images]:
     """Resolve every image reference: the component images, the uploader and the report image."""
+    config = settings.experiment
     images = resolve_images(
         config.images.version,
         {item.name: getattr(config.images, item.name) for item in fields(Images)},
@@ -114,12 +119,13 @@ def resolve_run_images(config: PipelineConfiguration) -> tuple[PipelineConfigura
             unified_report=resolve_unified_report_image(config),
         ),
     )
-    return config, images
+    return PipelineConfiguration(config, settings.launch), images
 
 
 def selected_run_dir(config: PipelineConfiguration) -> Path | None:
     """The directory of the run ID in the runs root."""
-    return config.runs_path / config.run_id if config.run_id else None
+    run_id = config.experiment.run_id
+    return config.launch.runs_path / run_id if run_id else None
 
 
 @dataclass(frozen=True)
@@ -127,6 +133,8 @@ class RunContext:
     config: PipelineConfiguration
     images: Images
     run_dir: Path | None
+    publication: ManifestPublication = field(default_factory=ManifestPublication)
+    experiment_source: dict[str, object] | None = None
 
     @classmethod
     def prepare(cls, config: PipelineConfiguration) -> RunContext:
@@ -137,15 +145,22 @@ class RunContext:
     def activate(self):
         """Run without writing bytecode into the exporters this checkout stages; restore the
         signal handlers and release the locks afterwards."""
-        from .execution.locks import close_locks
+        from .execution.locks import acquire_lock, command_lock_path, pbs_submit_lock_path
+        from .execution.termination import install_termination_handlers
 
         previous_bytecode = sys.dont_write_bytecode
         sys.dont_write_bytecode = True
         handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
-            yield
+            install_termination_handlers()
+            with ExitStack() as locks:
+                config, launch = self.config.experiment, self.config.launch
+                if not launch.dry_run:
+                    locks.enter_context(acquire_lock(command_lock_path(config, launch.runs_path)))
+                    if config.action == "full-run" and launch.drive and config.run_id:
+                        locks.enter_context(acquire_lock(pbs_submit_lock_path(launch.runs_path, config.run_id)))
+                yield
         finally:
-            close_locks()
             sys.dont_write_bytecode = previous_bytecode
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)

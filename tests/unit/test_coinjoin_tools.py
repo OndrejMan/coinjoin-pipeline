@@ -14,7 +14,8 @@ from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfigur
 from coinjoin_pipeline.execution import coinjoin_tools
 from job_scripts import embedded_file
 from coinjoin_pipeline.execution.pbs.renderers import render_coinjoin_tools_pbs
-from coinjoin_pipeline.execution.stage_submission import StageRunner, full_run_plan_from_args
+from coinjoin_pipeline.execution.plan import full_run_plan_from_args
+from coinjoin_pipeline.execution.stage_scripts import StageScripts
 from coinjoin_pipeline.node import analyzer_jobs
 from coinjoin_pipeline.node.stage import Stage, StageFailure
 from coinjoin_pipeline.storage.s3 import S3Target
@@ -112,7 +113,7 @@ def test_every_public_operation_can_be_selected_without_report_dependencies(prog
             options["data_mode"] = "mainnet"
         model = config(options)
         model.validate()
-        assert [stage.name for stage in full_run_plan_from_args(model).scheduled()] == ["coinjoin-analysis"]
+        assert [stage.name for stage in full_run_plan_from_args(model.experiment).pending()] == ["coinjoin-analysis"]
 
 
 def test_cli_accepts_multiple_actions_targets_and_switches_as_values():
@@ -130,11 +131,11 @@ def test_cli_accepts_multiple_actions_targets_and_switches_as_values():
         }
     )
     model.validate()
-    argv = coinjoin_tools.command_argv(model.coinjoin_analysis, "r1")
+    argv = coinjoin_tools.command_argv(model.experiment.coinjoin_analysis, "r1")
     assert argv.count("--target-path") == 2
     assert "/work/input/set one" in argv
     assert argv[-1] == "DEBUG=False;NAME='$(touch /tmp/never)'"
-    assert shlex.split(coinjoin_tools.command(model.coinjoin_analysis, "r1")) == argv
+    assert shlex.split(coinjoin_tools.command(model.experiment.coinjoin_analysis, "r1")) == argv
 
 
 @pytest.mark.parametrize(
@@ -181,7 +182,7 @@ def test_supplemental_operations_cannot_replace_the_report_baseline():
         ).validate()
 
 
-def test_s3_runner_dispatches_the_selected_program_and_retains_all_outputs(monkeypatch):
+def test_s3_script_dispatches_the_selected_program_and_retains_all_outputs():
     model = config(
         {
             "program": "parse_dumplings",
@@ -190,12 +191,10 @@ def test_s3_runner_dispatches_the_selected_program_and_retains_all_outputs(monke
             "env_vars": 'NAME="a\'b"',
         }
     )
-    target = S3Target.from_args(model)
-    runner = StageRunner(model, target, full_run_plan_from_args(model), [])
-    submitted = Mock()
-    monkeypatch.setattr(runner, "_submit", submitted)
-    runner.submit_all()
-    settings = json.loads(embedded_file(submitted.call_args.args[1], "settings.json"))
+    target = S3Target.from_args(model.experiment)
+    job, = full_run_plan_from_args(model.experiment).pending()
+    script = StageScripts(model.experiment, target).render(job)
+    settings = json.loads(embedded_file(script, "settings.json"))
     assert settings["stage"] == "coinjoin-analysis" and settings["job"] == "coinjoin-tools"
     assert "cj_process.parse_dumplings" in settings["command"]
     assert "--action plot_coinjoins --action detect_coordinators" in settings["command"]
@@ -205,7 +204,7 @@ def test_s3_runner_dispatches_the_selected_program_and_retains_all_outputs(monke
 
 def test_tools_without_input_uri_require_data_from_the_selected_run(tmp_path):
     model = config({"program": "parse_cj_logs", "actions": ["analyze_only"]})
-    script = render_coinjoin_tools_pbs(S3Target.from_args(model), "docker://test/image", model.coinjoin_analysis)
+    script = render_coinjoin_tools_pbs(S3Target.from_args(model.experiment), "docker://test/image", model.experiment.coinjoin_analysis)
     stage = Stage(json.loads(embedded_file(script, "settings.json")), tmp_path)
     stage.storage = Mock()
     stage.storage.listing.return_value = []
@@ -222,7 +221,7 @@ def test_rendered_shell_handles_quoted_values(tmp_path):
         {"program": "parse_cj_logs", "actions": ["analyze_only"], "env_vars": 'NAME="a\'b $(never)";DEBUG=False'}
     )
     script = render_coinjoin_tools_pbs(
-        S3Target.from_args(model), "docker://test/image:latest", model.coinjoin_analysis
+        S3Target.from_args(model.experiment), "docker://test/image:latest", model.experiment.coinjoin_analysis
     )
     path = tmp_path / "job.sh"
     path.write_text(script)
@@ -287,7 +286,7 @@ sys.exit(int(os.environ['TEST_ANALYZER_EXIT']))
     )
     job = tmp_path / "job.sh"
     job.write_text(
-        render_coinjoin_tools_pbs(S3Target.from_args(model), "docker://test/image:latest", model.coinjoin_analysis)
+        render_coinjoin_tools_pbs(S3Target.from_args(model.experiment), "docker://test/image:latest", model.experiment.coinjoin_analysis)
     )
     result = subprocess.run(
         ["bash", str(job)],
@@ -306,6 +305,6 @@ sys.exit(int(os.environ['TEST_ANALYZER_EXIT']))
     assert (uploaded / "result/analysis.log").read_text() == "analyzer output\n"
     arguments = json.loads((uploaded / "result/container-arguments.json").read_text())
     assert shlex.split(arguments[-1].removeprefix("cd /work && ")) == coinjoin_tools.command_argv(
-        model.coinjoin_analysis, "r1"
+        model.experiment.coinjoin_analysis, "r1"
     )
     assert (uploaded / ("coinjoin-analysis.done" if exit_code == 0 else "coinjoin-analysis.failed")).is_file()

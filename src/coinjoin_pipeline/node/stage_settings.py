@@ -150,8 +150,9 @@ class CommandSettings(TypedDict):
 
 
 class UnifiedReportSettings(CommandSettings):
-    # Run directories the report reads.
     downloads: list[str]
+    required_files: list[str]
+    outputs: list[str]
 
 
 class CoinjoinToolsSettings(CommandSettings):

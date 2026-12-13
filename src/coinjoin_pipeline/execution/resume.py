@@ -14,7 +14,6 @@ the jobs the first one submitted and adopts them.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
@@ -25,21 +24,19 @@ from coinjoin_pipeline.execution.pbs.submission import (
     read_pbs_job_id,
 )
 from coinjoin_pipeline.execution.pbs.validation import require_qsub
-from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_UNKNOWN
-from coinjoin_pipeline.execution.stage_submission import ResumedGraph, full_run_plan_from_args, submit_pbs_graph
+from coinjoin_pipeline.execution.probes import PROBE_UNKNOWN
+from coinjoin_pipeline.execution.plan import full_run_plan_from_args
+from coinjoin_pipeline.execution.stage_submission import ResumedGraph, submit_pbs_graph
 from coinjoin_pipeline.execution.emulation_drive import drive_emulation
 from coinjoin_pipeline.execution.workflow import print_full_run_completed, wait_for_pbs_graph
-from coinjoin_pipeline.execution.stages import StageGraph
-from coinjoin_pipeline.run_records import marker_state
+from coinjoin_pipeline.execution.stages import ExecutionPlan
+from coinjoin_pipeline.run_records import RunState, StageState, stage_marker
 from coinjoin_pipeline.storage.s3 import (
     S3Target,
     run_prefix_uri,
     s3_access_preflight,
     s3_job_ids,
-    stage_marker_uri,
 )
-
-LIVE = (PROBE_QUEUED, PROBE_RUNNING)
 
 
 @dataclass(frozen=True)
@@ -56,12 +53,7 @@ class ResumeDecision:
     earlier: dict[str, str] = field(default_factory=dict)
 
 
-def decide_resume(
-    plan: StageGraph,
-    markers: Mapping[str, str | None],
-    jobs: Mapping[str, str],
-    probes: Mapping[str, str],
-) -> ResumeDecision:
+def decide_resume(plan: ExecutionPlan, state: RunState) -> ResumeDecision:
     """Keep what still serves the graph and resubmit everything else, in graph order.
 
     A stage is finished when its ``done`` marker exists. A live job is kept when it
@@ -74,24 +66,26 @@ def decide_resume(
     adopted: dict[str, str] = {}
     cancel: dict[str, str] = {}
     resubmit: list[str] = []
+    earlier: dict[str, str] = {}
     for stage in plan.scheduled():
-        marker = markers.get(stage.name)
-        if marker == "done":
+        item = state.stages.get(stage.name, StageState())
+        if item.marker == "done":
             completed.add(stage.name)
             continue
-        job_id = jobs.get(stage.name) if probes.get(stage.name) in LIVE else None
+        job_id = item.job_id if item.live else None
         inputs_kept = all(
             dependency in completed or dependency in adopted
             for dependency in stage.dependencies
             if dependency in pbs_stages
         )
-        if job_id is not None and marker != "failed" and inputs_kept:
+        if job_id is not None and item.marker != "failed" and inputs_kept:
             adopted[stage.name] = job_id
             continue
         if job_id is not None:
             cancel[stage.name] = job_id
         resubmit.append(stage.name)
-    earlier = {name: jobs[name] for name in resubmit if name in jobs}
+        if item.job_id:
+            earlier[stage.name] = item.job_id
     return ResumeDecision(frozenset(completed), adopted, cancel, tuple(resubmit), earlier)
 
 
@@ -101,33 +95,31 @@ def _restore_job_records(args: PipelineConfiguration, target: S3Target, run_pref
     A conductor starts with an empty directory on another node than the one before it,
     so the copies in the run prefix are the only record of the jobs already submitted.
     """
-    run_dir = args.runs_path / target.run_id
+    run_dir = args.launch.runs_path / target.run_id
     for stage, job_id in s3_job_ids(target.access, run_prefix).items():
         if read_pbs_job_id(run_dir, stage) != job_id:
             persist_pbs_job_id(run_dir, stage, job_id)
 
 
 def _read_stage_records(
-    args: PipelineConfiguration, plan: StageGraph, target: S3Target, run_prefix: str
+    args: PipelineConfiguration, plan: ExecutionPlan, target: S3Target, run_prefix: str
 ) -> ResumeDecision:
-    run_dir = args.runs_path / target.run_id
+    run_dir = args.launch.runs_path / target.run_id
     jobs = {stage.name: job_id for stage in plan.scheduled() if (job_id := read_pbs_job_id(run_dir, stage.name))}
     # Probe before reading markers: a job that ends in between has written its marker by then.
     probes = {stage: pbs_job_probe(job_id)() for stage, job_id in jobs.items()}
-    unknown = sorted(stage for stage, state in probes.items() if state == PROBE_UNKNOWN)
+    unknown = sorted(name for name, phase in probes.items() if phase == PROBE_UNKNOWN)
     if unknown:
         raise RuntimeError(
             f"PBS cannot confirm the state of {', '.join(unknown)}; resuming now could run a stage twice, retry later"
         )
-    markers = {
-        stage.name: marker_state(
-            target.access,
-            stage_marker_uri(run_prefix, stage.name, "done"),
-            stage_marker_uri(run_prefix, stage.name, "failed"),
+    observed = {
+        stage.name: StageState(
+            jobs.get(stage.name), probes.get(stage.name), stage_marker(target.access, run_prefix, stage.name)
         )
         for stage in plan.scheduled()
     }
-    return decide_resume(plan, markers, jobs, probes)
+    return decide_resume(plan, RunState(observed))
 
 
 def _report(decision: ResumeDecision) -> None:
@@ -149,32 +141,32 @@ def _report(decision: ResumeDecision) -> None:
 
 
 def resume_full_run(args: PipelineConfiguration) -> None:
-    """Bring the S3 full-run of ``args.run_id`` from its records to its report.
+    """Bring the S3 full-run of ``args.experiment.run_id`` from its records to its report.
 
     The images are the ones in the configuration as given: the conductor's bundle carries
     the references its launcher resolved and pinned, so nothing is resolved again here.
     """
-    target = S3Target.from_args(args)
+    target = S3Target.from_args(args.experiment)
     run_prefix = run_prefix_uri(target.artifact_uri, target.run_id)
-    plan = full_run_plan_from_args(args)
+    plan = full_run_plan_from_args(args.experiment)
     s3_access_preflight(target.access, target.artifact_uri)
-    if plan.scheduled() and not args.dry_run:
+    if plan.scheduled() and not args.launch.dry_run:
         require_qsub()
     drive_emulation(args, run_prefix, target.access)
     if not plan.scheduled():
         print(f"[full-run] Completed emulation only; artifacts under {run_prefix}/")
         return
-    if not args.dry_run:
+    if not args.launch.dry_run:
         _restore_job_records(args, target, run_prefix)
     decision = _read_stage_records(args, plan, target, run_prefix)
     _report(decision)
-    if args.dry_run:
-        submit_pbs_graph(args, ResumedGraph(decision.completed, decision.adopted))
+    if not args.launch.dry_run:
+        for stage, job_id in decision.cancel.items():
+            error = qdel_error(job_id)
+            if error:
+                raise RuntimeError(f"cannot cancel the stale {stage} job before resubmitting: {error}")
+    jobs = submit_pbs_graph(args, ResumedGraph(decision.completed, decision.adopted), plan=plan)
+    if args.launch.dry_run:
         return
-    for stage, job_id in decision.cancel.items():
-        error = qdel_error(job_id)
-        if error:
-            raise RuntimeError(f"cannot cancel the stale {stage} job before resubmitting: {error}")
-    jobs = submit_pbs_graph(args, ResumedGraph(decision.completed, decision.adopted))
-    wait_for_pbs_graph(args, plan, jobs, run_prefix, target.access)
+    wait_for_pbs_graph(plan, jobs, run_prefix, target.access)
     print_full_run_completed(run_prefix)

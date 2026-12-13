@@ -1,16 +1,18 @@
 """Declarative stage plans for the CoinJoin analysis pipeline.
 
-No Docker, Kubernetes, PBS or subprocess code lives here: this is the dependency
-graph, defined once. Submission derives its scheduler dependencies from it, the
+This module builds the dependency graph without accessing external services. Submission derives its scheduler dependencies from it, the
 orchestrator its wait order and cancellation policy, and ``--dry-run`` prints it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Literal
+
+from .pbs.defaults import PBSResources
+from .pbs.validation import require_safe_pbs_resources
 
 RunnerName = Literal["kubernetes", "pbs"]
 # Stage names are part of the marker and log protocol; scenario-lab reads them through run_layout.
@@ -20,7 +22,7 @@ BLOCKSCI_STAGE = "blocksci"
 REPORT_STAGE = "unified-report"
 COMPARISON_STAGE = "version-comparison"
 DUMPLINGS_STAGE = "dumplings"
-# The configuration takes this from here, so the dependency graph imports nothing of the package.
+# Configuration imports these names, so keep the graph independent of configuration.
 BlockSciWorkflow = Literal["combined", "reusable", "cached"]
 BlockSciTask = Literal["analyze", "parse", "update", "backup"]
 # An analysis selector chooses the worker, its output contract and its PBS markers.
@@ -52,6 +54,7 @@ class StageKind(Enum):
     BLOCKSCI_UPDATE = "blocksci-update"
     BLOCKSCI_WORK = "blocksci-work"
     REPORT = "report"
+    MAINNET_SYNC = "mainnet-sync"
     VERSION_ANALYSIS = "version-analysis"
     VERSION_BLOCKSCI = "version-blocksci"
     VERSION_DUMPLINGS = "version-dumplings"
@@ -80,6 +83,25 @@ RESOURCE_GROUPS: dict[StageKind, str] = {
 
 
 @dataclass(frozen=True)
+class Artifacts:
+    """Inputs and primary outputs, relative to their run or synchronization state prefix."""
+
+    prefixes: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    required_files: tuple[str, ...] = ()
+
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        return self.prefixes + self.required_files
+
+    @property
+    def downloads(self) -> tuple[str, ...]:
+        """Sync each input directory once, including the parents of mandatory files."""
+        parents = (path.rpartition("/")[0] for path in self.required_files if "/" in path)
+        return tuple(dict.fromkeys((*self.prefixes, *parents)))
+
+
+@dataclass(frozen=True)
 class StagePlan:
     """One logical stage and the runner selected for it.
 
@@ -91,10 +113,22 @@ class StagePlan:
     kind: StageKind
     runner: RunnerName
     dependencies: tuple[str, ...] = ()
+    budget: PBSResources | None = None
+    artifacts: Artifacts = Artifacts()
+    images: tuple[str, ...] = ()
+    multijob: str | None = None
+    cache_source_run_id: str | None = None
+
+    @property
+    def resources(self) -> PBSResources:
+        """Only resolved PBS stages have a scheduler budget."""
+        if self.budget is None:
+            raise ValueError(f"{self.name} has no resolved PBS budget")
+        return self.budget
 
 
 @dataclass(frozen=True)
-class StageGraph:
+class ExecutionPlan:
     """An ordered stage DAG plus the queries its executors need.
 
     ``stages`` is ordered by completion: a stage never precedes one it
@@ -103,14 +137,16 @@ class StageGraph:
     """
 
     stages: tuple[StagePlan, ...]
-    # Checked and computed once; iterating the graph only replays it.
-    _ordered: tuple[StagePlan, ...] = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self):
-        object.__setattr__(self, "_ordered", self._order())
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "stages", self._order())
+        # A real full-run submits its conductor before the worker calls pending().
+        for stage in self.scheduled():
+            if stage.budget is not None:
+                require_safe_pbs_resources(stage.budget, stage.multijob)
 
     def ordered(self) -> tuple[StagePlan, ...]:
-        return self._ordered
+        return self.stages
 
     def _order(self) -> tuple[StagePlan, ...]:
         names = {stage.name for stage in self.stages}
@@ -150,6 +186,34 @@ class StageGraph:
         """Return the stages submitted to the batch scheduler, in wait order."""
         return tuple(stage for stage in self.ordered() if stage.runner == "pbs")
 
+    def pending(self, completed: Collection[str] = (), adopted: Collection[str] = ()) -> tuple[StagePlan, ...]:
+        """Project the graph onto PBS. Keep afterok edges to live jobs, omit satisfied and Kubernetes edges."""
+        scheduled = self.scheduled()
+        for stage in scheduled:
+            if stage.budget is None:
+                raise ValueError(f"{stage.name} has no resolved PBS budget")
+        waiting = {stage.name for stage in scheduled if stage.name not in completed}
+        return tuple(
+            replace(stage, dependencies=tuple(name for name in stage.dependencies if name in waiting))
+            for stage in scheduled
+            if stage.name in waiting and stage.name not in adopted
+        )
+
+    def stored_inputs(self, completed: Collection[str] = (), adopted: Collection[str] = ()) -> frozenset[str]:
+        """Inputs that must come from storage because no upstream PBS job supplies them."""
+        available: dict[str, set[str]] = {}
+        stored: set[str] = set()
+        # Completed jobs no longer supply a future result. Adopted jobs still do,
+        # but their own inputs have already been handed to the scheduler.
+        for job in self.scheduled():
+            if job.name in completed:
+                continue
+            supplied = {path for name in job.dependencies for path in available.get(name, ())}
+            if job.name not in adopted:
+                stored.update(path for path in job.artifacts.inputs if path not in supplied)
+            available[job.name] = supplied.union(job.artifacts.outputs)
+        return frozenset(stored)
+
     def dependents_of(self, name: str) -> tuple[StagePlan, ...]:
         """Return every stage that transitively depends on ``name``.
 
@@ -167,157 +231,10 @@ class StageGraph:
                 dependents.append(stage)
         return tuple(dependents)
 
-    def dependency_ids(self, name: str, jobs: Mapping[str, str]) -> tuple[str, ...]:
-        """Return the submitted job IDs a stage must wait for, in graph order."""
-        stage = self.get(name)
-        if stage is None:
-            return ()
-        return tuple(jobs[dependency] for dependency in stage.dependencies if dependency in jobs)
 
-
-def _mappings_stage(after: StagePlan) -> StagePlan:
-    """Mappings read the baseline output, or the emulation upload when no baseline runs."""
-    return StagePlan("coinjoin-mappings", StageKind.MAPPINGS, "pbs", (after.name,))
-
-
-def _dumplings_stage(emulation: StagePlan) -> StagePlan:
-    """Dumplings reads only the exported chain, so it waits for the emulation upload alone."""
-    return StagePlan(DUMPLINGS_STAGE, StageKind.DUMPLINGS, "pbs", (emulation.name,))
-
-
-def _report_stage(runner: RunnerName, *analyzers: StagePlan | None) -> StagePlan:
-    """The unified report waits for every analyzer present in the graph."""
-    return StagePlan(
-        REPORT_STAGE,
-        StageKind.REPORT,
-        runner,
-        tuple(stage.name for stage in analyzers if stage is not None),
-    )
-
-
-def runs_unified_report(
-    *, action: str, analysis_pbs: bool, blocksci_pbs: bool, blocksci_operation: BlockSciOperation, dumplings_pbs: bool = False
-) -> bool:
-    """Whether an S3 invocation has a unified-report stage.
-
-    The report joins BlockSci detection with the coinjoin-analysis baseline. A
-    pbs-from-s3 resume may join a baseline stored by an earlier invocation; a
-    full-run has one only if it computes it. A pbs-from-s3 that only adds Dumplings
-    to a finished run rebuilds the report over the analyzer outputs already in S3.
-    """
-    if blocksci_pbs:
-        return blocksci_operation == "analyze" and (analysis_pbs or action != "full-run")
-    return dumplings_pbs and action == "pbs-from-s3"
-
-
-def _blocksci_stages(
-    *,
-    emulation: StagePlan,
-    blocksci_pbs: bool,
-    blocksci_workflow: BlockSciWorkflow,
-    blocksci_operation: BlockSciOperation,
-) -> tuple[StagePlan | None, StagePlan | None]:
-    """Return the ``(parse, work)`` BlockSci stages for one S3 invocation.
-
-    A reusable workflow publishes a cache in its own stage; a cached workflow
-    consumes one published earlier, so its work stage only waits for the
-    emulation upload.  ``combined`` keeps parsing and analysis in one job.
-    """
-    if not blocksci_pbs:
-        return None, None
-    if blocksci_operation == "update":
-        return None, StagePlan(
-            name="blocksci-update",
-            kind=StageKind.BLOCKSCI_UPDATE,
-            runner="pbs",
-            dependencies=(emulation.name,),
-        )
-    if blocksci_workflow == "combined":
-        # The combined worker downloads the emulation bundle from the same S3
-        # prefix as the baseline worker, so it cannot start before the
-        # Kubernetes uploader has published it either.
-        return None, StagePlan(
-            name=BLOCKSCI_STAGE,
-            kind=StageKind.BLOCKSCI_WORK,
-            runner="pbs",
-            dependencies=(emulation.name,),
-        )
-    parse = (
-        StagePlan(
-            name="blocksci-parse",
-            kind=StageKind.BLOCKSCI_PARSE,
-            runner="pbs",
-            dependencies=(emulation.name,),
-        )
-        if blocksci_workflow == "reusable"
-        else None
-    )
-    if blocksci_operation == "parse":
-        return parse, None
-    work = StagePlan(
-        name=f"blocksci-{blocksci_operation}",
-        kind=StageKind.BLOCKSCI_WORK,
-        runner="pbs",
-        dependencies=((parse or emulation).name,),
-    )
-    return parse, work
-
-
-def full_run_plan(
-    *,
-    mappings_pbs: bool,
-    dumplings_pbs: bool = False,
-    blocksci_workflow: BlockSciWorkflow | None = None,
-    analysis_pbs: bool = True,
-    blocksci_pbs: bool = True,
-    blocksci_operation: BlockSciOperation = "analyze",
-    action: str = "pbs-from-s3",
-) -> StageGraph:
-    """Build the canonical Kubernetes → S3 → PBS graph for one invocation.
-
-    The two PBS analyzers are intentionally independent.  They publish their
-    own artifacts, and only ``unified-report`` depends on both of them.  The
-    report is a separate stage whenever ``runs_unified_report`` says so: a
-    full-run without coinjoin-analysis has no baseline to compare.
-    """
-    emulation = StagePlan(
-        name=EMULATION_STAGE,
-        kind=StageKind.EMULATION,
-        runner="kubernetes",
-    )
-    baseline = (
-        StagePlan(
-            name=BASELINE_STAGE,
-            kind=StageKind.BASELINE,
-            runner="pbs",
-            dependencies=(emulation.name,),
-        )
-        if analysis_pbs
-        else None
-    )
-    mappings = _mappings_stage(baseline or emulation) if mappings_pbs else None
-    parse, work = _blocksci_stages(
-        emulation=emulation,
-        blocksci_pbs=blocksci_pbs,
-        blocksci_workflow=blocksci_workflow or default_blocksci_workflow(action, blocksci_operation),
-        blocksci_operation=blocksci_operation,
-    )
-    dumplings = _dumplings_stage(emulation) if dumplings_pbs else None
-    # Completion order: the analyzers publish independently, and mappings and
-    # Dumplings are waited for after BlockSci because they are shorter tails.
-    stages = [stage for stage in (emulation, baseline, parse, work, mappings, dumplings) if stage is not None]
-    if runs_unified_report(
-        action=action,
-        analysis_pbs=analysis_pbs,
-        blocksci_pbs=blocksci_pbs,
-        blocksci_operation=blocksci_operation,
-        dumplings_pbs=dumplings_pbs,
-    ):
-        stages.append(_report_stage("pbs", baseline, work, mappings, dumplings))
-    return StageGraph(tuple(stages))
-
-
-def version_comparison_plan(versions: Sequence[StagePlan]) -> StageGraph:
+def version_comparison_stages(versions: Sequence[StagePlan]) -> tuple[StagePlan, ...]:
     """The jobs of every version of an analyzer, and the comparison after the last of them."""
-    comparison = StagePlan(COMPARISON_STAGE, StageKind.VERSION_COMPARISON, "pbs", tuple(stage.name for stage in versions))
-    return StageGraph((*versions, comparison))
+    comparison = StagePlan(
+        COMPARISON_STAGE, StageKind.VERSION_COMPARISON, "pbs", tuple(stage.name for stage in versions)
+    )
+    return (*versions, comparison)

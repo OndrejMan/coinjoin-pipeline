@@ -28,6 +28,7 @@ from exporters.common import (
 )
 from exporters.emulator_data import build_emulator_data
 from exporters.liquidity import build_liquidity, save_liquidity_dataset
+from exporters.manifest import ReportSource
 from exporters.markdown_report import render_report
 from exporters.normalization import (
     baseline_filter_summary,
@@ -39,9 +40,10 @@ from exporters.normalization import (
     restrict_baseline_to_window,
 )
 from exporters.parameters import Detector, ReportImages, add_detector_arguments, add_image_arguments
-from exporters.report_builder import build_report
+from exporters.report_builder import ReportInputs, ReportOptions, build_report
 from exporters.report_types import BlockSciAnalysisArtifact
-from exporters.scenario import load_scenario
+from exporters.scenario import load_early_end, load_scenario
+from exporters.script_metadata import enrich_analyzer_records
 
 
 def resolve_run_dir(runs_root: Path, run_dir_arg: str | Path) -> Path:
@@ -122,9 +124,8 @@ def add_dumplings_snapshot(coverage: JsonObject | None, run_dir: Path) -> None:
         coverage["dumplings_commit"] = snapshot.get("dumplings_commit")
 
 
-def assemble_report(args: argparse.Namespace) -> int:
-    run_dir = resolve_run_dir(args.runs_root, args.run_dir)
-    output_dir = run_dir / REPORT_DIR
+def load_report_inputs(args: argparse.Namespace, run_dir: Path) -> tuple[ReportInputs, ReportOptions]:
+    """Read and normalize the run before creating or replacing any output."""
     baseline_path = run_dir / BASELINE_FILE
     if not baseline_path.exists():
         raise FileNotFoundError(f"Baseline coinjoin-analysis file not found: {baseline_path}")
@@ -143,10 +144,6 @@ def assemble_report(args: argparse.Namespace) -> int:
     emulator_data = None
     if args.mode == "emulator":
         emulator_data = build_emulator_data(run_dir, coinjoin_analysis_data, args.coinjoin_type)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    if emulator_data is not None:
-        save_json(output_dir / "emulator_data.json", emulator_data)
-
     analysis = load_run_analysis(args, run_dir)
     coverage = None
     if args.mode == "external":
@@ -168,52 +165,72 @@ def assemble_report(args: argparse.Namespace) -> int:
         analysis.get("mix_events_error"),
         (scenario or {}).get("liquidity_groups"),
     )
-    output_path = output_dir / args.output_name
+    output_path = run_dir / REPORT_DIR / args.output_name
     previous_path = output_path
     if args.output_name == REPORT_JSON and not output_path.exists():
         previous_path = run_dir / PREVIOUS_REPORT_FILE
-    report = build_report(
-        run_dir,
-        coinjoin_analysis,
-        analysis["records"],
-        Detector.from_args(args, analysis["first_wasabi2_block"]),
-        scenario,
+    enrich_analyzer_records(run_dir, coinjoin_analysis, analysis["records"])
+    inputs = ReportInputs(
+        source=ReportSource.read(run_dir, args.blocksci_analysis),
+        early_end=load_early_end(run_dir, scenario) if args.mode == "emulator" else None,
+        coinjoin_analysis=coinjoin_analysis,
+        blocksci_records=analysis["records"],
+        scenario=scenario,
         emulator_data=emulator_data,
         predicted_address_clusters=predicted_address_clusters,
         cluster_export_error=cluster_export_error,
-        skip_clustering=args.skip_clustering,
         subset_matching=analysis.get("subset_matching"),
-        engine=args.engine,
-        images=ReportImages.from_args(args),
         previous_run_manifest=load_previous_run_manifest(previous_path),
-        blocksci_analysis=args.blocksci_analysis,
         integration_diagnostics=analysis["integration_diagnostics"],
-        mode=args.mode,
-        network=args.network,
         coinjoin_mappings=mapping_data,
         dumplings_detection=dumplings_detection,
         image_provenance=analysis.get("image_provenance"),
         coverage=coverage,
         baseline_filter=baseline_filter_summary(false_positive_sources, false_positive_txids, filtered_txids),
         liquidity_evaluation=liquidity_evaluation,
+        liquidity_dataset=liquidity_dataset,
     )
-    if liquidity_dataset is not None:
-        save_liquidity_dataset(output_dir, liquidity_dataset)
+    options = ReportOptions(
+        detector=Detector.from_args(args, analysis["first_wasabi2_block"]),
+        skip_clustering=args.skip_clustering,
+        engine=args.engine,
+        images=ReportImages.from_args(args),
+        mode=args.mode,
+        network=args.network,
+    )
+    return inputs, options
+
+
+def write_report(run_dir: Path, inputs: ReportInputs, report: JsonObject, *, output_name: str, markdown: bool) -> None:
+    output_dir = run_dir / REPORT_DIR
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / output_name
+    if inputs.emulator_data is not None:
+        save_json(output_dir / "emulator_data.json", inputs.emulator_data)
+    if inputs.liquidity_dataset is not None:
+        save_liquidity_dataset(output_dir, inputs.liquidity_dataset)
     save_json(output_path, report)
     print(f"Unified report saved to {output_path}")
-    if args.markdown:
+    if markdown:
         markdown_path = output_path.with_suffix(".md")
         save_text(markdown_path, render_report(report))
         print(f"Markdown report saved to {markdown_path}")
     # The Lab lists this marker without fetching the report. Only confirmed completion
     # clears an earlier warning, and the emulator's own early_end.json stays untouched.
     progress = report["scenario_completion"]
-    if args.output_name == REPORT_JSON and progress:
+    if output_name == REPORT_JSON and progress:
         marker = output_dir / SCENARIO_INCOMPLETE
         if progress["complete"] is False:
             save_json(marker, progress)
         elif progress["complete"] is True:
             marker.unlink(missing_ok=True)
+
+
+def assemble_report(args: argparse.Namespace) -> int:
+    run_dir = resolve_run_dir(args.runs_root, args.run_dir)
+    inputs, options = load_report_inputs(args, run_dir)
+    report = build_report(inputs, options)
+    write_report(run_dir, inputs, report, output_name=args.output_name, markdown=args.markdown)
     return 0
 
 

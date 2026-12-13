@@ -28,7 +28,6 @@ def registry_digests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return DIGEST
 
     monkeypatch.setattr(registry, "registry_digest", digest)
-    registry.pinned_reference.cache_clear()
     return looked_up
 
 
@@ -90,10 +89,14 @@ def test_registry_digest_answers_the_bearer_challenge(monkeypatch: pytest.Monkey
 
 
 def test_pinned_reference_drops_the_tag_and_keeps_the_scheme(registry_digests) -> None:
-    assert registry.pinned_reference("docker://ghcr.io/x/y:latest") == f"docker://ghcr.io/x/y@{DIGEST}"
-    assert registry.pinned_reference("python:3.12") == f"python@{DIGEST}"
-    assert registry.pinned_reference("docker://ghcr.io/x/y:latest") == f"docker://ghcr.io/x/y@{DIGEST}"
+    pins = registry.ImagePins()
+    assert pins.resolve("docker://ghcr.io/x/y:latest") == f"docker://ghcr.io/x/y@{DIGEST}"
+    assert pins.resolve("python:3.12") == f"python@{DIGEST}"
+    assert pins.resolve("docker://ghcr.io/x/y:latest") == f"docker://ghcr.io/x/y@{DIGEST}"
+    assert pins.resolve("ghcr.io/x/y:latest") == f"ghcr.io/x/y@{DIGEST}"
     assert registry_digests == ["docker://ghcr.io/x/y:latest", "python:3.12"]
+    assert registry.ImagePins().resolve("ghcr.io/x/y:latest") == f"ghcr.io/x/y@{DIGEST}"
+    assert len(registry_digests) == 3
 
 
 def test_unresolvable_reference_runs_unpinned_with_a_warning(capsys) -> None:
@@ -132,7 +135,7 @@ def test_analysis_records_the_pinned_images(registry_digests) -> None:
                 "images.emulator": "ghcr.io/x/emulator:latest",
                 "images.uploader": "ghcr.io/x/uploader:latest",
             }
-        )
+        ).experiment
     )
 
     arguments = analysis_image_arguments(config)

@@ -9,13 +9,27 @@ from exporters.common import JsonObject, coerce_sats, load_json, sha256_json, wa
 from exporters.report_types import TransactionRecord
 
 
-def scenario_completion(run_dir: Path, scenario: JsonObject | None, observed: int | None) -> JsonObject | None:
-    """Compare the round target with producer evidence, never with either analyzer's detections."""
+def round_target(scenario: JsonObject | None) -> int | None:
     requested = (scenario or {}).get("rounds")
     if not isinstance(requested, int) or isinstance(requested, bool) or requested <= 0:
-        return None  # Zero means no round limit.
+        return None
+    return requested
+
+
+def load_early_end(run_dir: Path, scenario: JsonObject | None) -> JsonObject | None:
+    if round_target(scenario) is None:
+        return None
     path = run_dir / EARLY_END_FILE
-    marker = load_json(path) if path.is_file() else None
+    return load_json(path) if path.is_file() else None
+
+
+def scenario_completion(
+    scenario: JsonObject | None, observed: int | None, marker: JsonObject | None
+) -> JsonObject | None:
+    """Compare the round target with producer evidence, never with either analyzer's detections."""
+    requested = round_target(scenario)
+    if requested is None:
+        return None  # Zero means no round limit.
     if marker is not None:
         recorded = marker.get("rounds_completed")
         if (

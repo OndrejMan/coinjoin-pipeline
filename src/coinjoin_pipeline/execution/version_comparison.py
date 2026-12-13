@@ -12,22 +12,28 @@ from __future__ import annotations
 
 import shlex
 import urllib.request
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 
 from exporters.artifact_paths import (
     ANALYSIS_ARTIFACT_FILE,
     BASELINE_FILE,
+    BITCOIN_DATA_DIR,
     DUMPLINGS_FILE,
+    EMULATOR_DIR,
+    EXPORTED_BLOCKS_DIR,
+    INDEX_MANIFEST_COPY,
+    STAGED_EXPORTERS_DIR,
     VERSION_COMPARISON_DIR,
     VERSION_COMPARISON_FILE,
     VERSION_ROWS_DIR,
     VERSIONS_DIR,
 )
 
-from coinjoin_pipeline.configuration import PipelineConfiguration, required
-from coinjoin_pipeline.execution.locks import acquire_lock, ensure_no_active_pbs_submission, pbs_submit_lock_path
-from coinjoin_pipeline.execution.markers import RunFailedError, rollback_pbs_submissions
+from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
+from coinjoin_pipeline.execution.locks import ensure_no_active_pbs_submission
+from coinjoin_pipeline.execution.markers import RunFailedError
 from coinjoin_pipeline.execution.pbs.commands import (
     blocksci_parse_pbs_command,
     blocksci_pbs_command,
@@ -45,13 +51,14 @@ from coinjoin_pipeline.execution.pbs.renderers import (
     render_blocksci_rows_pbs,
     render_python_stage,
 )
-from coinjoin_pipeline.execution.pbs.defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND, PBSResources
+from coinjoin_pipeline.execution.pbs.defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND
 from coinjoin_pipeline.execution.pbs.scripts import validated_s3_uri
 from coinjoin_pipeline.execution.pbs.validation import PBSError, multijob_location, require_safe_image
-from coinjoin_pipeline.execution.pbs_settings import pbs_image, stage_pbs_resources, with_singularity_scheme
-from coinjoin_pipeline.execution.stage_submission import StageRunner
-from coinjoin_pipeline.execution.stages import RESOURCE_GROUPS, StageGraph, StageKind, StagePlan, version_comparison_plan
+from coinjoin_pipeline.execution.pbs_settings import pbs_image, with_singularity_scheme
+from coinjoin_pipeline.execution.plan import resolve_stage
+from coinjoin_pipeline.execution.stage_submission import PreparedJob, submit_prepared
 from coinjoin_pipeline.execution.staging import ensure_staged_exporters
+from coinjoin_pipeline.execution.stages import Artifacts, ExecutionPlan, StageKind, StagePlan, version_comparison_stages
 from coinjoin_pipeline.execution.version_rules import COMPONENTS, PUBLISHED, parse_version
 from coinjoin_pipeline.execution.workflow import wait_for_pbs_graph
 from coinjoin_pipeline.images import resolve_unified_report_image
@@ -128,7 +135,7 @@ def github_commit(repository: str, ref: str) -> str:
     return commit
 
 
-def version_runs(config: PipelineConfiguration) -> list[VersionRun]:
+def version_runs(config: Experiment, *, pin: bool = True) -> list[VersionRun]:
     """Every job of the comparison: each version, and over mainnet each later one with the first's data."""
     runs: list[VersionRun] = []
     for component in COMPONENTS:
@@ -143,8 +150,9 @@ def version_runs(config: PipelineConfiguration) -> list[VersionRun]:
             image = with_singularity_scheme(version.image) if version.image else pbs_image(config, component)
             source = None
             if version.repository and version.ref:
-                source = version.repository, github_commit(version.repository, version.ref)
-            own.append(VersionRun(f"{stage}-v{number}", component, name, pinned_reference(image), source))
+                ref = github_commit(version.repository, version.ref) if pin else version.ref
+                source = version.repository, ref
+            own.append(VersionRun(f"{stage}-v{number}", component, name, pinned_reference(image) if pin else image, source))
         runs += own
         # Only coinjoin-analysis ships curated data that may differ from version to version.
         if component == "coinjoin_analysis" and config.dumplings_uri and config.versions.separate_data:
@@ -155,7 +163,7 @@ def version_runs(config: PipelineConfiguration) -> list[VersionRun]:
     return runs
 
 
-def comparison_plan(config: PipelineConfiguration, runs: list[VersionRun]) -> dict[str, object]:
+def comparison_plan(config: Experiment, runs: list[VersionRun]) -> dict[str, object]:
     """comparison_plan.json: what the report compares and which differences it expects."""
     components: dict[str, list[dict[str, object]]] = {}
     for run in runs:
@@ -174,12 +182,12 @@ def comparison_plan(config: PipelineConfiguration, runs: list[VersionRun]) -> di
     }
 
 
-def reads_own_index(config: PipelineConfiguration, run: VersionRun) -> bool:
+def reads_own_index(config: Experiment, run: VersionRun) -> bool:
     """Whether this BlockSci version parses the mainnet itself; the reference reads the kept index."""
     return bool(config.versions.index_root) and run.component == "blocksci" and not run.stage.endswith("-v1")
 
 
-def version_stages(config: PipelineConfiguration, runs: list[VersionRun]) -> list[StagePlan]:
+def version_stages(config: Experiment, runs: list[VersionRun]) -> list[StagePlan]:
     """The jobs that run the versions, which over mainnet is not always one per version."""
     mainnet = config.dumplings_uri is not None
     stages = []
@@ -197,33 +205,85 @@ def version_stages(config: PipelineConfiguration, runs: list[VersionRun]) -> lis
     return stages
 
 
-@dataclass
-class VersionRunner(StageRunner):
-    """Submit the version jobs and their comparison."""
+@dataclass(frozen=True)
+class VersionScripts:
+    """The artifact paths and scripts specific to a comparison."""
 
-    runs: list[VersionRun] = field(default_factory=list)
-
-    def submit_all(self) -> None:
-        by_stage = {run.stage: run for run in self.runs}
-        for stage in self.plan.scheduled():
-            if stage.kind is StageKind.VERSION_COMPARISON:
-                script = self._comparison(stage)
-            elif stage.kind is StageKind.VERSION_SCAN:
-                script = self._scan(stage)
-            elif stage.kind is StageKind.VERSION_PARSE:
-                script = self._mainnet_parse(stage, by_stage[stage.name[: -len(PARSE_SUFFIX)]])
-            elif stage.kind is StageKind.VERSION_BLOCKSCI and self.mainnet:
-                script = self._mainnet_rows(stage, by_stage[stage.name])
-            else:
-                script = self._version(stage, by_stage[stage.name])
-            self._submit(stage, script, depends=True)
+    args: Experiment
+    target: S3Target
+    runs: list[VersionRun]
 
     @property
     def mainnet(self) -> bool:
         return self.args.dumplings_uri is not None
 
-    def _resources(self, stage: StagePlan) -> PBSResources:
-        return stage_pbs_resources(self.args, RESOURCE_GROUPS[stage.kind])
+    def _result_dir(self, run: VersionRun) -> str:
+        relative = VERSION_ROWS_DIR if self.mainnet else RESULT_FILES[run.component].split("/", 1)[0]
+        return f"{VERSIONS_DIR}/{run.stage}/{relative}"
+
+    def images(self, stage: StagePlan) -> tuple[str, ...]:
+        if stage.kind is StageKind.VERSION_COMPARISON:
+            return (with_singularity_scheme(resolve_unified_report_image(self.args)),)
+        if stage.kind is StageKind.VERSION_SCAN:
+            scans = (run.image for run in self.runs if run.component == "dumplings" and run.name != PUBLISHED)
+            return (with_singularity_scheme(self.args.dumplings.core_image), *scans)
+        run = self.by_stage[stage.name.removesuffix(PARSE_SUFFIX)]
+        if stage.kind is StageKind.VERSION_DUMPLINGS:
+            return (with_singularity_scheme(self.args.dumplings.core_image), run.image)
+        return (run.image, run.data_from.image) if run.data_from else (run.image,)
+
+    def plan(self) -> ExecutionPlan:
+        logical = version_comparison_stages(version_stages(self.args, self.runs))
+        stages = []
+        for stage in logical:
+            multijob = None
+            if self.mainnet and stage.kind in (StageKind.VERSION_PARSE, StageKind.VERSION_BLOCKSCI):
+                run = self.by_stage[stage.name.removesuffix(PARSE_SUFFIX)]
+                if reads_own_index(self.args, run):
+                    multijob = multijob_location(self._own_index(run))
+                elif not self.args.blocksci.index_in_scratch:
+                    multijob = multijob_location(required(self.args.blocksci.index_dir, "blocksci.index_dir"))
+            stage = replace(stage, artifacts=self.artifacts(stage))
+            stages.append(resolve_stage(self.args, stage, images=self.images(stage), multijob=multijob))
+        return ExecutionPlan(tuple(stages))
+
+    def artifacts(self, stage: StagePlan) -> Artifacts:
+        if stage.kind is StageKind.VERSION_COMPARISON:
+            results = tuple(self._result_dir(run) for run in self.runs)
+            source = () if self.mainnet else (EMULATOR_DIR,)
+            return Artifacts((STAGED_EXPORTERS_DIR, *source, *results), (VERSION_COMPARISON_FILE,))
+        if stage.kind is StageKind.VERSION_SCAN:
+            outputs = tuple(self._result_dir(run) for run in self.runs if run.component == "dumplings")
+            return Artifacts((STAGED_EXPORTERS_DIR,), outputs)
+        if stage.kind is StageKind.VERSION_PARSE:
+            prefix = stage.name.removesuffix(PARSE_SUFFIX)
+            return Artifacts((STAGED_EXPORTERS_DIR,), (f"{VERSIONS_DIR}/{prefix}/{INDEX_MANIFEST_COPY}",))
+        run = self.by_stage[stage.name]
+        inputs: tuple[str, ...]
+        if self.mainnet:
+            inputs = (STAGED_EXPORTERS_DIR,)
+        elif stage.kind is StageKind.VERSION_ANALYSIS:
+            inputs = (EMULATOR_DIR,)
+        elif stage.kind is StageKind.VERSION_BLOCKSCI:
+            inputs = (STAGED_EXPORTERS_DIR, BITCOIN_DATA_DIR, EMULATOR_DIR)
+        else:
+            inputs = (EXPORTED_BLOCKS_DIR,)
+        return Artifacts(inputs, (self._result_dir(run),))
+
+    @cached_property
+    def by_stage(self) -> dict[str, VersionRun]:
+        return {run.stage: run for run in self.runs}
+
+    def render(self, stage: StagePlan) -> str:
+        if stage.kind is StageKind.VERSION_COMPARISON:
+            return self._comparison(stage)
+        if stage.kind is StageKind.VERSION_SCAN:
+            return self._scan(stage)
+        if stage.kind is StageKind.VERSION_PARSE:
+            return self._mainnet_parse(stage, self.by_stage[stage.name.removesuffix(PARSE_SUFFIX)])
+        if stage.kind is StageKind.VERSION_BLOCKSCI and self.mainnet:
+            return self._mainnet_rows(stage, self.by_stage[stage.name])
+        return self._version(stage, self.by_stage[stage.name])
 
     def _place(self, run: VersionRun) -> JobPlace:
         """Where a version's job reads the emulation and leaves its results.
@@ -240,7 +300,7 @@ class VersionRunner(StageRunner):
         return place
 
     def _version(self, stage: StagePlan, run: VersionRun) -> str:
-        resources = self._resources(stage)
+        resources = stage.resources
         image: str | None = run.image
         settings: JobSettings
         extra_files: tuple[Path, ...] = ()
@@ -293,9 +353,9 @@ class VersionRunner(StageRunner):
                 disk_path="/mnt/data",
                 max_block_expression=str(required(blocksci.max_block, "blocksci.max_block") + 1),
             ),
-            self._resources(stage),
+            stage.resources,
             blocksci=replace(blocksci, index_dir=index_dir, index_backup_uri=None, index_in_scratch=False),
-            multijob=multijob_location(index_dir),
+            multijob=stage.multijob,
             stage=stage.name,
             place=self._place(run),
         )
@@ -303,7 +363,6 @@ class VersionRunner(StageRunner):
     def _mainnet_rows(self, stage: StagePlan, run: VersionRun) -> str:
         """List what this BlockSci version detects in the kept mainnet index, or in the one it parsed."""
         blocksci, place = self.args.blocksci, self._place(run)
-        index_dir = required(blocksci.index_dir, "blocksci.index_dir")
         if reads_own_index(self.args, run):
             index_dir = self._own_index(run)
             blocksci = replace(blocksci, index_dir=index_dir, index_backup_uri=None, index_in_scratch=False)
@@ -322,17 +381,17 @@ class VersionRunner(StageRunner):
             self.target,
             run.image,
             " ".join((BLOCKSCI_IMAGE_PYTHON_COMMAND, *command)),
-            self._resources(stage),
+            stage.resources,
             stage=stage.name,
             blocksci=blocksci,
             # A copy in the job's own scratch needs no multijob.
-            multijob=None if blocksci.index_in_scratch else multijob_location(index_dir),
+            multijob=stage.multijob,
             place=place,
         )
 
     def _scan(self, stage: StagePlan) -> str:
         """Every Dumplings version over one Bitcoin Core holding the whole chain."""
-        resources = self._resources(stage)
+        resources = stage.resources
         versions = [run for run in self.runs if run.component == "dumplings"]
         core_image = pinned_reference(with_singularity_scheme(self.args.dumplings.core_image))
         for image in (core_image, *(run.image for run in versions if run.name != PUBLISHED)):
@@ -370,11 +429,7 @@ class VersionRunner(StageRunner):
         settings: VersionComparisonSettings = {
             "command": shlex.join(("python3", "/mnt/exporters/version_comparison.py", "--run-dir", run_dir)),
             "plan": comparison_plan(self.args, self.runs),
-            "downloads": [
-                f"{VERSIONS_DIR}/{run.stage}/"
-                + (RESULT_FILES[run.component].split("/", 1)[0] if emulation else VERSION_ROWS_DIR)
-                for run in self.runs
-            ],
+            "downloads": [path for path in stage.artifacts.inputs if path.startswith(f"{VERSIONS_DIR}/")],
             "emulation": emulation,
         }
         place: JobPlace = {}
@@ -385,15 +440,15 @@ class VersionRunner(StageRunner):
         return render_python_stage(
             stage.name,
             self.target,
-            self._resources(stage),
-            with_singularity_scheme(resolve_unified_report_image(self.args)),
+            stage.resources,
+            stage.images[0],
             settings,
             extra_files=(VERSION_JOBS,),
             place=place,
         )
 
 
-def _check_storage(config: PipelineConfiguration, target: S3Target) -> None:
+def _check_storage(config: Experiment, target: S3Target) -> None:
     """The data to compare over must be complete, and the comparison's own prefix empty."""
     s3_access_preflight(target.access, target.artifact_uri)
     needed = {}
@@ -414,22 +469,16 @@ def _check_storage(config: PipelineConfiguration, target: S3Target) -> None:
     ensure_empty_run_prefix(target.access, target.artifact_uri, target.run_id)
 
 
-def submit_comparison(config: PipelineConfiguration, plan: StageGraph, runs: list[VersionRun]) -> dict[str, str]:
-    """Submit every job, or none of them; the job IDs by stage."""
-    target = S3Target.from_args(config)
-    submitted: list[tuple[str, str]] = []
-    try:
-        runner = VersionRunner(config, target, plan, submitted, runs=runs)
-        if not config.dry_run:
-            acquire_lock(pbs_submit_lock_path(config.runs_path, target.run_id))
-            ensure_no_active_pbs_submission(config.runs_path / target.run_id)
-            _check_storage(config, target)
-            ensure_staged_exporters(config)
-        runner.submit_all()
-        return runner.jobs
-    except BaseException:
-        rollback_pbs_submissions(submitted)
-        raise
+def submit_comparison(config: PipelineConfiguration, scripts: VersionScripts, plan: ExecutionPlan) -> dict[str, str]:
+    """Apply comparison-specific storage checks under the shared PBS submission lock."""
+    args, target = scripts.args, scripts.target
+    if not config.launch.dry_run:
+        ensure_no_active_pbs_submission(config.launch.runs_path / target.run_id)
+        _check_storage(args, target)
+    prepared = [PreparedJob(stage, scripts.render(stage), target) for stage in plan.pending()]
+    if not config.launch.dry_run:
+        ensure_staged_exporters(args)
+    return submit_prepared(config, prepared)
 
 
 def print_result(target: S3Target) -> None:
@@ -444,18 +493,19 @@ def print_result(target: S3Target) -> None:
 
 def compare_versions(config: PipelineConfiguration) -> None:
     """Submit the comparison and follow it to its result, which fails the command when versions differ."""
-    runs = version_runs(config)
-    plan = version_comparison_plan(version_stages(config, runs))
-    jobs = submit_comparison(config, plan, runs)
-    target = S3Target.from_args(config)
-    if config.dry_run:
+    runs = version_runs(config.experiment)
+    target = S3Target.from_args(config.experiment)
+    scripts = VersionScripts(config.experiment, target, runs)
+    plan = scripts.plan()
+    jobs = submit_comparison(config, scripts, plan)
+    if config.launch.dry_run:
         return
-    if config.detach:
-        watch = shlex.join(["cjp", "watch", "--run-id", target.run_id, "--pbs-only", "--runs-root", str(config.runs_path)])
+    if config.launch.detach:
+        watch = shlex.join(["cjp", "watch", "--run-id", target.run_id, "--pbs-only", "--runs-root", str(config.launch.runs_path)])
         print(f"[compare-versions] Detached. Follow the jobs with `{watch}`.")
         return
     try:
-        wait_for_pbs_graph(config, plan, jobs, target.run_prefix, target.access)
+        wait_for_pbs_graph(plan, jobs, target.run_prefix, target.access)
     except RunFailedError:
         print_result(target)
         raise

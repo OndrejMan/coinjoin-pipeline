@@ -13,4 +13,3 @@ def offline_registry(monkeypatch: pytest.MonkeyPatch) -> None:
         raise registry.RegistryError(f"registry lookups are disabled in tests: {reference}")
 
     monkeypatch.setattr(registry, "registry_digest", unreachable)
-    registry.pinned_reference.cache_clear()

@@ -22,8 +22,9 @@ class Capability(Enum):
     S5CMD_FRONTEND = auto()
 
 
-def required_capabilities(config: PipelineConfiguration) -> set[Capability]:
-    if config.dry_run:
+def required_capabilities(settings: PipelineConfiguration) -> set[Capability]:
+    config = settings.experiment
+    if settings.launch.dry_run:
         return set()
     # Every action moves its artifacts through S3 with s5cmd.
     capabilities = {Capability.S5CMD_FRONTEND}
@@ -35,24 +36,25 @@ def required_capabilities(config: PipelineConfiguration) -> set[Capability]:
         "mainnet-sync",
     }
     # The job that drives a full-run too: conductor.sh loads pbs.conductor.modules before.
-    if config.action in {"full-run", "emulate"}:
+    if config.action in {"full-run", "emulate"} and not settings.launch.resume_run:
         capabilities.add(Capability.KUBECTL)
     if uses_pbs:
         capabilities.update((Capability.QSUB, Capability.QSTAT, Capability.QDEL))
     return capabilities
 
 
-def validate_arguments(config: PipelineConfiguration) -> list[str]:
+def validate_arguments(settings: PipelineConfiguration) -> list[str]:
     """Check host-visible inputs after effective configuration is resolved."""
+    config, launch = settings.experiment, settings.launch
     errors: list[str] = []
-    if config.action in {"emulate", "full-run"} and not config.resume_run and not config.scenario:
+    if config.action in {"emulate", "full-run"} and not launch.resume_run and not config.scenario:
         errors.append(f"{config.action} requires scenario; there is no default scenario")
-    if config.scenario and scenario_file(config.scenario) is None:
+    if not launch.resume_run and config.scenario and scenario_file(config.scenario) is None:
         errors.append(
             f"scenario not found: {config.scenario}; pass a scenario JSON path or the name "
             "of a catalogue scenario in coinjoin-scenarios"
         )
-    if config.action in {"emulate", "full-run"} and not config.dry_run:
+    if config.action in {"emulate", "full-run"} and not (launch.dry_run or launch.resume_run):
         kubeconfig = resolve_kubeconfig(config.kubernetes.kubeconfig)
         if not kubeconfig.is_file():
             errors.append(f"kubeconfig not found: {kubeconfig}")

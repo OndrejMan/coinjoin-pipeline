@@ -10,8 +10,9 @@ from exporters.comparison import evaluate_cluster_assignments, score_detections
 from exporters.markdown_report import is_disagreement, render_run_manifest
 from exporters.analysis_artifact import SCHEMA_VERSION
 from exporters.parameters import Detector
+from exporters.manifest import ReportSource
 from exporters.normalization import iter_exported_blocks, normalize_coinjoin_analysis
-from exporters.report_builder import build_report
+from exporters.report_builder import ReportInputs, ReportOptions, build_report
 
 TXID = "a" * 64
 
@@ -151,15 +152,27 @@ def test_pairwise_f1_with_a_missed_pair():
 def test_txid_jaccard_is_symmetric_and_independent_of_field_mismatches(tmp_path):
     baseline = normalize_coinjoin_analysis({"coinjoins": {"a": {}, "b": {}}})
     detected = normalize_coinjoin_analysis({"coinjoins": {"a": {"outputs": {"0": {"value": 5000}}}}})
-    report = build_report(tmp_path, baseline, detected, Detector())
+    report = build_report(
+        ReportInputs(ReportSource.read(tmp_path), baseline, detected),
+        ReportOptions(Detector()),
+    )
     summary = report["summary"]
     assert summary["blocksci_coverage_by_coinjoin_analysis"] == summary["blocksci_agreement_rate"] == 1
     assert summary["coinjoin_analysis_coverage_by_blocksci"] == 0.5
     assert summary["txid_jaccard"] == 0.5
     assert summary["divergence_counts"]["shared_tx_mismatches"] == 1
-    assert build_report(tmp_path, detected, baseline, Detector())["summary"]["txid_jaccard"] == 0.5
-    assert build_report(tmp_path, {}, baseline, Detector())["summary"]["txid_jaccard"] == 0
-    assert build_report(tmp_path, {}, {}, Detector())["summary"]["txid_jaccard"] is None
+    assert build_report(
+        ReportInputs(ReportSource.read(tmp_path), detected, baseline),
+        ReportOptions(Detector()),
+    )["summary"]["txid_jaccard"] == 0.5
+    assert build_report(
+        ReportInputs(ReportSource.read(tmp_path), {}, baseline),
+        ReportOptions(Detector()),
+    )["summary"]["txid_jaccard"] == 0
+    assert build_report(
+        ReportInputs(ReportSource.read(tmp_path), {}, {}),
+        ReportOptions(Detector()),
+    )["summary"]["txid_jaccard"] is None
 
 
 def test_report_distinguishes_repetition_from_known_wasabi_values(tmp_path):
@@ -167,7 +180,10 @@ def test_report_distinguishes_repetition_from_known_wasabi_values(tmp_path):
     coins = {str(i): {"value": value} for i, value in enumerate(values)}
     coins["0"]["is_standard_denom"] = False
     data = {"coinjoins": {"a": {"outputs": coins}}}
-    report = build_report(tmp_path, normalize_coinjoin_analysis(data), normalize_coinjoin_analysis(data), Detector())
+    report = build_report(
+        ReportInputs(ReportSource.read(tmp_path), normalize_coinjoin_analysis(data), normalize_coinjoin_analysis(data)),
+        ReportOptions(Detector()),
+    )
     for analyzer in ("blocksci", "coinjoin_analysis"):
         outputs = report["transactions"]["a"][analyzer]["outputs"]
         assert outputs[0]["is_standard_denom"] is False
@@ -207,9 +223,62 @@ def test_the_manifest_identifies_the_exporters_by_their_tree_alone(tmp_path):
     from exporters.manifest import build_run_manifest
     from exporters.parameters import Detector as ReportDetector
 
-    manifest = build_run_manifest(tmp_path / "run-a", None, ReportDetector("wasabi2"))
+    manifest = build_run_manifest(ReportSource.read(tmp_path / "run-a"), None, ReportDetector("wasabi2"))
     # The report job has no .git to read a commit from, and no command of the launch: the
     # emulator is named by its image digest, the launch by the run's research_manifest.json.
     assert "source_commits" not in manifest
     assert manifest["execution"] == {"engine": "wasabi", "coinjoin_type": "wasabi2"}
     assert list(manifest["source_trees"]) == ["exporters_sha256"]
+
+
+def test_regression_replay_separates_inputs_analysis_and_provenance(tmp_path):
+    import subprocess
+    import sys
+    from exporters.artifact_paths import REPORT_FILE
+
+    run = external_run(tmp_path)
+    script = Path(__file__).resolve().parents[2] / "scripts/report_regression.py"
+    reference = tmp_path / "before"
+    command = [sys.executable, str(script), str(run)]
+    subprocess.run([*command, "--out", str(reference)], check=True)
+    original = reference / run.name / REPORT_FILE
+    expected = json.loads(original.read_text())
+    expected["run_manifest"]["source_trees"]["exporters_sha256"] = "previous"
+    write(original, expected)
+    compare = [*command, "--reference", str(reference)]
+    subprocess.run([*compare, "--out", str(tmp_path / "after")], check=True)
+    result = json.loads((tmp_path / "after/comparison.json").read_text())[run.name]
+    assert result["inputs"] == result["analytics"] == []
+    assert result["provenance"] == ["source_trees"]
+    assert not (run / REPORT_FILE).exists()
+    expected["run_manifest"]["inputs"].clear()
+    expected["transactions"] = []
+    write(original, expected)
+    failure = subprocess.run([*compare, "--out", str(tmp_path / "changed")], check=False)
+    assert failure.returncode == 1
+    result = json.loads((tmp_path / "changed/comparison.json").read_text())[run.name]
+    assert result["inputs"] == ["inputs"]
+    assert result["analytics"] == ["transactions"]
+
+
+def test_build_report_uses_only_loaded_data_and_does_not_mutate_records(tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    run = external_run(tmp_path)
+    args = report_cli.parse_args(["--run-dir", str(run), "--mode", "external"])
+    inputs, options = report_cli.load_report_inputs(args, run)
+    inputs.blocksci_records.update(normalize_coinjoin_analysis({"coinjoins": {TXID: {"outputs": {"0": {"value": 5000}}}}}))
+    before = deepcopy(inputs)
+
+    def unexpected_access(*_args, **_kwargs):
+        raise AssertionError("report assembly tried to read from disk")
+
+    with monkeypatch.context() as blocked:
+        for name in ("open", "is_file", "iterdir", "stat", "glob", "resolve"):
+            blocked.setattr(Path, name, unexpected_access)
+        first = build_report(inputs, options)
+        second = build_report(inputs, options)
+    assert first == second
+    assert inputs == before
+    assert "blocksci_heuristic_explanation" in first["transactions"][TXID]["coinjoin_analysis"]
+    assert first["transactions"][TXID]["blocksci"]["outputs"][0]["output_value_frequency"] == 1

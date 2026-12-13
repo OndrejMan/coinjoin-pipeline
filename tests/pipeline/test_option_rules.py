@@ -306,7 +306,7 @@ def experiment_file(values, tmp_path):
 
 @pytest.mark.parametrize("values", VALID.values(), ids=VALID.keys())
 def test_a_valid_experiment_resolves(values, tmp_path):
-    assert resolve_configuration(experiment_file(values, tmp_path)).action == values.get("action", "full-run")
+    assert resolve_configuration(experiment_file(values, tmp_path)).experiment.action == values.get("action", "full-run")
 
 
 @pytest.mark.parametrize("values", INVALID.values(), ids=INVALID.keys())
@@ -356,9 +356,9 @@ def test_read_only_analysis_rules_name_the_violation(case, message):
     ],
 )
 def test_dumplings_is_on_by_default_only_for_a_new_s3_full_run(case, enabled, tmp_path):
-    assert resolve_configuration(experiment_file(VALID[case], tmp_path)).stages.dumplings is enabled
+    assert resolve_configuration(experiment_file(VALID[case], tmp_path)).experiment.stages.dumplings is enabled
 
 
 def test_a_full_run_can_turn_dumplings_off(tmp_path):
     values = {**VALID["S3 full-run"], "stages.dumplings": False}
-    assert resolve_configuration(experiment_file(values, tmp_path)).stages.dumplings is False
+    assert resolve_configuration(experiment_file(values, tmp_path)).experiment.stages.dumplings is False

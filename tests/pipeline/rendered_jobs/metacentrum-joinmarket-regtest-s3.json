@@ -155,7 +155,16 @@
       "job_log": "unified-report.pbs.log",
       "log_prefix": "s3://your-bucket/runs/example-run/logs",
       "ncpus": 2,
+      "outputs": [
+        "coinjoinPipeline_data/unified_report.json"
+      ],
       "profile": "coinjoin",
+      "required_files": [
+        ".pipeline/exporters/worker.py",
+        "coinjoin-analysis_data/coinjoin_tx_info.json",
+        "blocksci-analysis_data/blocksci_analysis.json",
+        "dumplings_data/dumplings_detection.json"
+      ],
       "run_id": "example-run",
       "run_prefix": "s3://your-bucket/runs/example-run",
       "stage": "unified-report"

@@ -5,21 +5,26 @@ from unittest import mock
 import pytest
 from config_support import configuration
 
+from coinjoin_pipeline.configuration import Experiment, StageConfiguration
+from coinjoin_pipeline.execution.plan import full_run_stages
+from coinjoin_pipeline.run_records import RunState, StageState
 from coinjoin_pipeline.execution import resume
 from coinjoin_pipeline.execution import stage_submission
-from coinjoin_pipeline.execution.stage_submission import ResumedGraph, StageRunner, full_run_plan_from_args
-from coinjoin_pipeline.execution.stages import full_run_plan
+from coinjoin_pipeline.execution.stage_scripts import StageScripts
+from coinjoin_pipeline.execution.stage_submission import ResumedGraph
+from coinjoin_pipeline.execution.stages import ExecutionPlan
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
-from coinjoin_pipeline.storage.s3 import S3Target
 
 ANALYSIS, BLOCKSCI, REPORT = "coinjoin-analysis", "blocksci", "unified-report"
-PLAN = full_run_plan(
-    analysis_pbs=True,
-    blocksci_pbs=True,
-    mappings_pbs=False,
-    blocksci_workflow="combined",
-    blocksci_operation="analyze",
-)
+PLAN = ExecutionPlan(full_run_stages(Experiment(stages=StageConfiguration(analysis=True, blocksci=True))))
+
+
+def decide(markers, jobs, probes):
+    stages = {
+        name: StageState(jobs.get(name), probes.get(name), markers.get(name))
+        for name in markers.keys() | jobs.keys() | probes.keys()
+    }
+    return resume.decide_resume(PLAN, RunState(stages))
 
 
 def _args(tmp_path, overrides=None):
@@ -47,15 +52,14 @@ def test_the_graph_under_test_is_baseline_and_detection_joined_by_the_report() -
 
 
 def test_a_finished_run_resubmits_nothing() -> None:
-    decision = resume.decide_resume(PLAN, dict.fromkeys((ANALYSIS, BLOCKSCI, REPORT), "done"), {}, {})
+    decision = decide(dict.fromkeys((ANALYSIS, BLOCKSCI, REPORT), "done"), {}, {})
 
     assert decision.completed == {ANALYSIS, BLOCKSCI, REPORT}
     assert (decision.adopted, decision.cancel, decision.resubmit) == ({}, {}, ())
 
 
 def test_live_jobs_whose_inputs_are_finished_or_live_are_adopted() -> None:
-    decision = resume.decide_resume(
-        PLAN,
+    decision = decide(
         {ANALYSIS: "done"},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs", REPORT: "3.pbs"},
         {ANALYSIS: PROBE_TERMINAL, BLOCKSCI: PROBE_RUNNING, REPORT: PROBE_QUEUED},
@@ -68,8 +72,7 @@ def test_live_jobs_whose_inputs_are_finished_or_live_are_adopted() -> None:
 
 def test_a_failed_stage_is_resubmitted_and_its_waiting_dependent_replaced() -> None:
     # The queued report still depends on the failed job ID, so PBS would never release it.
-    decision = resume.decide_resume(
-        PLAN,
+    decision = decide(
         {ANALYSIS: "done", BLOCKSCI: "failed"},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs", REPORT: "3.pbs"},
         {ANALYSIS: PROBE_TERMINAL, BLOCKSCI: PROBE_TERMINAL, REPORT: PROBE_QUEUED},
@@ -82,8 +85,7 @@ def test_a_failed_stage_is_resubmitted_and_its_waiting_dependent_replaced() -> N
 
 
 def test_a_job_that_ended_without_a_marker_is_resubmitted_and_unrelated_stages_kept() -> None:
-    decision = resume.decide_resume(
-        PLAN,
+    decision = decide(
         {},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs"},
         {ANALYSIS: PROBE_RUNNING, BLOCKSCI: PROBE_TERMINAL},
@@ -94,7 +96,7 @@ def test_a_job_that_ended_without_a_marker_is_resubmitted_and_unrelated_stages_k
 
 
 def test_a_run_that_died_before_submitting_resubmits_the_whole_graph() -> None:
-    decision = resume.decide_resume(PLAN, {}, {}, {})
+    decision = decide({}, {}, {})
 
     assert decision.resubmit == (ANALYSIS, BLOCKSCI, REPORT)
     assert decision.earlier == {}
@@ -102,14 +104,13 @@ def test_a_run_that_died_before_submitting_resubmits_the_whole_graph() -> None:
 
 def test_a_new_run_reports_no_resume(capsys) -> None:
     # Every conductor reads the records first; for a new run there are none, nothing is "resubmitted".
-    resume._report(resume.decide_resume(PLAN, {}, {}, {}))
+    resume._report(decide({}, {}, {}))
 
     assert capsys.readouterr().out == ""
 
 
 def test_a_continued_run_names_the_job_each_resubmitted_stage_replaces(capsys) -> None:
-    decision = resume.decide_resume(
-        PLAN,
+    decision = decide(
         {ANALYSIS: "done"},
         {ANALYSIS: "1.pbs", BLOCKSCI: "2.pbs"},
         {ANALYSIS: PROBE_TERMINAL, BLOCKSCI: PROBE_TERMINAL},
@@ -126,17 +127,13 @@ def test_a_continued_run_names_the_job_each_resubmitted_stage_replaces(capsys) -
 
 def test_the_runner_skips_kept_stages_and_counts_finished_dependencies(tmp_path) -> None:
     args = _args(tmp_path)
-    plan = full_run_plan_from_args(args)
-    runner = StageRunner(args, S3Target.from_args(args), plan, [], {BLOCKSCI: "2.pbs"}, frozenset({ANALYSIS}))
+    kept = ResumedGraph(frozenset({ANALYSIS}), {BLOCKSCI: "2.pbs"})
     submitted = []
     with (
-        mock.patch.object(StageRunner, "_analysis") as analysis,
-        mock.patch.object(StageRunner, "_blocksci_work_script") as blocksci,
-        mock.patch.object(stage_submission, "render_unified_report_pbs", return_value="#PBS report"),
-        mock.patch.object(stage_submission, "blocksci_export_pbs_command", return_value="report"),
-        mock.patch.object(stage_submission, "resolve_unified_report_image", return_value="report:tag"),
-        mock.patch.object(stage_submission, "resolve_uploader_image", return_value="uploader:tag"),
-        mock.patch.object(stage_submission, "pinned_reference", side_effect=lambda image: image),
+        mock.patch.object(StageScripts, "render", return_value="#PBS report") as render,
+        mock.patch.object(stage_submission, "s3_access_preflight"),
+        mock.patch.object(stage_submission, "s3_object_exists", return_value=True) as exists,
+        mock.patch.object(stage_submission, "ensure_staged_exporters"),
         mock.patch.object(stage_submission, "clear_s3_stage_markers"),
         mock.patch.object(stage_submission, "upload_s3_job_id") as upload,
         mock.patch.object(
@@ -145,13 +142,15 @@ def test_the_runner_skips_kept_stages_and_counts_finished_dependencies(tmp_path)
             side_effect=lambda job, _dry: submitted.append((job.stage, job.dependencies)) or "3.pbs",
         ),
     ):
-        runner.submit_all()
+        jobs = stage_submission.submit_pbs_graph(args, kept)
 
-    analysis.assert_not_called()
-    blocksci.assert_not_called()
+    exists.assert_called_once()
+    assert exists.call_args.args[1].endswith("/coinjoin-analysis_data/coinjoin_tx_info.json")
+    render.assert_called_once()
+    assert render.call_args.args[0].name == REPORT
     # The finished baseline is no dependency; the adopted BlockSci job is.
     assert submitted == [(REPORT, ("2.pbs",))]
-    assert runner.jobs == {BLOCKSCI: "2.pbs", REPORT: "3.pbs"}
+    assert jobs == {BLOCKSCI: "2.pbs", REPORT: "3.pbs"}
     assert (tmp_path / "run-1" / ".pbs" / "unified-report.jobid").read_text() == "3.pbs\n"
     # Only the new job's ID is copied to S3; the adopted one was copied when it was submitted.
     assert [call.args[2] for call in upload.call_args_list] == [REPORT]
@@ -179,12 +178,10 @@ def remote(tmp_path):
     with (
         mock.patch.object(resume, "s3_access_preflight"),
         mock.patch.object(resume, "require_qsub"),
-        mock.patch.object(resume, "marker_state", side_effect=marker),
+        mock.patch("coinjoin_pipeline.run_records.marker_state", side_effect=marker),
         mock.patch.object(resume, "pbs_job_probe", side_effect=lambda job_id: lambda: state["probes"][job_id]),
         mock.patch.object(resume, "qdel_error", return_value=None) as qdel,
-        mock.patch.object(
-            resume, "submit_pbs_graph", return_value={BLOCKSCI: "4.pbs", REPORT: "5.pbs"}
-        ) as submit,
+        mock.patch.object(resume, "submit_pbs_graph", return_value={BLOCKSCI: "4.pbs", REPORT: "5.pbs"}) as submit,
         mock.patch.object(resume, "wait_for_pbs_graph") as wait,
         mock.patch.object(resume, "drive_emulation") as emulation,
         mock.patch.object(resume, "s3_job_ids", return_value={}),
@@ -201,7 +198,8 @@ def test_resume_replaces_the_failed_branch_and_waits_for_it(tmp_path, remote) ->
     calls["qdel"].assert_called_once_with("3.pbs")
     calls["submit"].assert_called_once()
     assert calls["submit"].call_args.args[1] == ResumedGraph(frozenset({ANALYSIS}), {})
-    assert calls["wait"].call_args.args[2] == {BLOCKSCI: "4.pbs", REPORT: "5.pbs"}
+    assert calls["wait"].call_args.args[0] is calls["submit"].call_args.kwargs["plan"]
+    assert calls["wait"].call_args.args[1] == {BLOCKSCI: "4.pbs", REPORT: "5.pbs"}
 
 
 def test_resume_brings_the_emulation_to_its_upload_before_it_reads_the_stages(tmp_path, remote) -> None:

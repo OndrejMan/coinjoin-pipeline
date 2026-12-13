@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from coinjoin_pipeline.execution.pbs.status import parse_qstat as _parse_qstat
+from coinjoin_pipeline.run_records import StageState
 from coinjoin_pipeline.watch import (
     PbsJob,
     _job_ids_from_frontend_log,
@@ -167,9 +168,8 @@ def test_frontend_log_discovers_all_s3_pbs_jobs() -> None:
 def test_main_pbs_only_does_not_require_kubeconfig() -> None:
     job = PbsJob(
         stage="blocksci",
-        job_id="102.server",
+        observed=StageState.from_qstat("102.server", "R"),
         output_path=Path("/tmp/blocksci.o102"),
-        state="R",
     )
     with (
         mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=job),
@@ -197,9 +197,8 @@ def test_main_uses_host_runs_root_for_pbs_job_discovery(tmp_path: Path) -> None:
     (marker_dir / "blocksci.jobid").write_text("102.server\n", encoding="utf-8")
     job = PbsJob(
         stage="blocksci",
-        job_id="102.server",
+        observed=StageState.from_qstat("102.server", "R"),
         output_path=tmp_path / "blocksci.o102",
-        state="R",
     )
 
     with (
@@ -229,9 +228,8 @@ def test_main_skips_stale_pbs_jobs_and_still_watches_live_ones(tmp_path: Path, c
     (marker_dir / "coinjoin-analysis.jobid").write_text("7.server\n", encoding="utf-8")
     job = PbsJob(
         stage="blocksci",
-        job_id="102.server",
+        observed=StageState.from_qstat("102.server", "R"),
         output_path=tmp_path / "blocksci.o102",
-        state="R",
     )
 
     def details(stage: str, job_id: str) -> PbsJob:
@@ -278,7 +276,7 @@ def test_main_fails_when_no_pbs_job_can_be_inspected(tmp_path: Path, capsys) -> 
 def test_frontend_log_is_replayed_whole_while_pbs_keeps_the_tail(tmp_path: Path) -> None:
     log = tmp_path / "frontend.log"
     log.write_text("[dry-run] action: full-run\n")
-    job = PbsJob(stage="blocksci", job_id="102.server", output_path=Path("/tmp/blocksci.o102"), state="R")
+    job = PbsJob(stage="blocksci", observed=StageState.from_qstat("102.server", "R"), output_path=Path("/tmp/blocksci.o102"))
     with (
         mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=job),
         mock.patch("coinjoin_pipeline.watch.stream_sources", return_value=0) as stream,
@@ -295,7 +293,7 @@ def test_main_discovers_mainnet_component_logs_in_the_selected_run(tmp_path: Pat
     markers = run / ".pbs"
     markers.mkdir(parents=True)
     (markers / "mainnet-producer.jobid").write_text("101.server")
-    job = PbsJob("mainnet-producer", "101.server", tmp_path / "pbs.out", "R")
+    job = PbsJob("mainnet-producer", StageState.from_qstat("101.server", "R"), tmp_path / "pbs.out")
     with (
         mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=job),
         mock.patch("coinjoin_pipeline.watch.stream_sources", return_value=0) as stream,
@@ -307,7 +305,7 @@ def test_main_discovers_mainnet_component_logs_in_the_selected_run(tmp_path: Pat
 
 def test_pbs_reader_streams_late_component_logs_without_pbs_stdout(tmp_path: Path) -> None:
     logs = tmp_path / "logs/mainnet-producer"
-    job = PbsJob("mainnet-producer", "101.server", tmp_path / "not-delivered.out", "R", logs)
+    job = PbsJob("mainnet-producer", StageState.from_qstat("101.server", "R"), tmp_path / "not-delivered.out", logs)
     messages = queue.Queue()
     stop = mock.Mock()
     stop.is_set.return_value = False
@@ -348,7 +346,7 @@ def test_pbs_reader_no_follow_reads_components_and_pbs_with_independent_tails(tm
     (logs / "blocksci.log").write_text("old parse\nparse 50%\n")
     output = tmp_path / "pbs.out"
     output.write_text("old PBS\njob done\n")
-    job = PbsJob("mainnet-blocksci", "102.server", output, "F", logs)
+    job = PbsJob("mainnet-blocksci", StageState.from_qstat("102.server", "F"), output, logs)
     messages = queue.Queue()
     with mock.patch("coinjoin_pipeline.watch._pbs_job_details") as query:
         _pbs_reader("pbs:blocksci", job, messages, threading.Event(), tail=1, follow=False)
@@ -361,8 +359,8 @@ def test_pbs_reader_drains_final_component_lines_after_job_finishes(tmp_path: Pa
     logs.mkdir()
     output = logs / "blocksci.log"
     output.write_text("parsing\n")
-    job = PbsJob("mainnet-blocksci", "102.server", tmp_path / "pbs.out", "R", logs)
-    finished = PbsJob("mainnet-blocksci", "102.server", job.output_path, "F", logs)
+    job = PbsJob("mainnet-blocksci", StageState.from_qstat("102.server", "R"), tmp_path / "pbs.out", logs)
+    finished = PbsJob("mainnet-blocksci", StageState.from_qstat("102.server", "F"), job.output_path, logs)
     stop = mock.Mock()
     stop.is_set.return_value = False
     polls = 0
@@ -440,7 +438,7 @@ def test_conductor_log_that_s3_cannot_serve_ends_the_source_with_the_reason() ->
 
 
 def test_main_follows_the_conductor_log_and_reads_the_stage_jobs_from_s3(tmp_path: Path) -> None:
-    job = PbsJob(stage="blocksci", job_id="102.server", output_path=Path("/dev/null"), state="R")
+    job = PbsJob(stage="blocksci", observed=StageState.from_qstat("102.server", "R"), output_path=Path("/dev/null"))
     credentials = tmp_path / "credentials"
     credentials.write_text("")
     with (

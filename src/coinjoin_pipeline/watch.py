@@ -18,11 +18,11 @@ from typing import Callable, Iterator, TextIO
 
 from exporters.artifact_paths import CONDUCTOR_STAGE
 
-from .run_records import add_namespace_argument
+from .run_records import StageState, add_namespace_argument
 from .console import EXIT_FAILURE, EXIT_INTERRUPTED, EXIT_OK, fail
 from .execution.kubernetes import kubectl_command, resolve_kubeconfig
 from .execution.pbs.defaults import MAINNET_SYNC_RESOURCES
-from .execution.pbs.status import job_details, job_phase
+from .execution.pbs.status import job_details
 from .execution.pbs.submission import recorded_pbs_job_ids
 from .execution.probes import PROBE_TERMINAL
 from .paths import default_runs_root
@@ -64,7 +64,8 @@ def _pbs_job_details(stage: str, job_id: str) -> PbsJob:
     output = fields.get("Output_Path")
     if not output:
         raise RuntimeError(f"PBS job {job_id} has no Output_Path")
-    return PbsJob(stage, job_id, _pbs_output_path(output), fields.get("job_state", "?"))
+    observed = StageState.from_qstat(job_id, fields.get("job_state", "?"))
+    return PbsJob(stage, observed, _pbs_output_path(output))
 
 
 def _run_id(value: str) -> str:
@@ -76,9 +77,8 @@ def _run_id(value: str) -> str:
 @dataclass(frozen=True)
 class PbsJob:
     stage: str
-    job_id: str
+    observed: StageState
     output_path: Path
-    state: str
     log_dir: Path | None = None
 
 
@@ -283,8 +283,10 @@ def _pbs_reader(
     tail: int,
     follow: bool,
 ) -> None:
-    last_state = job.state
-    messages.put((name, f"job={job.job_id} state={last_state} output={job.output_path}"))
+    observed = job.observed
+    job_id = observed.job_id
+    assert job_id is not None
+    messages.put((name, f"job={job_id} state={observed.raw_state} output={job.output_path}"))
     positions: dict[Path, int] = {}
     announced_wait = False
     terminal_idle_polls = 0
@@ -309,14 +311,14 @@ def _pbs_reader(
             if not follow:
                 break
             try:
-                refreshed = _pbs_job_details(job.stage, job.job_id)
-                if refreshed.state != last_state:
-                    last_state = refreshed.state
-                    messages.put((name, f"state={last_state}"))
+                refreshed = _pbs_job_details(job.stage, job_id).observed
+                if refreshed.raw_state != observed.raw_state:
+                    messages.put((name, f"state={refreshed.raw_state}"))
+                observed = refreshed
             except (FileNotFoundError, RuntimeError) as error:
                 messages.put((name, f"qstat unavailable: {error}"))
                 break
-            terminal = job_phase(last_state) == PROBE_TERMINAL
+            terminal = observed.phase == PROBE_TERMINAL
             terminal_idle_polls = 0 if emitted or not terminal else terminal_idle_polls + 1
             if terminal and terminal_idle_polls >= 2:
                 break

@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from dataclasses import MISSING, Field, fields
-from functools import lru_cache
 from pathlib import Path
-from typing import Literal, get_args, get_origin, get_type_hints
+from typing import Literal, get_args, get_origin
 
 import yaml
 
 from .configuration import (
     ConfigurationError,
+    Experiment,
     ImageConfiguration,
+    LAUNCH_KEYS,
+    LaunchOptions,
     PipelineAction,
     PipelineConfiguration,
     option_specs,
@@ -24,11 +27,10 @@ from .console import EXIT_CODES
 from .images import IMAGE_ENVIRONMENT
 
 
-@lru_cache(maxsize=None)
 def field_type(path: str):
-    model = PipelineConfiguration
+    model = LaunchOptions if path in LAUNCH_KEYS else Experiment
     for part in path.split("."):
-        model = get_type_hints(model)[part]
+        model = model.__annotations__[part]
     return without_none(model)
 
 
@@ -420,13 +422,13 @@ def _epilog() -> str:
 def build_parser(paths: set[str] | frozenset[str] | None = None, *, add_help: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cjp",
-        usage="cjp run CONFIG.yaml [OVERRIDES]\n       cjp UTILITY [UTILITY OPTIONS]",
+        usage="cjp run CONFIG.yaml [OVERRIDES]\n       cjp plan CONFIG.yaml [--json] [OVERRIDES]\n       cjp UTILITY [UTILITY OPTIONS]",
         description="Run a CoinJoin experiment described by a YAML file.",
         add_help=add_help,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_epilog(),
     )
-    parser.add_argument("command", nargs="?", default=argparse.SUPPRESS, help="run, or a utility (listed below)")
+    parser.add_argument("command", nargs="?", default=argparse.SUPPRESS, help="run, plan, or a utility (listed below)")
     group = parser.add_argument_group("overrides", "Replace the YAML file's value for this launch.")
     if paths is None:
         group.add_argument(
@@ -455,17 +457,17 @@ def build_parser(paths: set[str] | frozenset[str] | None = None, *, add_help: bo
     return parser
 
 
-def _read_yaml(path: Path) -> dict[str, object]:
+def _read_yaml(path: Path | None) -> dict[str, object]:
     try:
-        data = yaml.safe_load(path.expanduser().read_text(encoding="utf-8"))
+        data = yaml.safe_load(sys.stdin if path is None else path.expanduser().read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as error:
-        raise ConfigurationError(f"cannot read configuration {path}: {error}") from error
+        raise ConfigurationError(f"cannot read configuration {path or 'stdin'}: {error}") from error
     if data is None:
         data = {}
     if not isinstance(data, dict):
         raise ConfigurationError("configuration must be a mapping")
     if "action" not in data:
-        raise ConfigurationError(f"configuration {path} has no action; add one, e.g. `action: full-run`")
+        raise ConfigurationError(f"configuration {path or 'stdin'} has no action; add one, e.g. `action: full-run`")
     return data
 
 
@@ -513,6 +515,25 @@ def load_configuration(argv: list[str]) -> PipelineConfiguration:
     parsed = vars(build_parser().parse_args([*head, *tail[1:]]))
     if "command" in parsed:
         raise ConfigurationError(f"unexpected argument {parsed['command']!r} after the configuration path")
+    return _decode(data, parsed)
+
+
+def load_plan(argv: list[str]) -> tuple[PipelineConfiguration, bool]:
+    """Accept the same YAML and overrides as run, including piped YAML from the Lab."""
+    parser = build_parser()
+    parser.usage = "cjp plan CONFIG.yaml [--json] [OVERRIDES]"
+    parser.description = "Preview an experiment offline. Use - for YAML on stdin. No scripts or jobs are launched."
+    parser.add_argument("--json", action="store_true", help="print the versioned plan as JSON")
+    parsed = vars(parser.parse_args(argv))
+    name = parsed.pop("command", None)
+    if not name:
+        raise ConfigurationError("plan requires an experiment: cjp plan CONFIG.yaml [--json]")
+    as_json = parsed.pop("json")
+    data = _read_yaml(None if name == "-" else Path(name))
+    return _decode(data, parsed), as_json
+
+
+def _decode(data: dict[str, object], parsed: dict) -> PipelineConfiguration:
     # The named overrides come last, so --run-id and the others never lose to a key below them.
     for item in parsed.pop(SET_FLAG, []):
         set_mapping_path(data, *parse_setting(item))

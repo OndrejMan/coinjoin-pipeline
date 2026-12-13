@@ -54,7 +54,7 @@ def resolved(values: dict, tmp_path: Path) -> PipelineConfiguration:
 
 @pytest.mark.parametrize("values", [EMULATION, MAINNET], ids=["emulation", "mainnet"])
 def test_a_valid_configuration(values, tmp_path):
-    assert resolved(values, tmp_path).action == "compare-versions"
+    assert resolved(values, tmp_path).experiment.action == "compare-versions"
 
 
 @pytest.mark.parametrize(
@@ -271,7 +271,7 @@ def test_a_mainnet_version_with_its_own_index_parses_reads_and_deletes_it(tmp_pa
         assert "--max-block 978660" in jobs[stage]["command"]
         assert "--expected-block-hash " + "b" * 64 in jobs[stage]["command"]
     config = resolved({**MAINNET_ALL, **OWN_INDEX}, tmp_path)
-    planned = version_comparison.version_stages(config, version_comparison.version_runs(config))
+    planned = version_comparison.version_stages(config.experiment, version_comparison.version_runs(config.experiment))
     stages = {stage.name: stage.dependencies for stage in planned}
     assert stages["blocksci-v2"] == ("blocksci-v2-parse",)
     assert stages["blocksci-v1"] == ()
@@ -394,11 +394,42 @@ def test_a_failed_version_still_reports_the_index_it_leaves(tmp_path, monkeypatc
 
 def test_the_comparison_waits_for_every_version(tmp_path, monkeypatch):
     config = resolved(EMULATION, tmp_path)
-    runs = version_comparison.version_runs(config)
-    plan = version_comparison.version_comparison_plan(version_comparison.version_stages(config, runs))
+    runs = version_comparison.version_runs(config.experiment)
+    from coinjoin_pipeline.storage.s3 import S3Target
+
+    plan = version_comparison.VersionScripts(config.experiment, S3Target.from_args(config.experiment), runs).plan()
     last = plan.get("version-comparison")
     assert last is not None and last.dependencies == ("coinjoin-analysis-v1", "coinjoin-analysis-v2")
     assert [stage.name for stage in plan.dependents_of("coinjoin-analysis-v2")] == ["version-comparison"]
+
+
+def test_comparison_uses_the_same_storage_and_scheduler_order_as_analysis(tmp_path, monkeypatch):
+    from coinjoin_pipeline.execution import stage_submission
+
+    events = []
+    jobs = []
+
+    def submit(job, dry_run):
+        assert not dry_run
+        jobs.append(job)
+        events.append(job.stage)
+        return f"{len(jobs)}.server"
+
+    monkeypatch.setattr(version_comparison, "ensure_no_active_pbs_submission", lambda _: events.append("overlap"))
+    monkeypatch.setattr(version_comparison, "_check_storage", lambda *_: events.append("check"))
+    monkeypatch.setattr(version_comparison, "ensure_staged_exporters", lambda _: events.append("stage"))
+    monkeypatch.setattr(stage_submission, "clear_s3_stage_markers", lambda *_: events.append("clear"))
+    monkeypatch.setattr(stage_submission, "submit_pbs_job", submit)
+    monkeypatch.setattr(stage_submission, "upload_s3_job_id", lambda *args: events.append(args[-1].read_text().strip()))
+    version_comparison.compare_versions(resolved({**EMULATION, "detach": True}, tmp_path))
+
+    assert events == [
+        "overlap", "check", "stage",
+        "clear", "coinjoin-analysis-v1", "1.server",
+        "clear", "coinjoin-analysis-v2", "2.server",
+        "clear", "version-comparison", "3.server",
+    ]
+    assert [job.dependencies for job in jobs] == [(), (), ("1.server", "2.server")]
 
 
 def test_detached_comparison_points_at_its_pbs_jobs(tmp_path, monkeypatch, capsys):
@@ -408,7 +439,7 @@ def test_detached_comparison_points_at_its_pbs_jobs(tmp_path, monkeypatch, capsy
     command = capsys.readouterr().out.split("Follow the jobs with `")[1].split("`")[0]
     from coinjoin_pipeline import cli, watch
 
-    marker = config.runs_path / "compare-1/.pbs/version-comparison.jobid"
+    marker = config.launch.runs_path / "compare-1/.pbs/version-comparison.jobid"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("123.server")
     monkeypatch.setattr(watch, "_kubernetes_sources", lambda *_: pytest.fail("unexpected Kubernetes watch"))
@@ -416,7 +447,7 @@ def test_detached_comparison_points_at_its_pbs_jobs(tmp_path, monkeypatch, capsy
     jobs = {}
     monkeypatch.setattr(watch, "stream_sources", lambda *_, **kw: jobs.update(kw["pbs_jobs"]) or 0)
     assert cli.main(shlex.split(command)[1:]) == 0
-    assert jobs["pbs:version-comparison"].job_id == "123.server"
+    assert jobs["pbs:version-comparison"].observed.job_id == "123.server"
 
 
 def test_a_difference_fails_the_command_after_its_result_is_printed(tmp_path, monkeypatch, capsys):
@@ -450,7 +481,7 @@ def test_the_examples_are_valid(name, tmp_path, monkeypatch):
     assert yaml.safe_load(text)["action"] == "compare-versions"
     path.write_text(text, encoding="utf-8")
     config = load_configuration(["run", str(path), "--runs-root", str(tmp_path)])
-    assert RunContext.prepare(config).config.versions
+    assert RunContext.prepare(config).config.experiment.versions
 
 
 def test_only_the_emulation_comes_from_the_stored_run(tmp_path):

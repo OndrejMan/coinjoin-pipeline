@@ -37,7 +37,7 @@ def save(path, value):
 )
 def test_generated_configuration_obeys_the_production_sync_contract(tmp_path, mode, target, network):
     value = support.configuration(tmp_path, "http://127.0.0.1:9000", "sync-test", mode, target)
-    config = resolve_configuration(PipelineConfiguration.from_mapping(value))
+    config = resolve_configuration(PipelineConfiguration.from_mapping(value)).experiment
     assert configuration_errors(config) == []
     assert config.mainnet.network == network
     assert config.mainnet.target_height == target

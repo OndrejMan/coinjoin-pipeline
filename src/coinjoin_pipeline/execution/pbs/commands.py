@@ -7,9 +7,9 @@ from typing import Literal
 
 from exporters.artifact_paths import BLOCKSCI_CONFIG_FILE, BLOCKSCI_CUSTOM_ANALYSIS_DIR
 
-from coinjoin_pipeline.configuration import PipelineConfiguration
+from coinjoin_pipeline.configuration import Experiment
 from coinjoin_pipeline.execution.pbs_settings import pbs_image
-from coinjoin_pipeline.registry import pinned_reference
+from coinjoin_pipeline.registry import ImagePins
 from coinjoin_pipeline.storage.s3 import shell_assignment
 
 from coinjoin_pipeline.node.stage import CONTAINER_RUNS_ROOT, CONTAINER_SELECTED_ROOT
@@ -17,9 +17,9 @@ from .defaults import BLOCKSCI_IMAGE_PYTHON_COMMAND
 from .validation import require_notebook_port, require_safe_image
 
 
-def blocksci_pbs_command(run_id: str, config: PipelineConfiguration) -> str:
+def blocksci_pbs_command(run_id: str, config: Experiment, *, pins: ImagePins | None = None) -> str:
     """Parse and detect in one job; the report is a stage of its own."""
-    return worker_command("run", run_id, config)
+    return worker_command("run", run_id, config, pins=pins)
 
 
 def blocksci_parse_pbs_command(
@@ -46,14 +46,16 @@ def blocksci_update_pbs_command(run_id: str) -> str:
 
 def blocksci_analysis_pbs_command(
     run_id: str,
-    config: PipelineConfiguration,
+    config: Experiment,
+    *, pins: ImagePins | None = None,
 ) -> str:
-    return worker_command("analyze", run_id, config)
+    return worker_command("analyze", run_id, config, pins=pins)
 
 
 def blocksci_external_report_pbs_command(
     run_id: str,
-    config: PipelineConfiguration,
+    config: Experiment,
+    *, pins: ImagePins | None = None,
 ) -> str:
     window = "".join(
         f" {flag} {value}"
@@ -65,7 +67,7 @@ def blocksci_external_report_pbs_command(
         if value is not None
     )
     return (
-        worker_command("analyze", run_id, config)
+        worker_command("analyze", run_id, config, pins=pins)
         + " --mode external --network bitcoin --skip-clustering --report"
         + window
     )
@@ -73,7 +75,7 @@ def blocksci_external_report_pbs_command(
 
 def blocksci_script_pbs_command(
     run_id: str,
-    config: PipelineConfiguration,
+    config: Experiment,
 ) -> str:
     """Build custom-script execution over an already parsed BlockSci index."""
     run_dir = f"{CONTAINER_RUNS_ROOT}/{run_id}"
@@ -110,7 +112,7 @@ def blocksci_notebook_pbs_command(notebook_port: int) -> str:
 
 def blocksci_export_pbs_command(
     run_id: str,
-    config: PipelineConfiguration,
+    config: Experiment,
     uploader_image: str | None = None,
     unified_report_image: str | None = None,
 ) -> str:
@@ -130,7 +132,7 @@ def coinjoin_analysis_pbs_command(action: str = "collect_docker") -> str:
     return f"python -m cj_process.parse_cj_logs --action {action} --target-path {CONTAINER_SELECTED_ROOT}"
 
 
-def detector_arguments(config: PipelineConfiguration) -> list[str]:
+def detector_arguments(config: Experiment) -> list[str]:
     """Render detector settings once for analysis and report workers."""
     arguments: list[str] = []
     for name, value in (
@@ -145,17 +147,18 @@ def detector_arguments(config: PipelineConfiguration) -> list[str]:
     return arguments
 
 
-def analysis_image_arguments(config: PipelineConfiguration) -> list[str]:
+def analysis_image_arguments(config: Experiment, pins: ImagePins | None = None) -> list[str]:
     """Name the images of this run for the analysis artifact's provenance.
 
     ``singularity exec --cleanenv`` drops the job's environment, so the PBS worker
     receives them as options.
     """
+    pins = pins or ImagePins()
     arguments: list[str] = []
     for flag, image in (
         # The same pinned references the jobs run, so the artifact carries their digests.
-        ("--blocksci-image", pinned_reference(pbs_image(config, "blocksci"))),
-        ("--coinjoin-analysis-image", pinned_reference(pbs_image(config, "coinjoin_analysis"))),
+        ("--blocksci-image", pins.resolve(pbs_image(config, "blocksci"))),
+        ("--coinjoin-analysis-image", pins.resolve(pbs_image(config, "coinjoin_analysis"))),
         ("--coinjoin-emulator-image", config.images.emulator),
         ("--uploader-image", config.images.uploader),
     ):
@@ -168,7 +171,8 @@ def analysis_image_arguments(config: PipelineConfiguration) -> list[str]:
 def worker_command(
     phase: Literal["run", "analyze", "report"],
     run_id: str,
-    config: PipelineConfiguration,
+    config: Experiment,
+    *, pins: ImagePins | None = None,
 ) -> str:
     arguments = [
         "/mnt/exporters/worker.py",
@@ -181,6 +185,6 @@ def worker_command(
         *detector_arguments(config),
     ]
     if phase != "report":
-        arguments.extend(analysis_image_arguments(config))
+        arguments.extend(analysis_image_arguments(config, pins))
     python = "python3" if phase == "report" else BLOCKSCI_IMAGE_PYTHON_COMMAND
     return python + " " + shlex.join(arguments)

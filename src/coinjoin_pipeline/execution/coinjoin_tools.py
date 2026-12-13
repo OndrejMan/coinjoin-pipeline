@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from coinjoin_pipeline.storage.s3 import validate_artifact_uri
 
 if TYPE_CHECKING:
-    from coinjoin_pipeline.configuration import CoinjoinAnalysisConfiguration, PipelineConfiguration
+    from coinjoin_pipeline.configuration import CoinjoinAnalysisConfiguration, Experiment
 
 PROGRAM_ACTIONS = {
     "parse_cj_logs": ("collect_local", "collect_docker", "analyze_only"),
@@ -48,7 +48,7 @@ def needs_external_input(options: CoinjoinAnalysisConfiguration) -> bool:
     )
 
 
-def option_errors(config: PipelineConfiguration) -> list[str]:
+def option_errors(config: Experiment) -> list[str]:
     options = config.coinjoin_analysis
     if options.program is None:
         return (
@@ -79,7 +79,7 @@ def _data_mode_errors(options: CoinjoinAnalysisConfiguration) -> list[str]:
     return errors
 
 
-def _placement_errors(config: PipelineConfiguration) -> list[str]:
+def _placement_errors(config: Experiment) -> list[str]:
     """Analyzer operations run alone on PBS through pbs-from-s3."""
     errors = []
     if config.action != "pbs-from-s3":
@@ -120,7 +120,7 @@ def _operation_errors(options: CoinjoinAnalysisConfiguration) -> list[str]:
     return errors
 
 
-def _input_errors(config: PipelineConfiguration) -> list[str]:
+def _input_errors(config: Experiment) -> list[str]:
     """Target paths stay inside the input dataset, which comes from S3."""
     options = config.coinjoin_analysis
     errors = []

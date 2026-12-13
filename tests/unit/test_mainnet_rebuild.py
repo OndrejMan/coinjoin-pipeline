@@ -9,7 +9,7 @@ import pytest
 
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration, resolve_run_images
-from coinjoin_pipeline.execution import mainnet_sync
+from coinjoin_pipeline.execution import stage_submission, mainnet_sync
 from coinjoin_pipeline.node import mainnet_jobs
 from coinjoin_pipeline.node.mainnet_worker import atomic_json
 from job_scripts import embedded_file
@@ -99,23 +99,23 @@ def test_the_reindex_job_refuses_a_chain_without_the_last_generation(worker, tmp
 def test_rebuild_names_only_known_parts(config):
     mapping = {
         "action": "mainnet-sync",
-        "run_id": config.run_id,
+        "run_id": config.experiment.run_id,
         "artifacts": {"endpoint_url": "http://127.0.0.1:9000", "credentials_file": "/c", "profile": "local"},
         "mainnet": {
-            "root": config.mainnet.root,
+            "root": config.experiment.mainnet.root,
             "state_uri": "s3://local/sync",
             "backup_uri": "s3://local/core",
             "blocks_uri": "s3://local/blocks",
             "dumplings_uri": "s3://local/dumps",
             "rebuild": ["core"],
         },
-        "blocksci": {"index_dir": config.blocksci.index_dir, "index_backup_uri": "s3://local/index"},
+        "blocksci": {"index_dir": config.experiment.blocksci.index_dir, "index_backup_uri": "s3://local/index"},
     }
     with pytest.raises(ConfigurationError, match="mainnet.rebuild takes"):
         resolve_configuration(PipelineConfiguration.from_mapping(mapping))
     mapping["mainnet"]["rebuild"] = ["dumplings", "index"]
     resolved = resolve_run_images(resolve_configuration(PipelineConfiguration.from_mapping(mapping)))[0]
-    assert resolved.mainnet.rebuild == ("dumplings", "index")
+    assert resolved.experiment.mainnet.rebuild == ("dumplings", "index")
     # The restore check proves every backup restores, so it never rebuilds.
     settings = json.loads(embedded_file(mainnet_sync.render_restore_check(resolved), "settings.json"))
     assert settings["rebuild"] == []
@@ -124,9 +124,10 @@ def test_rebuild_names_only_known_parts(config):
 def test_only_a_reanalysis_submits_the_reindex_job(config, monkeypatch):
     calls = []
     monkeypatch.setattr(
-        mainnet_sync, "submit_pbs_job", lambda job, _dry: calls.append(job) or f"{100 + len(calls)}.local"
+        stage_submission, "submit_pbs_job", lambda job, _dry: calls.append(job) or f"{100 + len(calls)}.local"
     )
-    mainnet_sync.submit_sync(replace(config, mainnet=replace(config.mainnet, rebuild=("dumplings",))))
+    rebuild = replace(config.experiment.mainnet, rebuild=("dumplings",))
+    mainnet_sync.submit_sync(replace(config, experiment=replace(config.experiment, mainnet=rebuild)))
     assert [job.stage for job in calls][:3] == ["mainnet-restore", "mainnet-reindex", "mainnet-producer"]
     assert calls[1].dependencies == ("101.local",) and calls[2].dependencies == ("102.local",)
 

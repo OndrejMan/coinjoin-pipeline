@@ -55,7 +55,7 @@ def test_the_external_command_passes_the_window_and_threshold():
                     "blocksci.scan_end_height": 850001,
                 }
             )
-        )[0],
+        )[0].experiment,
     )
 
     assert "--min-input-count 15" in command

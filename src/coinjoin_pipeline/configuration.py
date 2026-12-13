@@ -4,14 +4,11 @@ Each field is declared once, and its model path is its YAML key. Execution
 consumes the model directly.
 """
 
-from __future__ import annotations
-
 import math
-from dataclasses import dataclass, field, fields, is_dataclass, replace
-from functools import lru_cache
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from types import NoneType, UnionType
-from typing import Literal, Mapping, TypeVar, Union, get_args, get_origin, get_type_hints
+from typing import Literal, Mapping, TypeVar, Union, get_args, get_origin
 
 from coinjoin_pipeline.execution.pbs.defaults import PBSMultijob, PBSScratchType
 from coinjoin_pipeline.execution.stages import BlockSciOperation, BlockSciTask, BlockSciWorkflow
@@ -215,6 +212,16 @@ class StageConfiguration(ConfigurationModel):
     mappings: bool = option(False)
     dumplings: bool = option(False)
 
+    @property
+    def blocksci_alone(self) -> bool:
+        return self.blocksci and not self.analysis
+
+    def runs_unified_report(self, action: PipelineAction, operation: BlockSciOperation) -> bool:
+        """A reanalysis can reuse a stored baseline or add only Dumplings to an existing report."""
+        if self.blocksci:
+            return operation == "analyze" and (self.analysis or action != "full-run")
+        return self.dumplings and action == "pbs-from-s3"
+
 
 @dataclass(frozen=True, slots=True)
 class PBSResourceConfiguration(ConfigurationModel):
@@ -327,19 +334,31 @@ class CoinjoinAnalysisConfiguration(ConfigurationModel):
 
 
 @dataclass(frozen=True, slots=True)
-class PipelineConfiguration(ConfigurationModel):
-    action: PipelineAction = option("full-run")
+class LaunchOptions(ConfigurationModel):
+    """Settings for this command only. Never sent to a conductor as experiment data."""
+
     runs_root: str | None = option(None)
+    dry_run: bool = option(False)
+    resume_run: bool = option(False)
+    detach: bool = option(False)
+    drive: bool = option(False)
+
+    @property
+    def runs_path(self) -> Path:
+        return Path(required(self.runs_root, "runs_root"))
+
+
+@dataclass(frozen=True, slots=True)
+class Experiment(ConfigurationModel):
+    """The reproducible run, including its identity, inputs, images and PBS budgets."""
+
+    action: PipelineAction = option("full-run")
     engine: Engine = option("wasabi")
     coinjoin_type: CoinjoinType = option("wasabi2")
     scenario: str | None = option(None)
     run_id: str | None = option(None)
     run_timezone: str = option("Europe/Prague")
     min_input_count: int | None = option(None, minimum=1)
-    dry_run: bool = option(False)
-    resume_run: bool = option(False, actions=("full-run",))
-    detach: bool = option(False, actions=("full-run", "compare-versions"))
-    drive: bool = option(False, actions=("full-run",))
     # Mainnet baseline: the S3 prefix holding the Dumplings Scanner/ copy and its manifest.json.
     dumplings_uri: str | None = option(None)
     # With the baseline: the fixed prefix of the CoinJoin Explorer data the job brings up to date.
@@ -369,16 +388,43 @@ class PipelineConfiguration(ConfigurationModel):
         return self._provided
 
     @property
-    def runs_path(self) -> Path:
-        """The runs root, which configuration resolution always sets."""
-        return Path(required(self.runs_root, "runs_root"))
+    def requested_stages(self) -> StageConfiguration:
+        """Validation only considers explicit selections, including stages enabled by their PBS budgets."""
+        return StageConfiguration(
+            analysis=self.stages.analysis and "stages.analysis" in self.provided,
+            blocksci=self.stages.blocksci and "stages.blocksci" in self.provided,
+            mappings=self.stages.mappings and "stages.mappings" in self.provided,
+            dumplings=self.stages.dumplings and "stages.dumplings" in self.provided,
+        )
 
     @classmethod
     def from_mapping(cls, value, location=None):
+        data = require_mapping(value, location or "configuration")
+        model = decode_model(cls, data, location or "configuration")
+        return replace(model, _provided=frozenset(flatten_mapping(data)))
+
+
+LAUNCH_KEYS = frozenset(item.name for item in fields(LaunchOptions))
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineConfiguration:
+    """One flat YAML document, split at the input boundary into two independent values."""
+
+    experiment: Experiment = field(default_factory=Experiment)
+    launch: LaunchOptions = field(default_factory=LaunchOptions)
+
+    @classmethod
+    def from_mapping(cls, value):
         data = dict(require_mapping(value, "configuration"))
-        model = decode_model(cls, data, "configuration")
-        provided = frozenset(flatten_mapping(data))
-        return replace(model, _provided=provided)
+        launch = {key: data.pop(key) for key in LAUNCH_KEYS if key in data}
+        return cls(Experiment.from_mapping(data), LaunchOptions.from_mapping(launch, "configuration"))
+
+    def as_mapping(self) -> dict[str, object]:
+        data = asdict(self.experiment)
+        data.pop("_provided")
+        data.update(asdict(self.launch))
+        return data
 
     @classmethod
     def from_paths(cls, values: Mapping[str, object]):
@@ -394,11 +440,6 @@ class PipelineConfiguration(ConfigurationModel):
         errors = cross_option_errors(self)
         if errors:
             raise ConfigurationError("; ".join(errors))
-
-
-@lru_cache(maxsize=None)
-def model_annotations(model_type):
-    return get_type_hints(model_type)
 
 
 def require_mapping(value, location):
@@ -460,11 +501,10 @@ def decode_model(model_type, value, location):
     unknown = set(data) - schema.keys()
     if unknown:
         raise ConfigurationError(f"unsupported {location} key(s): {', '.join(sorted(map(str, unknown)))}")
-    annotations = model_annotations(model_type)
     values = {}
     for key, raw in data.items():
         item = schema[key]
-        value = decode_value(annotations[key], raw, f"{location}.{key}")
+        value = decode_value(item.type, raw, f"{location}.{key}")
         minimum = item.metadata.get("minimum")
         if value is not None and minimum is not None and value < minimum:
             label = "positive" if minimum == 1 else "non-negative"
@@ -473,14 +513,17 @@ def decode_model(model_type, value, location):
     return model_type(**values)
 
 
-def option_specs(model_type=PipelineConfiguration, prefix=""):
+def option_specs(model_type=None, prefix=""):
     """Yield (model path, field) for every setting the model declares."""
-    annotations = model_annotations(model_type)
+    if model_type is None:
+        yield from option_specs(Experiment)
+        yield from option_specs(LaunchOptions)
+        return
     for item in fields(model_type):
         if item.name.startswith("_") or item.name == "action":
             continue
         path = f"{prefix}.{item.name}" if prefix else item.name
-        annotation = annotations[item.name]
+        annotation = item.type
         if is_dataclass(annotation):
             yield from option_specs(annotation, path)
         else:

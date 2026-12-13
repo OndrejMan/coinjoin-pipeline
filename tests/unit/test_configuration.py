@@ -33,19 +33,19 @@ def test_rejects_invalid_values(data):
 
 def test_null_is_accepted_only_where_the_field_is_optional():
     config = PipelineConfiguration.from_mapping({"scenario": None, "min_input_count": None})
-    assert (config.scenario, config.min_input_count, config.engine) == (None, None, "wasabi")
+    assert (config.experiment.scenario, config.experiment.min_input_count, config.experiment.engine) == (None, None, "wasabi")
     with pytest.raises(ConfigurationError, match="runs_root is required"):
-        PipelineConfiguration().runs_path
+        PipelineConfiguration().launch.runs_path
 
 
 def test_a_launch_override_changes_values_without_rendering_arguments(tmp_path):
     path = tmp_path / "experiment.yaml"
     path.write_text("action: full-run\nengine: wasabi\nrun_id: old\njoinmarket:\n  max_depth: 100\n")
     config = load_configuration(["run", str(path), "--run-id", "new", "--blocksci-image", "blocksci:test"])
-    assert (config.engine, config.run_id, config.images.blocksci) == ("wasabi", "new", "blocksci:test")
-    assert config.joinmarket.max_depth == 100
+    assert (config.experiment.engine, config.experiment.run_id, config.experiment.images.blocksci) == ("wasabi", "new", "blocksci:test")
+    assert config.experiment.joinmarket.max_depth == 100
     with pytest.raises(FrozenInstanceError):
-        config.engine = "joinmarket"
+        config.experiment.engine = "joinmarket"
     with pytest.raises(SystemExit):
         load_configuration(["run", str(path), "--joinmarket-max-depth", "200"])
 
@@ -54,23 +54,23 @@ def test_shorthand_actions_may_follow_options(tmp_path):
     path = tmp_path / "experiment.yaml"
     path.write_text("action: pbs-from-s3\nengine: wasabi\n")
     config = load_configuration(["--runs-root", str(tmp_path), "--version", "v1", "run", str(path), "--dry-run"])
-    assert (config.action, config.runs_root, config.images.version, config.dry_run) == (
+    assert (config.experiment.action, config.launch.runs_root, config.experiment.images.version, config.launch.dry_run) == (
         "pbs-from-s3",
         str(tmp_path),
         "v1",
         True,
     )
     # A value that happens to spell an action is not the action word.
-    assert PipelineConfiguration.from_paths({"run_id": "run", "action": "emulate"}).action == "emulate"
+    assert PipelineConfiguration.from_paths({"run_id": "run", "action": "emulate"}).experiment.action == "emulate"
 
 
 def test_resources_enable_the_selected_pbs_stage():
     config = resolve_configuration(PipelineConfiguration.from_paths(
             {**S3_SETTINGS, "action": "pbs-from-s3", "run_id": "run-a", "pbs.analysis.ncpus": 4}
         ))
-    assert config.stages.analysis
-    assert not config.stages.blocksci
-    assert config.pbs.analysis.ncpus == 4
+    assert config.experiment.stages.analysis
+    assert not config.experiment.stages.blocksci
+    assert config.experiment.pbs.analysis.ncpus == 4
 
 
 def test_explicit_disabled_stage_rejects_attached_resources():
@@ -107,7 +107,7 @@ def test_zero_is_a_supplied_maximum_height():
             },
         }
     )
-    assert resolve_configuration(config).blocksci.max_block == 0
+    assert resolve_configuration(config).experiment.blocksci.max_block == 0
 
 
 
@@ -124,7 +124,7 @@ def test_zero_is_a_supplied_maximum_height():
 def test_existing_examples_load_directly(name):
     root = Path(__file__).resolve().parents[2]
     config = resolve_configuration(load_configuration(["run", str(root / "examples" / name), "--dry-run"]))
-    assert config.dry_run
+    assert config.launch.dry_run
 
 
 @pytest.mark.parametrize("text", ["engine: wasabi\n", ""])
@@ -196,6 +196,19 @@ def test_every_example_resolves(monkeypatch):
     examples = sorted((root / "examples").glob("*.yaml"))
     assert examples
     for example in examples:
-        assert resolve_configuration(load_configuration(["run", str(example), "--dry-run"])).dry_run, example.name
+        assert resolve_configuration(load_configuration(["run", str(example), "--dry-run"])).launch.dry_run, example.name
 
 
+
+
+def test_launch_overrides_are_never_part_of_the_experiment():
+    changed = PipelineConfiguration.from_paths({
+        "action": "full-run", "run_id": "same", "dry_run": True, "resume_run": True,
+        "runs_root": "/other", "detach": True,
+    })
+    plain = PipelineConfiguration.from_paths({"action": "full-run", "run_id": "same"})
+    assert changed.experiment == plain.experiment
+    assert changed.experiment.provided == {"action", "run_id"}
+    assert changed.launch != plain.launch
+    assert not hasattr(changed.experiment, "dry_run")
+    assert "launch" not in changed.as_mapping()

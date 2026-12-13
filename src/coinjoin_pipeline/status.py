@@ -13,10 +13,9 @@ from .run_records import (
     add_namespace_argument,
     add_record_arguments,
     emulation_states,
-    job_state,
+    observe_run,
     recorded_jobs,
     refresh_records,
-    run_markers,
     scheduler_states,
 )
 from .run_ids import validate_run_id
@@ -81,17 +80,14 @@ def collect(args: argparse.Namespace, roots: list[Path]) -> dict[str, object]:
         warnings.extend(kubernetes_warnings)
     runs: dict[str, object] = {}
     for run_id in run_ids:
-        entry: dict[str, object] = {"jobIds": jobs[run_id]}
-        if states is not None:
-            entry["pbs"] = {stage: job_state(job_id, states) for stage, job_id in jobs[run_id].items()}
-        if run_id in emulations:
-            entry["emulation"] = emulations[run_id]
-        if args.markers and s3 is not None:
-            try:
-                entry["markers"] = run_markers(s3.access, s3.artifact_uri, run_id, jobs[run_id])
-            except ArtifactTransportError as error:
-                warnings.append(f"{run_id}: S3 markers are unavailable: {error}")
-        runs[run_id] = entry
+        target = s3.run(run_id) if args.markers and s3 else None
+        try:
+            observed = observe_run(jobs[run_id], states, emulations.get(run_id), target)
+        except ArtifactTransportError as error:
+            warnings.append(f"{run_id}: S3 markers are unavailable: {error}")
+            target = None
+            observed = observe_run(jobs[run_id], states, emulations.get(run_id), None)
+        runs[run_id] = observed.status_entry(pbs=states is not None, markers=target is not None)
     return {"runs": runs, "warnings": warnings}
 
 

@@ -148,7 +148,7 @@ def test_the_job_owns_its_temporary_secret(tmp_path: Path) -> None:
                 "artifacts.uri": "s3://bucket/runs",
                 "artifacts.endpoint_url": "https://s3.example.invalid",
             }
-        ),
+        ).experiment,
         "{}",
     )
     uid = subprocess.CompletedProcess([], 0, "job-uid", "")
@@ -189,7 +189,7 @@ def test_emulation_without_a_secret_name_creates_one_for_the_run(tmp_path: Path)
     ):
         emulation.run_kubernetes_emulation(args)
 
-    create.assert_called_once_with(Path(args.kubernetes.kubeconfig), "shared-ns", "run-1", KEY_ID, SECRET, owner=None)
+    create.assert_called_once_with(Path(args.experiment.kubernetes.kubeconfig), "shared-ns", "run-1", KEY_ID, SECRET, owner=None)
     manifest, _ = apply.call_args.args
     assert apply.call_args.kwargs == {"temporary_secret": True}
     job = next(item for item in json.loads(manifest)["items"] if item["kind"] == "Job")
@@ -243,10 +243,10 @@ def test_the_upload_marker_ends_the_temporary_secret(tmp_path: Path, fails: bool
     ):
         if fails:
             with pytest.raises(ArtifactTransportError):
-                emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+                emulation_drive.wait_for_emulation_upload(args.experiment, "s3://bucket/runs/run-1", access)
         else:
-            emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
-    delete.assert_called_once_with(Path(args.kubernetes.kubeconfig), "shared-ns", "run-1", None)
+            emulation_drive.wait_for_emulation_upload(args.experiment, "s3://bucket/runs/run-1", access)
+    delete.assert_called_once_with(Path(args.experiment.kubernetes.kubeconfig), "shared-ns", "run-1", None)
 
 
 def test_a_named_secret_outlives_the_run(tmp_path: Path) -> None:
@@ -257,7 +257,7 @@ def test_a_named_secret_outlives_the_run(tmp_path: Path) -> None:
         mock.patch.object(emulation_drive, "kubernetes_job_probe"),
         mock.patch.object(emulation_drive, "delete_temporary_s3_secret") as delete,
     ):
-        emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+        emulation_drive.wait_for_emulation_upload(args.experiment, "s3://bucket/runs/run-1", access)
     delete.assert_not_called()
 
 
@@ -305,7 +305,7 @@ def test_the_owner_labels_every_object_of_the_run(tmp_path: Path) -> None:
                     "artifacts.endpoint_url": "https://s3.example.invalid",
                     "kubernetes.owner": "alice",
                 }
-            ),
+            ).experiment,
             "{}",
         )
     )
@@ -344,7 +344,7 @@ def test_a_rollback_selects_the_owner_of_the_job(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("owner", ["xman", "a.b_c-1"])
 def test_an_owner_label_value_is_accepted(tmp_path: Path, owner: str) -> None:
-    assert emulation_args(tmp_path, {"kubernetes.owner": owner}).kubernetes.owner == owner
+    assert emulation_args(tmp_path, {"kubernetes.owner": owner}).experiment.kubernetes.owner == owner
 
 
 @pytest.mark.parametrize("owner", ["xman@META", "-x", "a" * 64])
@@ -371,7 +371,7 @@ def test_the_job_carries_the_planned_quota_for_other_queues() -> None:
                     "artifacts.endpoint_url": "https://s3.example.invalid",
                     "kubernetes.planned_quota": PLANNED,
                 }
-            ),
+            ).experiment,
             "{}",
         )
     )
@@ -421,5 +421,5 @@ def test_an_interrupted_wait_leaves_the_secret_to_the_job(tmp_path: Path) -> Non
         mock.patch.object(emulation_drive, "delete_temporary_s3_secret") as delete,
         pytest.raises(KeyboardInterrupt),
     ):
-        emulation_drive.wait_for_emulation_upload(args, "s3://bucket/runs/run-1", access)
+        emulation_drive.wait_for_emulation_upload(args.experiment, "s3://bucket/runs/run-1", access)
     delete.assert_not_called()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from exporters.artifact_paths import ANALYSIS_ARTIFACT_FILE, EMULATOR_DIR, report_input_files
@@ -89,16 +90,33 @@ def resolve_manifest_images(
     return references, digests
 
 
+@dataclass(frozen=True)
+class ReportSource:
+    """Fingerprint the source files during loading, before any report is written."""
+
+    run_id: str
+    exporters_sha256: str | None
+    inputs: dict[str, str]
+    exported_blocks: ExportedBlocks
+
+    @classmethod
+    def read(cls, run_dir: Path, blocksci_analysis: Path | None = None) -> ReportSource:
+        return cls(
+            run_id=run_dir.name,
+            exporters_sha256=tree_sha256(Path(__file__).resolve().parent),
+            inputs=report_input_hashes(run_dir, blocksci_analysis),
+            exported_blocks=exported_blocks_digest(run_dir),
+        )
+
+
 def build_run_manifest(
-    run_dir: Path,
+    source: ReportSource,
     scenario: JsonObject | None,
     detector: Detector,
     engine: str | None = None,
     images: ReportImages | None = None,
     image_provenance: JsonObject | None = None,
-    blocksci_analysis: Path | None = None,
 ) -> RunManifest:
-    exporters_root = Path(__file__).resolve().parent
     coinjoin_type = detector.coinjoin_type
     # Every caller passes --engine (default $COINJOIN_ENGINE); a direct call without it guesses.
     inferred_engine = engine or ("joinmarket" if coinjoin_type == "joinmarket" else "wasabi")
@@ -107,7 +125,7 @@ def build_run_manifest(
         images.reference_fields(), images.digest_fields(), image_provenance
     )
     return {
-        "run_id": run_dir.name,
+        "run_id": source.run_id,
         "scenario": {
             "name": scenario.get("name") if scenario else None,
             "sha256": scenario.get("sha256") if scenario else None,
@@ -124,10 +142,10 @@ def build_run_manifest(
         # report. The emulator is named by its image digest, and the command and the pipeline
         # commit of the launch are in the run's research_manifest.json.
         "source_trees": {
-            "exporters_sha256": tree_sha256(exporters_root),
+            "exporters_sha256": source.exporters_sha256,
         },
-        "inputs": report_input_hashes(run_dir, blocksci_analysis),
-        "exported_blocks": exported_blocks_digest(run_dir),
+        "inputs": source.inputs,
+        "exported_blocks": source.exported_blocks,
     }
 
 

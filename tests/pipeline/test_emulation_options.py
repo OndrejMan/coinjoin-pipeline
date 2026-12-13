@@ -42,7 +42,8 @@ def _controller_environment(config, tmp_path):
     scenario.write_text("{}")
     kubeconfig = tmp_path / "kubeconfig"
     kubeconfig.write_text("")
-    config = replace(config, scenario=str(scenario), kubernetes=replace(config.kubernetes, kubeconfig=str(kubeconfig)))
+    cluster = replace(config.experiment.kubernetes, kubeconfig=str(kubeconfig))
+    config = replace(config, experiment=replace(config.experiment, scenario=str(scenario), kubernetes=cluster))
     with mock.patch.object(emulation, "apply_emulation_resources") as apply:
         emulation.run_kubernetes_emulation(config)
     manifest = json.loads(apply.call_args.args[0])
@@ -57,10 +58,10 @@ def test_the_environment_no_longer_sets_the_options(monkeypatch) -> None:
 
     config = resolve_configuration(PipelineConfiguration.from_paths(S3_EMULATE))
 
-    assert config.kubernetes.distributor_startup_timeout is None
-    assert config.kubernetes.btc_node_image is None
-    assert config.kubernetes.btc_node_initial_block_count is None
-    assert config.kubernetes.image_pull_policy is None
+    assert config.experiment.kubernetes.distributor_startup_timeout is None
+    assert config.experiment.kubernetes.btc_node_image is None
+    assert config.experiment.kubernetes.btc_node_initial_block_count is None
+    assert config.experiment.kubernetes.image_pull_policy is None
 
 
 @pytest.mark.parametrize(

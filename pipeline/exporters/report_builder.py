@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from pathlib import Path
+from dataclasses import dataclass
 
 from exporters.common import (
     SCHEMA_VERSION,
@@ -19,13 +19,12 @@ from exporters.comparison import (
     compare_records,
     evaluate_cluster_assignments,
 )
-from exporters.heuristics import add_blocksci_heuristic_explanations, add_output_denominations
-from exporters.manifest import apply_mapping_provenance, build_run_manifest, compare_run_manifests
+from exporters.heuristics import add_blocksci_heuristic_explanation, add_output_denominations
+from exporters.manifest import ReportSource, apply_mapping_provenance, build_run_manifest, compare_run_manifests
 from exporters.normalization import baseline_filter_summary
 from exporters.parameters import Detector, ReportImages
 from exporters.report_types import SubsetMatchingAnalysis, TransactionRecord
 from exporters.scenario import build_scenario_checks, scenario_completion
-from exporters.script_metadata import enrich_records_with_script_metadata, load_exported_block_script_metadata
 
 #: The Dumplings protocol a run's CoinJoins must carry; Dumplings calls JoinMarket-like rounds "other".
 DUMPLINGS_PROTOCOLS = {"wasabi2": "wasabi2", "joinmarket": "other"}
@@ -82,18 +81,29 @@ def mapping_summaries(coinjoin_mappings: JsonObject | None) -> tuple[JsonObject,
     )
 
 
+def _report_record(record: TransactionRecord | None) -> TransactionRecord | None:
+    """Only the transaction and its outputs receive additional report fields."""
+    if record is None:
+        return None
+    annotated = record.copy()
+    if "outputs" in record:
+        annotated["outputs"] = [output.copy() for output in record["outputs"]]
+        add_output_denominations(annotated["outputs"])
+    return annotated
+
+
 def compare_transactions(
     coinjoin_analysis: dict[str, TransactionRecord],
     blocksci_records: dict[str, TransactionRecord],
+    detector: Detector,
 ) -> JsonObject:
     """Both analyzers' record of every txid either reported, with the comparison status."""
     transactions: JsonObject = {}
     for txid in sorted(set(coinjoin_analysis) | set(blocksci_records)):
-        coinjoin_analysis_record = coinjoin_analysis.get(txid)
-        blocksci_record = blocksci_records.get(txid)
-        for record in (coinjoin_analysis_record, blocksci_record):
-            if record is not None:
-                add_output_denominations(record.get("outputs", []))
+        coinjoin_analysis_record = _report_record(coinjoin_analysis.get(txid))
+        blocksci_record = _report_record(blocksci_records.get(txid))
+        if coinjoin_analysis_record is not None:
+            add_blocksci_heuristic_explanation(coinjoin_analysis_record, detector)
         field_mismatches: list[str] = []
         if coinjoin_analysis_record is not None and blocksci_record is not None:
             status = MATCHED
@@ -240,91 +250,98 @@ def build_subset_matching_comparison(
     }
 
 
-def build_report(
-    run_dir: Path,
-    coinjoin_analysis: dict[str, TransactionRecord],
-    blocksci_records: dict[str, TransactionRecord],
-    detector: Detector,
-    scenario: JsonObject | None = None,
-    *,
-    emulator_data: JsonObject | None = None,
-    predicted_address_clusters: dict[str, str] | None = None,
-    cluster_export_error: str | None = None,
-    skip_clustering: bool = False,
-    subset_matching: SubsetMatchingAnalysis | None = None,
-    engine: str | None = None,
-    images: ReportImages | None = None,
-    previous_run_manifest: JsonObject | None = None,
-    blocksci_analysis: Path | None = None,
-    integration_diagnostics: JsonObject | None = None,
-    mode: str = "emulator",
-    network: str | None = None,
-    coinjoin_mappings: JsonObject | None = None,
-    dumplings_detection: JsonObject | None = None,
-    image_provenance: JsonObject | None = None,
-    coverage: JsonObject | None = None,
-    baseline_filter: JsonObject | None = None,
-    liquidity_evaluation: JsonObject | None = None,
-) -> JsonObject:
-    """The unified report. Every top-level key is always present, null when it does not apply."""
-    coinjoin_type, min_input_count = detector.coinjoin_type, detector.min_input_count
-    # One read of the exported blocks serves both analyzers' records.
-    script_index = load_exported_block_script_metadata(run_dir)
-    enrich_records_with_script_metadata(coinjoin_analysis, run_dir, script_index)
-    enrich_records_with_script_metadata(blocksci_records, run_dir, script_index)
-    add_blocksci_heuristic_explanations(coinjoin_analysis, detector)
-    transactions = compare_transactions(coinjoin_analysis, blocksci_records)
+@dataclass(frozen=True)
+class ReportInputs:
+    """Normalized analyzer records and the evidence attached to one run."""
+
+    source: ReportSource
+    coinjoin_analysis: dict[str, TransactionRecord]
+    blocksci_records: dict[str, TransactionRecord]
+    scenario: JsonObject | None = None
+    emulator_data: JsonObject | None = None
+    early_end: JsonObject | None = None
+    predicted_address_clusters: dict[str, str] | None = None
+    cluster_export_error: str | None = None
+    subset_matching: SubsetMatchingAnalysis | None = None
+    previous_run_manifest: JsonObject | None = None
+    integration_diagnostics: JsonObject | None = None
+    coinjoin_mappings: JsonObject | None = None
+    dumplings_detection: JsonObject | None = None
+    image_provenance: JsonObject | None = None
+    coverage: JsonObject | None = None
+    baseline_filter: JsonObject | None = None
+    liquidity_evaluation: JsonObject | None = None
+    liquidity_dataset: JsonObject | None = None
+
+
+@dataclass(frozen=True)
+class ReportOptions:
+    """Detector, mode and execution metadata for this export."""
+
+    detector: Detector
+    skip_clustering: bool = False
+    engine: str | None = None
+    images: ReportImages | None = None
+    mode: str = "emulator"
+    network: str | None = None
+
+
+def build_report(inputs: ReportInputs, options: ReportOptions) -> JsonObject:
+    """Compute a report from the loaded snapshot without file access or changing either analyzer’s records."""
+    coinjoin_type, min_input_count = options.detector.coinjoin_type, options.detector.min_input_count
+    transactions = compare_transactions(inputs.coinjoin_analysis, inputs.blocksci_records, options.detector)
 
     independent_emulator_labels = bool(
-        emulator_data and (emulator_data.get("label_provenance") or {}).get("independent")
+        inputs.emulator_data and (inputs.emulator_data.get("label_provenance") or {}).get("independent")
     )
     detector_evaluations = (
         {
-            "blocksci": build_detection_confusion_matrix(emulator_data, blocksci_records),
-            "coinjoin_analysis": build_detection_confusion_matrix(emulator_data, coinjoin_analysis),
+            "blocksci": build_detection_confusion_matrix(inputs.emulator_data, inputs.blocksci_records),
+            "coinjoin_analysis": build_detection_confusion_matrix(inputs.emulator_data, inputs.coinjoin_analysis),
         }
         if independent_emulator_labels
         else None
     )
-    dumplings = dumplings_detected(dumplings_detection, coinjoin_type)
+    dumplings = dumplings_detected(inputs.dumplings_detection, coinjoin_type)
     if detector_evaluations is not None and dumplings is not None:
         detector_evaluations["dumplings"] = build_detection_confusion_matrix(
-            emulator_data, dict.fromkeys(dumplings, True)
+            inputs.emulator_data, dict.fromkeys(dumplings, True)
         )
-    if detector_evaluations is not None and subset_matching is not None:
+    if detector_evaluations is not None and inputs.subset_matching is not None:
         detector_evaluations["blocksci_subset_matching"] = build_detection_confusion_matrix(
-            emulator_data, subset_matching["records"]
+            inputs.emulator_data, inputs.subset_matching["records"]
         )
     summary = build_summary(
         transactions,
-        coinjoin_analysis,
-        blocksci_records,
+        inputs.coinjoin_analysis,
+        inputs.blocksci_records,
         coinjoin_type,
-        scenario,
-        emulator_data,
-        coinjoin_mappings,
+        inputs.scenario,
+        inputs.emulator_data,
+        inputs.coinjoin_mappings,
     )
     divergences = build_divergences(transactions)
     summary["divergence_counts"] = {name: len(items) for name, items in divergences.items()}
     run_manifest = build_run_manifest(
-        run_dir,
-        scenario,
-        detector,
-        engine,
-        images,
-        image_provenance=image_provenance,
-        blocksci_analysis=blocksci_analysis,
+        inputs.source,
+        inputs.scenario,
+        options.detector,
+        options.engine,
+        options.images,
+        image_provenance=inputs.image_provenance,
     )
-    run_manifest["mode"] = mode
-    run_manifest["network"] = network
-    run_manifest["independent_emulator_labels"] = independent_emulator_labels if mode == "emulator" else None
-    run_manifest["skip_clustering"] = skip_clustering
-    apply_mapping_provenance(run_manifest, coinjoin_mappings)
+    run_manifest["mode"] = options.mode
+    run_manifest["network"] = options.network
+    run_manifest["independent_emulator_labels"] = independent_emulator_labels if options.mode == "emulator" else None
+    run_manifest["skip_clustering"] = options.skip_clustering
+    apply_mapping_provenance(run_manifest, inputs.coinjoin_mappings)
     completion = None
-    warnings = build_warnings(mode, coinjoin_type, min_input_count, blocksci_records, emulator_data)
-    if mode == "emulator":
+    warnings = build_warnings(
+        options.mode, coinjoin_type, min_input_count, inputs.blocksci_records, inputs.emulator_data
+    )
+    if options.mode == "emulator":
         observed = summary.get("emulator_data_coinjoins") if independent_emulator_labels else None
-        completion = scenario_completion(run_dir, scenario, observed)
+        completion = scenario_completion(inputs.scenario, observed, inputs.early_end)
         if completion and completion["complete"] is False:
             warnings.append(
                 {
@@ -338,44 +355,46 @@ def build_report(
     return {
         "schema_version": SCHEMA_VERSION,
         "run": {
-            "id": run_dir.name,
-            "started_at": parse_run_started_at(run_dir.name),
-            "scenario_name": scenario.get("name") if scenario else None,
+            "id": inputs.source.run_id,
+            "started_at": parse_run_started_at(inputs.source.run_id),
+            "scenario_name": inputs.scenario.get("name") if inputs.scenario else None,
             "coinjoin_type": coinjoin_type,
             "blocksci_min_input_count": min_input_count,
-            "scenario_sha256": scenario.get("sha256") if scenario else None,
-            "mode": mode,
-            "network": network,
+            "scenario_sha256": inputs.scenario.get("sha256") if inputs.scenario else None,
+            "mode": options.mode,
+            "network": options.network,
         },
         "run_manifest": run_manifest,
-        "run_manifest_comparison": compare_run_manifests(previous_run_manifest, run_manifest),
+        "run_manifest_comparison": compare_run_manifests(inputs.previous_run_manifest, run_manifest),
         "warnings": warnings,
-        "integration_diagnostics": integration_diagnostics,
-        "scenario": scenario,
+        "integration_diagnostics": inputs.integration_diagnostics,
+        "scenario": inputs.scenario,
         "scenario_completion": completion,
         "emulator_data": {
-            "schema_version": emulator_data.get("schema_version"),
-            "summary": emulator_data.get("summary"),
-            "label_provenance": emulator_data.get("label_provenance"),
+            "schema_version": inputs.emulator_data.get("schema_version"),
+            "summary": inputs.emulator_data.get("summary"),
+            "label_provenance": inputs.emulator_data.get("label_provenance"),
         }
-        if emulator_data
+        if inputs.emulator_data
         else None,
         "detector_evaluations": detector_evaluations,
-        "evaluation_scope": evaluation_scope(mode, independent_emulator_labels),
+        "evaluation_scope": evaluation_scope(options.mode, independent_emulator_labels),
         "clustering_evaluation": evaluate_cluster_assignments(
-            emulator_data,
-            predicted_address_clusters,
-            unavailable_reason=cluster_export_error,
+            inputs.emulator_data,
+            inputs.predicted_address_clusters,
+            unavailable_reason=inputs.cluster_export_error,
         ),
         "blocksci_subset_matching": build_subset_matching_comparison(
-            subset_matching, coinjoin_analysis, blocksci_records, detector
+            inputs.subset_matching, inputs.coinjoin_analysis, inputs.blocksci_records, options.detector
         ),
-        "coinjoin_mappings": coinjoin_mappings,
-        "dumplings": build_dumplings_comparison(dumplings_detection, coinjoin_type, blocksci_records),
+        "coinjoin_mappings": inputs.coinjoin_mappings,
+        "dumplings": build_dumplings_comparison(inputs.dumplings_detection, coinjoin_type, inputs.blocksci_records),
         # External mode only: the BlockSci scan window and where the baseline sits in it.
-        "coverage": coverage,
-        "baseline_filter": baseline_filter if baseline_filter is not None else baseline_filter_summary([], set(), []),
-        "liquidity_evaluation": liquidity_evaluation,
+        "coverage": inputs.coverage,
+        "baseline_filter": inputs.baseline_filter
+        if inputs.baseline_filter is not None
+        else baseline_filter_summary([], set(), []),
+        "liquidity_evaluation": inputs.liquidity_evaluation,
         "summary": summary,
         "divergences": divergences,
         "transactions": transactions,

@@ -3,21 +3,20 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, fields
+from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from exporters.verify_chain import is_block_hash
 
-from .configuration import config_value, option_specs
+from .configuration import Experiment, config_value, option_specs
 from .execution.planned_quota import planned_quota_annotation
 from .execution.pbs.defaults import MAINNET_SYNC_RESOURCES
 from .execution.pbs.validation import SHARED_STORAGE_ROOTS, kept_between_jobs, multijob_location
-from .execution.stages import runs_unified_report
 from .run_ids import is_valid_run_id, RUN_ID_RULE
 
 if TYPE_CHECKING:
-    from .configuration import PipelineConfiguration, PBSResourceConfiguration
+    from .configuration import PBSResourceConfiguration, PipelineConfiguration, StageConfiguration
 
 # Analyses that may read the index of another run (blocksci.cache_source_run_id) without writing to it.
 READ_ONLY_ANALYSES = frozenset({"script", "external", "notebook"})
@@ -33,18 +32,18 @@ INDEX_STATE_TASKS = ("parse", "update", "backup")
 KUBERNETES_LABEL_VALUE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?")
 
 
-def _supplied(config: PipelineConfiguration, path: str, value: object) -> bool:
+def _supplied(config: Experiment, path: str, value: object) -> bool:
     """Explicit false/null is inactive; zero and empty strings remain supplied."""
     return path in config.provided and value is not None and value is not False and value != ()
 
 
-def _resources_supplied(config: PipelineConfiguration, stage: str, resources: PBSResourceConfiguration) -> bool:
+def _resources_supplied(config: Experiment, stage: str, resources: PBSResourceConfiguration) -> bool:
     return any(
         _supplied(config, f"pbs.{stage}.{item.name}", getattr(resources, item.name)) for item in fields(resources)
     )
 
 
-def _persistent_index_errors(config: PipelineConfiguration) -> list[str]:
+def _persistent_index_errors(config: Experiment) -> list[str]:
     """Rules for a BlockSci index kept in a directory shared by jobs instead of the S3 cache."""
     errors: list[str] = []
     blocksci = config.blocksci
@@ -125,8 +124,9 @@ def _persistent_index_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def cross_option_errors(config: PipelineConfiguration) -> list[str]:
+def cross_option_errors(settings: PipelineConfiguration) -> list[str]:
     """Return every violated rule in order, naming each setting by its YAML path."""
+    config, launch = settings.experiment, settings.launch
     if config.action == "mainnet-sync":
         from .execution.mainnet_sync_rules import configuration_errors
 
@@ -142,10 +142,22 @@ def cross_option_errors(config: PipelineConfiguration) -> list[str]:
         errors = [f"mainnet, {groups} settings require action: mainnet-sync"]
     else:
         errors = _action_errors(config)
+    if launch.detach and config.action not in ("full-run", "compare-versions"):
+        errors.append("detach applies only to full-run and compare-versions")
+    if launch.drive and config.action != "full-run":
+        errors.append("drive applies only to full-run")
+    if launch.resume_run and config.action != "full-run":
+        errors.append("resume_run is not supported for " + config.action)
+    if launch.drive and launch.detach:
+        errors.append("drive and detach exclude each other: a run is driven in this process or by the job it is handed to")
+    if launch.drive and launch.resume_run:
+        errors.append("drive and resume_run exclude each other")
+    if launch.resume_run and not config.run_id:
+        errors.append("resume_run requires the run_id of the run to continue")
     return errors + _general_errors(config)
 
 
-def _general_errors(config: PipelineConfiguration) -> list[str]:
+def _general_errors(config: Experiment) -> list[str]:
     """Rules that hold for every action, mainnet-sync included."""
     errors: list[str] = []
     for key, run_id in (
@@ -155,7 +167,7 @@ def _general_errors(config: PipelineConfiguration) -> list[str]:
     ):
         if run_id is not None and not is_valid_run_id(run_id):
             errors.append(f"{key} {RUN_ID_RULE}")
-    for path, item in option_specs():
+    for path, item in option_specs(Experiment):
         permitted = item.metadata.get("actions")
         if permitted and path in config.provided and config.action not in permitted:
             value = config_value(config, path)
@@ -166,35 +178,11 @@ def _general_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-@dataclass(frozen=True)
-class _PbsStages:
-    """The PBS stages a configuration requests explicitly."""
-
-    analysis: bool
-    blocksci: bool
-    mappings: bool
-    dumplings: bool
-
-    @classmethod
-    def requested(cls, config: PipelineConfiguration) -> _PbsStages:
-        stages = config.stages
-        return cls(
-            analysis=_supplied(config, "stages.analysis", stages.analysis),
-            blocksci=_supplied(config, "stages.blocksci", stages.blocksci),
-            mappings=_supplied(config, "stages.mappings", stages.mappings),
-            dumplings=_supplied(config, "stages.dumplings", stages.dumplings),
-        )
-
-    @property
-    def blocksci_alone(self) -> bool:
-        return self.blocksci and not self.analysis
-
-
-def _action_errors(config: PipelineConfiguration) -> list[str]:
+def _action_errors(config: Experiment) -> list[str]:
     """Rules of the emulation and analysis actions (everything except mainnet-sync)."""
     from .execution.coinjoin_tools import option_errors
 
-    stages = _PbsStages.requested(config)
+    stages = config.requested_stages
     return [
         *option_errors(config),
         *_pbs_stage_errors(config, stages),
@@ -209,28 +197,23 @@ def _action_errors(config: PipelineConfiguration) -> list[str]:
     ]
 
 
-def _pbs_stage_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
+def _pbs_stage_errors(config: Experiment, stages: StageConfiguration) -> list[str]:
     errors: list[str] = []
-    for key, enabled in (
-        ("stages.analysis", stages.analysis),
-        ("stages.blocksci", stages.blocksci),
-        ("stages.mappings", stages.mappings),
-        ("stages.dumplings", stages.dumplings),
+    for stage, resources, enabled in (
+        ("analysis", config.pbs.analysis, stages.analysis),
+        ("blocksci", config.pbs.blocksci, stages.blocksci),
+        ("mappings", config.pbs.mappings, stages.mappings),
+        ("dumplings", config.pbs.dumplings, stages.dumplings),
     ):
+        key = f"stages.{stage}"
         if enabled and config.action not in ("full-run", "pbs-from-s3"):
             errors.append(f"{key} is supported only by full-run, pbs-from-s3")
-    for stage, resources, enabled, key in (
-        ("analysis", config.pbs.analysis, stages.analysis, "stages.analysis"),
-        ("blocksci", config.pbs.blocksci, stages.blocksci, "stages.blocksci"),
-        ("mappings", config.pbs.mappings, stages.mappings, "stages.mappings"),
-        ("dumplings", config.pbs.dumplings, stages.dumplings, "stages.dumplings"),
-    ):
         if _resources_supplied(config, stage, resources) and not enabled:
             errors.append(f"{stage}-specific PBS resources require {key}")
     return errors
 
 
-def _blocksci_task_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
+def _blocksci_task_errors(config: Experiment, stages: StageConfiguration) -> list[str]:
     """Which action, workflow and PBS stages each BlockSci task runs with."""
     errors: list[str] = []
     action = config.action
@@ -276,7 +259,7 @@ def _blocksci_task_errors(config: PipelineConfiguration, stages: _PbsStages) -> 
     return errors
 
 
-def _cache_source_errors(config: PipelineConfiguration) -> list[str]:
+def _cache_source_errors(config: Experiment) -> list[str]:
     """Rules for reading the index of another run (blocksci.cache_source_run_id)."""
     errors: list[str] = []
     blocksci = config.blocksci
@@ -303,7 +286,7 @@ def _cache_source_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _dumplings_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
+def _dumplings_errors(config: Experiment, stages: StageConfiguration) -> list[str]:
     errors: list[str] = []
     if config.explorer_source and not config.explorer_uri:
         errors.append("explorer_source requires explorer_uri")
@@ -318,7 +301,7 @@ def _dumplings_errors(config: PipelineConfiguration, stages: _PbsStages) -> list
     return errors
 
 
-def _height_errors(config: PipelineConfiguration) -> list[str]:
+def _height_errors(config: Experiment) -> list[str]:
     errors: list[str] = []
     blocksci = config.blocksci
     pin_height, scan_start, scan_end = blocksci.pin_height, blocksci.scan_start_height, blocksci.scan_end_height
@@ -337,7 +320,7 @@ def _height_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _blocksci_source_errors(config: PipelineConfiguration) -> list[str]:
+def _blocksci_source_errors(config: Experiment) -> list[str]:
     """Rules for parsing or updating an index from an external Bitcoin or BlockSci source."""
     errors: list[str] = []
     blocksci = config.blocksci
@@ -380,7 +363,7 @@ def _blocksci_source_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _missing_s3_options(config: PipelineConfiguration) -> list[str]:
+def _missing_s3_options(config: Experiment) -> list[str]:
     """YAML keys of the S3 settings an S3 run lacks, in their documented order.
 
     ``artifacts.secret_name`` is optional: without it the emulation gets a temporary Secret.
@@ -396,7 +379,7 @@ def _missing_s3_options(config: PipelineConfiguration) -> list[str]:
     return [key for key, value in required if not value]
 
 
-def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
+def _run_errors(config: Experiment, stages: StageConfiguration) -> list[str]:
     errors: list[str] = []
     action = config.action
     if action == "pbs-from-s3":
@@ -406,13 +389,7 @@ def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     if (
         action in ("full-run", "pbs-from-s3")
         and _resources_supplied(config, "unified_report", config.pbs.unified_report)
-        and not runs_unified_report(
-            action=action,
-            analysis_pbs=stages.analysis,
-            blocksci_pbs=stages.blocksci,
-            blocksci_operation=config.blocksci.operation,
-            dumplings_pbs=stages.dumplings,
-        )
+        and not stages.runs_unified_report(action, config.blocksci.operation)
     ):
         errors.append(
             "unified-report PBS resource overrides require a unified-report job: "
@@ -443,15 +420,8 @@ def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
         errors.append("kubernetes.owner must be a Kubernetes label value: 1-63 letters, digits, '-', '_' or '.'")
     if config.emulation_retries and not emulation:
         errors.append("emulation_retries applies only to the emulation Job (full-run, emulate)")
-    for name in ("detach", "drive"):
-        if getattr(config, name) and action != "full-run":
-            errors.append(f"{name} applies only to full-run")
-    if config.drive and config.detach:
-        errors.append("drive and detach exclude each other: a run is driven in this process or by the job it is handed to")
     if _supplied(config, "pbs.conductor.queue", config.pbs.conductor.queue) and action != "full-run":
         errors.append("pbs.conductor applies only to full-run")
-    if config.resume_run and not _supplied(config, "run_id", config.run_id):
-        errors.append("resume_run requires the run_id of the run to continue")
     if action == "full-run":
         if config.blocksci.workflow == "cached":
             errors.append("full-run cannot reuse a cache before emulation; use blocksci.workflow reusable")
@@ -462,7 +432,7 @@ def _run_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
     return errors
 
 
-def _remaining_errors(config: PipelineConfiguration, stages: _PbsStages) -> list[str]:
+def _remaining_errors(config: Experiment, stages: StageConfiguration) -> list[str]:
     errors: list[str] = []
     blocksci = config.blocksci
     if blocksci.script is not None and not Path(blocksci.script).expanduser().is_file():

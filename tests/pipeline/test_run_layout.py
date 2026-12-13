@@ -64,7 +64,7 @@ def test_in_cluster_preflight_checks_every_required_exporter():
                     "artifacts.endpoint_url": "https://s3.example",
                     "artifacts.secret_name": "coinjoin-s3",
                 }
-            ),
+            ).experiment,
             "{}",
         )
     )

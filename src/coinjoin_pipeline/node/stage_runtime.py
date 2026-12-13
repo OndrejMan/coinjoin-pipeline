@@ -13,14 +13,12 @@ upload turns success into that upload's status.
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
 from exporters.artifact_paths import LOGS_DIR, PBS_MARKER_DIR
@@ -31,40 +29,56 @@ from coinjoin_pipeline.node import blocksci_jobs
 from coinjoin_pipeline.node.stage import Stage, StageFailure, with_job_log
 from coinjoin_pipeline.node.stage_settings import StageSettings
 
-def dumplings(stage: Stage) -> None:
-    """Shipped only with this job (renderers.DUMPLINGS_JOBS), so every other job stays smaller."""
-    from coinjoin_pipeline.node import dumplings_jobs
 
-    dumplings_jobs.dumplings(stage)
+def run_job(stage: Stage) -> None:
+    """Optional workers ship only with the jobs that use them. Keep those imports local."""
+    job = stage.settings["job"]
+    if job == "blocksci-parse":
+        blocksci_jobs.blocksci_parse(stage)
+    elif job == "blocksci-update":
+        blocksci_jobs.blocksci_update(stage)
+    elif job == "blocksci-analysis":
+        blocksci_analysis_jobs.blocksci_analysis(stage)
+    elif job == "blocksci-backup":
+        blocksci_jobs.blocksci_backup(stage)
+    elif job == "blocksci":
+        blocksci_jobs.blocksci(stage)
+    elif job == "coinjoin-mappings":
+        analyzer_jobs.coinjoin_mappings(stage)
+    elif job == "unified-report":
+        analyzer_jobs.unified_report(stage)
+    elif job == "coinjoin-analysis":
+        analyzer_jobs.coinjoin_analysis(stage)
+    elif job == "coinjoin-tools":
+        analyzer_jobs.coinjoin_tools(stage)
+    elif job == "dumplings-baseline":
+        analyzer_jobs.dumplings_baseline(stage)
+    elif job == "dumplings":
+        from coinjoin_pipeline.node import dumplings_jobs
 
+        dumplings_jobs.dumplings(stage)
+    elif job == "version-scan":
+        from coinjoin_pipeline.node import version_scan
 
-def version_job(module: str, name: str) -> Callable[[Stage], None]:
-    """A job of a version comparison; only they ship these modules (renderers.VERSION_JOBS, VERSION_SCAN)."""
+        version_scan.chain_scan(stage)
+    elif job == "version-coinjoin-analysis":
+        from coinjoin_pipeline.node.version_jobs import coinjoin_analysis
 
-    def run_version_job(stage: Stage) -> None:
-        getattr(importlib.import_module(f"coinjoin_pipeline.node.{module}"), name)(stage)
+        coinjoin_analysis(stage)
+    elif job == "version-rows":
+        from coinjoin_pipeline.node.version_jobs import version_rows
 
-    return run_version_job
+        version_rows(stage)
+    elif job == "version-blocksci-rows":
+        from coinjoin_pipeline.node.version_jobs import blocksci_rows
 
+        blocksci_rows(stage)
+    elif job == "version-comparison":
+        from coinjoin_pipeline.node.version_jobs import version_comparison
 
-JOBS: dict[str, Callable[[Stage], None]] = {
-    "blocksci-parse": blocksci_jobs.blocksci_parse,
-    "blocksci-update": blocksci_jobs.blocksci_update,
-    "blocksci-analysis": blocksci_analysis_jobs.blocksci_analysis,
-    "blocksci-backup": blocksci_jobs.blocksci_backup,
-    "blocksci": blocksci_jobs.blocksci,
-    "coinjoin-mappings": analyzer_jobs.coinjoin_mappings,
-    "dumplings": dumplings,
-    "unified-report": analyzer_jobs.unified_report,
-    "coinjoin-analysis": analyzer_jobs.coinjoin_analysis,
-    "coinjoin-tools": analyzer_jobs.coinjoin_tools,
-    "dumplings-baseline": analyzer_jobs.dumplings_baseline,
-    "version-coinjoin-analysis": version_job("version_jobs", "coinjoin_analysis"),
-    "version-rows": version_job("version_jobs", "version_rows"),
-    "version-blocksci-rows": version_job("version_jobs", "blocksci_rows"),
-    "version-comparison": version_job("version_jobs", "version_comparison"),
-    "version-scan": version_job("version_scan", "chain_scan"),
-}
+        version_comparison(stage)
+    else:
+        raise StageFailure(f"Unknown PBS job {job!r}")
 
 
 def clean_scratch(scratch: Path) -> None:
@@ -96,7 +110,7 @@ def run(stage: Stage) -> int:
             raise StageFailure("s5cmd is required")
         for directory in (stage.work / PBS_MARKER_DIR, stage.work / LOGS_DIR):
             directory.mkdir(parents=True, exist_ok=True)
-        JOBS[stage.settings["job"]](stage)
+        run_job(stage)
     except subprocess.CalledProcessError as error:
         print(f"[{stage.name}] {error}", file=sys.stderr)
         return error.returncode or 1

@@ -3,7 +3,7 @@
 Dumplings reads every block and its undo data from Bitcoin Core, and the synchronization keeps
 Core pruned. The job rebuilds the whole chain once on its own scratch, from the Core checkpoint
 and the block archive in S3, and lets all versions scan it at the same time. It uses the Core
-side of the mainnet synchronization's worker (``mainnet_worker``, ``mainnet_jobs``) over a
+side of the mainnet synchronization's worker (``mainnet_worker``, ``mainnet_restore``) over a
 dataset of its own, so neither the synchronization's working data nor its backups change.
 
 Standard library only and Python 3.8 syntax, like every module a job ships.
@@ -23,8 +23,10 @@ from typing import cast
 
 from exporters.artifact_paths import STAGED_EXPORTERS_DIR, VERSION_ROWS_DIR
 
-from coinjoin_pipeline.node.mainnet_jobs import memory_mb, restore_archived_blocks, restore_core_checkpoint
-from coinjoin_pipeline.node.mainnet_worker import SCANNER_LISTS, Settings, Worker, is_count, read_json, scanner_hashes
+from coinjoin_pipeline.node.mainnet_memory import memory_mb
+from coinjoin_pipeline.node.mainnet_restore import restore_archived_blocks, restore_core_checkpoint
+from coinjoin_pipeline.node.mainnet_dumplings import SCANNER_LISTS, scanner_hashes
+from coinjoin_pipeline.node.mainnet_worker import Settings, Worker, is_count, read_json
 from coinjoin_pipeline.node.stage import Stage, StageFailure
 from coinjoin_pipeline.node.stage_settings import ScannedVersion, VersionScanSettings
 

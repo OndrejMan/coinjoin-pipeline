@@ -293,4 +293,4 @@ def test_implicit_index_workflow(name, expected):
     data = VALID[name]
     values = {key: value for key, value in data["blocksci"].items() if key != "workflow"}
     config = resolve_configuration(PipelineConfiguration.from_mapping({**data, "blocksci": values}))
-    assert config.blocksci.workflow == expected
+    assert config.experiment.blocksci.workflow == expected

@@ -3,21 +3,17 @@
 import json
 
 from coinjoin_pipeline import run_layout
+from coinjoin_pipeline.configuration import Experiment, StageConfiguration
+from coinjoin_pipeline.execution.plan import full_run_stages
 from coinjoin_pipeline.execution.mainnet_sync import SYNC_STAGES
-from coinjoin_pipeline.execution.stages import full_run_plan, version_comparison_plan
+from coinjoin_pipeline.execution.stages import version_comparison_stages
 from coinjoin_pipeline.run_ids import is_valid_run_id
 from coinjoin_pipeline.storage.s3 import stage_marker_uri, upload_marker_uri
 
 
 def test_every_stage_of_the_layout_is_a_real_stage() -> None:
-    plan = full_run_plan(
-        analysis_pbs=True,
-        blocksci_pbs=True,
-        mappings_pbs=False,
-        blocksci_workflow="combined",
-        blocksci_operation="analyze",
-    )
-    stages = {stage.name for stage in (*plan.stages, *version_comparison_plan([]).stages)}
+    logical = full_run_stages(Experiment(stages=StageConfiguration(analysis=True, blocksci=True)))
+    stages = {stage.name for stage in (*logical, *version_comparison_stages([]))}
     stages |= {f"mainnet-{stage}" for stage in SYNC_STAGES}
     layout = run_layout.run_layout()
 

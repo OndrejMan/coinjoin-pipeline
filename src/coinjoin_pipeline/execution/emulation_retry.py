@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from exporters.artifact_paths import EMULATION_ATTEMPTS_DIR, RUN_MANIFEST
 
-from coinjoin_pipeline.configuration import PipelineConfiguration, required
+from coinjoin_pipeline.configuration import Experiment, required
 from coinjoin_pipeline.execution.kubernetes import (
     delete_emulation_run_resources,
     resolve_kubeconfig,
@@ -67,7 +67,7 @@ def archive_failed_attempt(access: S3Access, run_prefix: str, attempt: int) -> N
     print(f"[full-run] Moved the artifacts of emulation attempt {attempt} to {destination}/")
 
 
-def prepare_emulation_retry(args: PipelineConfiguration, run_prefix: str, access: S3Access, failed_attempt: int) -> None:
+def prepare_emulation_retry(args: Experiment, run_prefix: str, access: S3Access, failed_attempt: int) -> None:
     """Clear the failed attempt's Kubernetes objects and archive its artifacts for the next one."""
     kubeconfig_path = resolve_kubeconfig(args.kubernetes.kubeconfig)
     run_id = required(args.run_id, "run_id")

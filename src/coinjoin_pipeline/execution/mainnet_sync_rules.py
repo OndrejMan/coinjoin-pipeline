@@ -12,7 +12,7 @@ from .pbs.validation import PBSError, require_safe_image, require_safe_pbs_resou
 from .pbs_settings import stage_pbs_resources
 
 if TYPE_CHECKING:
-    from coinjoin_pipeline.configuration import PipelineConfiguration
+    from coinjoin_pipeline.configuration import Experiment
 
 # Each job depends on the previous one.
 SYNC_STAGES = tuple(MAINNET_SYNC_RESOURCES)
@@ -24,8 +24,6 @@ MAINNET_SYNC_OPTIONS = frozenset(
     {
         "action",
         "run_id",
-        "runs_root",
-        "dry_run",
         "run_timezone",
         "images.blocksci",
         "images.version",
@@ -52,7 +50,7 @@ EXPLORER_OPTIONS = frozenset(
 )
 
 
-def configuration_errors(config: PipelineConfiguration) -> list[str]:
+def configuration_errors(config: Experiment) -> list[str]:
     errors: list[str] = []
     stage_groups = tuple(f"pbs.{stage}." for stage in SYNC_STAGES)
     explorer = config.mainnet.explorer_run_id is not None
@@ -80,7 +78,7 @@ def configuration_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _explorer_errors(config: PipelineConfiguration) -> list[str]:
+def _explorer_errors(config: Experiment) -> list[str]:
     """The Explorer baseline writes its markers under artifacts.uri and its data under explorer_uri."""
     run_id = config.mainnet.explorer_run_id
     if run_id is None:
@@ -104,7 +102,7 @@ def _failure(check: Callable[..., object], *values: object) -> list[str]:
     return []
 
 
-def _location_errors(config: PipelineConfiguration) -> list[str]:
+def _location_errors(config: Experiment) -> list[str]:
     """The run ID, the S3 prefixes and the credentials the jobs read them with."""
     errors: list[str] = []
     mainnet = config.mainnet
@@ -136,7 +134,7 @@ def _location_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _working_directory_errors(config: PipelineConfiguration) -> list[str]:
+def _working_directory_errors(config: Experiment) -> list[str]:
     """The Core and index directories share one multijob scratch but must not overlap."""
     root, index = config.mainnet.root, config.blocksci.index_dir
     if not root or not index:
@@ -158,5 +156,5 @@ def _working_directory_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def resources(config: PipelineConfiguration, stage: str) -> PBSResources:
+def resources(config: Experiment, stage: str) -> PBSResources:
     return stage_pbs_resources(config, stage, default=MAINNET_SYNC_RESOURCES[stage])

@@ -120,15 +120,18 @@ class SubmitOnlyActionsTest(unittest.TestCase):
         from coinjoin_pipeline.configuration import PipelineConfiguration
         from coinjoin_pipeline.execution import orchestrator
 
-        config = PipelineConfiguration(action=action, runs_root="/tmp/runs", run_id="run-1")
+        from coinjoin_pipeline.context import RunContext
+        from coinjoin_pipeline.context import resolve_run_images
+
+        config = PipelineConfiguration.from_mapping({"action": action, "runs_root": "/tmp/runs", "run_id": "run-1"})
+        config, images = resolve_run_images(config)
         with (
-            mock.patch.object(orchestrator, "acquire_lock"),
             mock.patch.object(
                 orchestrator, "kerberos_ticket_renewal", side_effect=AssertionError("renewal")
             ) as renewal,
             mock.patch(target),
         ):
-            orchestrator.run_configuration(config)
+            orchestrator.run_configuration(RunContext(config, images, None))
         return renewal
 
     def test_pbs_from_s3_needs_no_renewable_ticket(self):

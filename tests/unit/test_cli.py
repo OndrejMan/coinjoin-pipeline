@@ -40,9 +40,9 @@ def test_executes_typed_configuration_in_process(tmp_path):
 
     def execute(context):
         observed.append(context)
-        assert context.config.run_id == "run-a"
-        assert context.config.engine == "joinmarket"
-        assert context.config.coinjoin_type == "joinmarket"
+        assert context.config.experiment.run_id == "run-a"
+        assert context.config.experiment.engine == "joinmarket"
+        assert context.config.experiment.coinjoin_type == "joinmarket"
 
     argv = run_argv(
         tmp_path,
@@ -165,7 +165,7 @@ def test_dry_run_does_not_overwrite_manifest_or_preflight_runtime(tmp_path):
             == 0
         )
     doctor.assert_not_called()
-    assert execute.call_args.args[0].config.dry_run
+    assert execute.call_args.args[0].config.launch.dry_run
     assert manifest.read_text() == '{"evidence": true}'
     assert not (tmp_path / ".notebooks").exists()
 
@@ -195,6 +195,7 @@ def test_resume_keeps_the_original_launch_record(tmp_path):
     manifest = recorded_run(tmp_path)
     with (
         mock.patch.object(cli, "doctor_check", return_value=[]),
+        mock.patch("coinjoin_pipeline.execution.conductor.prepare_resume", side_effect=lambda context: context),
         mock.patch.object(cli, "execute") as execute,
     ):
         assert cli.main(run_argv(tmp_path, S3_FULL_RUN, "--runs-root", str(tmp_path), "--resume-run")) == 0
@@ -242,7 +243,7 @@ def test_s3_run_uploads_its_record_when_staged_and_when_finished(tmp_path):
     with (
         mock.patch.object(cli, "doctor_check", return_value=[]),
         mock.patch.object(
-            cli, "execute", side_effect=lambda context: run_manifest.publish_run_manifest(context.config)
+            cli, "execute", side_effect=lambda context: context.publication.publish(context.config)
         ),
         mock.patch.object(run_manifest, "upload_s3_file", side_effect=upload),
     ):
@@ -257,8 +258,8 @@ def test_the_job_driving_a_run_records_the_runs_outcome_instead_of_its_own_recor
     with (
         mock.patch.object(cli, "doctor_check", return_value=[]),
         mock.patch.object(cli, "execute", side_effect=RuntimeError("the emulation failed")),
-        mock.patch.object(run_manifest, "record_run_outcome") as outcome,
-        mock.patch.object(run_manifest, "republish_run_manifests") as republish,
+        mock.patch.object(cli, "record_run_outcome") as outcome,
+        mock.patch.object(run_manifest.ManifestPublication, "republish") as republish,
     ):
         code = cli.main(run_argv(tmp_path, S3_FULL_RUN, "--runs-root", str(tmp_path), "--drive"))
     assert code == cli.EXIT_FAILURE
@@ -350,8 +351,8 @@ def test_images_resolve_once_before_pbs_rendering():
         }
     )
     context = RunContext.prepare(config)
-    assert context.config.images.blocksci == "registry/blocksci:chosen"
-    assert context.config.images.coinjoin_analysis.endswith(":stable")
+    assert context.config.experiment.images.blocksci == "registry/blocksci:chosen"
+    assert context.config.experiment.images.coinjoin_analysis.endswith(":stable")
 
 
 def test_an_analyzer_image_takes_a_singularity_reference_and_the_emulator_does_not():
@@ -359,7 +360,7 @@ def test_an_analyzer_image_takes_a_singularity_reference_and_the_emulator_does_n
     context = RunContext.prepare(
         PipelineConfiguration.from_paths({**settings, "images.blocksci": "docker-archive:/storage/blocksci.tar"})
     )
-    assert context.config.images.blocksci == "docker-archive:/storage/blocksci.tar"
+    assert context.config.experiment.images.blocksci == "docker-archive:/storage/blocksci.tar"
     # The emulator runs on Kubernetes, which pulls only from a registry.
     with pytest.raises(ValueError, match="invalid container image reference"):
         RunContext.prepare(
@@ -414,7 +415,7 @@ def test_manifest_redacts_secrets():
 def test_run_id_is_safe_and_bounded(tmp_path):
     scenario = tmp_path / "scenario.json"
     scenario.write_text(json.dumps({"name": "Příliš žluťoučký " * 20}))
-    value = run_id_for(PipelineConfiguration.from_paths({"action": "emulate", "scenario": str(scenario)}))
+    value = run_id_for(PipelineConfiguration.from_paths({"action": "emulate", "scenario": str(scenario)}).experiment)
     assert validate_run_id(value) == value
     assert len(value) <= 63
     # Seconds keep two launches within one minute apart.
@@ -428,7 +429,7 @@ def test_yaml_keys_have_one_spelling() -> None:
         {"action": "pbs-from-s3", "stages.analysis": True, "stages.blocksci": True, "stages.mappings": True}
     )
 
-    assert (config.stages.analysis, config.stages.blocksci, config.stages.mappings) == (True, True, True)
+    assert (config.experiment.stages.analysis, config.experiment.stages.blocksci, config.experiment.stages.mappings) == (True, True, True)
     for removed in ({"stages": {"analysisPbs": True}}, {"analysis_pbs": True}, {"blocksci": {"blocksciScript": "x"}}):
         with pytest.raises(ConfigurationError):
             PipelineConfiguration.from_mapping(removed)
@@ -467,9 +468,9 @@ def test_image_registry_moves_every_default_image_but_not_explicit_ones(monkeypa
         }
     )
     context = RunContext.prepare(config)
-    assert context.config.images.emulator == "ghcr.io/someone/emulator-manager:latest"
-    assert context.config.images.coinjoin_analysis == "ghcr.io/someone/coinjoin-analysis:latest"
-    assert context.config.images.blocksci == "registry/blocksci:chosen"
+    assert context.config.experiment.images.emulator == "ghcr.io/someone/emulator-manager:latest"
+    assert context.config.experiment.images.coinjoin_analysis == "ghcr.io/someone/coinjoin-analysis:latest"
+    assert context.config.experiment.images.blocksci == "registry/blocksci:chosen"
 
 
 def test_image_registry_falls_back_to_the_environment_then_the_project(monkeypatch):
@@ -479,3 +480,55 @@ def test_image_registry_falls_back_to_the_environment_then_the_project(monkeypat
     assert resolve_images(None, {}).sake == "ghcr.io/ondrejman/coinjoin-mappings-sake:latest"
     with pytest.raises(ValueError):
         resolve_images(None, {}, registry="Bad Registry")
+
+def test_manifest_ownership_is_local_and_locks_cover_both_writes(tmp_path, monkeypatch):
+    from coinjoin_pipeline.execution import run_manifest
+
+    sent = []
+    original = cli.store_host_manifest
+
+    def store(path, manifest):
+        with (path.parent / ".pipeline.lock").open("a") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        original(path, manifest)
+
+    def upload(_access, source, _uri, **_kw):
+        with (source.parent / ".pipeline.lock").open("a") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sent.append((source.parent.name, json.loads(source.read_text())["host_launcher"]["status"]))
+
+    def launch(context):
+        context.publication.publish(context.config)
+        if context.config.experiment.action == "full-run":
+            context.publication.hand_over()
+
+    monkeypatch.setattr(cli, "store_host_manifest", store)
+    monkeypatch.setattr(cli, "execute", launch)
+    monkeypatch.setattr(cli, "doctor_check", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(run_manifest, "upload_s3_file", upload)
+    for action, name, status in (("full-run", "first", "handed-over"), ("emulate", "second", "completed")):
+        settings = {**S3_FULL_RUN, "action": action, "run_id": name}
+        assert cli.main(run_argv(tmp_path, settings, "--runs-root", str(tmp_path))) == 0
+        record = json.loads((tmp_path / name / "research_manifest.json").read_text())
+        assert record["host_launcher"]["status"] == status
+        with (tmp_path / name / ".pipeline.lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert sent == [("first", "prepared"), ("second", "prepared"), ("second", "completed")]
+
+
+def test_lock_released_even_if_final_record_write_fails(tmp_path, monkeypatch):
+    original = cli.store_host_manifest
+
+    def store(path, manifest):
+        if manifest["status"] != "prepared":
+            raise OSError("no space")
+        original(path, manifest)
+
+    monkeypatch.setattr(cli, "store_host_manifest", store)
+    monkeypatch.setattr(cli, "execute", lambda _: None)
+    monkeypatch.setattr(cli, "doctor_check", lambda *_args, **_kw: [])
+    assert cli.main(run_argv(tmp_path, S3_FULL_RUN, "--runs-root", str(tmp_path))) != 0
+    with (tmp_path / "run-a/.pipeline.lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)

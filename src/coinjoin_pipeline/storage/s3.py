@@ -34,7 +34,7 @@ from coinjoin_pipeline.configuration import required
 from coinjoin_pipeline.node.s5client import FRONTEND_S5CMD_VERSION, S5Client, S5Error, no_object_found, older_s5cmd
 
 if TYPE_CHECKING:
-    from coinjoin_pipeline.configuration import PipelineConfiguration
+    from coinjoin_pipeline.configuration import Experiment
 
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -91,7 +91,7 @@ class S3Target:
         return f"{self.run_prefix}/logs/{self.run_id}" if self.state_prefix else f"{self.run_prefix}/logs"
 
     @classmethod
-    def from_args(cls, args: "PipelineConfiguration") -> "S3Target":
+    def from_args(cls, args: "Experiment") -> "S3Target":
         """Build a target after the public CLI has validated its S3 options."""
         return cls(
             artifact_uri=required(args.artifacts.uri, "artifacts.uri"),

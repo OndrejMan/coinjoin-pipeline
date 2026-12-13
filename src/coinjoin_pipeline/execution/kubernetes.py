@@ -25,7 +25,7 @@ from coinjoin_pipeline.images import resolve_uploader_image
 from coinjoin_pipeline.paths import EXECUTION_ROOT, REQUIRED_EXPORTERS
 
 if TYPE_CHECKING:
-    from coinjoin_pipeline.configuration import PipelineConfiguration
+    from coinjoin_pipeline.configuration import Experiment
 
 CONTROLLER_RESOURCE_REQUESTS = {"cpu": "250m", "memory": "512Mi"}
 CONTROLLER_RESOURCE_LIMITS = {"cpu": "1", "memory": "1Gi"}
@@ -530,7 +530,7 @@ def _text(value: int | None) -> str | None:
     return None if value is None else str(value)
 
 
-def render_emulation_resources(config: PipelineConfiguration, scenario_json: str) -> str:
+def render_emulation_resources(config: Experiment, scenario_json: str) -> str:
     """Render a kubectl-compatible JSON resource list for the in-cluster emulation of one run.
 
     Without ``artifacts.secret_name`` the Job reads the run's own Secret, named like the Job.

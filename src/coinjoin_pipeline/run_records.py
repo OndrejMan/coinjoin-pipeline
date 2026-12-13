@@ -15,19 +15,20 @@ import os
 import re
 import subprocess
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from .execution.kubernetes import RUN_ID_LABEL, EMULATION_APP_LABEL, kubectl
 from .execution.pbs.status import LEFT_SCHEDULER, PBS_COMMAND_TIMEOUT_SECONDS, job_phase
 from .execution.pbs.submission import persist_pbs_job_id, recorded_pbs_job_ids
-from .execution.probes import PROBE_RUNNING, PROBE_TERMINAL
+from .execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
 from .execution.pbs.validation import PBSError, require_safe_pbs_token
 from .configuration import KubernetesConfiguration
 from .storage.s3 import (
     ArtifactTransportError,
     S3Access,
     S3Root,
-    run_prefix_uri,
+    S3Target,
     s3_job_ids,
     s3_object_exists,
     stage_marker_uri,
@@ -168,13 +169,46 @@ def scheduler_states(user: str | None = None) -> dict[str, str] | None:
     return states
 
 
-def job_state(job_id: str, states: dict[str, str]) -> str:
-    """``queued``, ``running`` or ``finished`` for one job of a ``scheduler_states`` listing.
+@dataclass(frozen=True)
+class StageState:
+    """Independent observations. No job, an inconclusive probe and a missing marker differ."""
 
-    A job missing from the listing has left the queue; an undocumented state still holds its place there.
-    """
-    phase = job_phase(states.get(_short(job_id), LEFT_SCHEDULER))
-    return {PROBE_TERMINAL: FINISHED, PROBE_RUNNING: RUNNING}.get(phase or "", QUEUED)
+    job_id: str | None = None
+    phase: str | None = None
+    marker: str | None = None
+    raw_state: str | None = None
+
+    @classmethod
+    def from_qstat(cls, job_id: str, raw: str, marker: str | None = None) -> StageState:
+        return cls(job_id, job_phase(raw) or PROBE_UNKNOWN, marker, raw)
+
+    @property
+    def live(self) -> bool:
+        return self.phase in (PROBE_QUEUED, PROBE_RUNNING)
+
+    @property
+    def display_phase(self) -> str:
+        # Keep the status CLI convention: even an undocumented listed state holds a slot.
+        return {PROBE_TERMINAL: FINISHED, PROBE_RUNNING: RUNNING}.get(self.phase or "", QUEUED)
+
+
+@dataclass(frozen=True)
+class RunState:
+    """The observations available to this reader, without assuming the run is resumable."""
+
+    stages: dict[str, StageState]
+    emulation: str | None = None
+    upload: str | None = None
+
+    def status_entry(self, *, pbs: bool, markers: bool) -> dict[str, object]:
+        entry: dict[str, object] = {"jobIds": {name: s.job_id for name, s in self.stages.items() if s.job_id}}
+        if pbs:
+            entry["pbs"] = {name: s.display_phase for name, s in self.stages.items() if s.job_id}
+        if self.emulation is not None:
+            entry["emulation"] = self.emulation
+        if markers:
+            entry["markers"] = {"upload": self.upload, "stages": {name: s.marker for name, s in self.stages.items()}}
+        return entry
 
 
 def emulation_job_state(job: dict) -> str:
@@ -233,15 +267,24 @@ def marker_state(access: S3Access, done_uri: str, failed_uri: str) -> str | None
     return None
 
 
-def run_markers(access: S3Access, artifact_uri: str, run_id: str, stages: Iterable[str]) -> dict[str, object]:
-    """The emulation upload marker and the terminal marker of each named PBS stage."""
-    prefix = run_prefix_uri(artifact_uri, run_id)
-    return {
-        "upload": marker_state(access, upload_marker_uri(prefix, "done"), upload_marker_uri(prefix, "failed")),
-        "stages": {
-            stage: marker_state(
-                access, stage_marker_uri(prefix, stage, "done"), stage_marker_uri(prefix, stage, "failed")
-            )
-            for stage in stages
-        },
-    }
+def stage_marker(access: S3Access, prefix: str, stage: str) -> str | None:
+    return marker_state(access, stage_marker_uri(prefix, stage, "done"), stage_marker_uri(prefix, stage, "failed"))
+
+
+def observe_run(
+    jobs: dict[str, str], states: dict[str, str] | None, emulation: str | None, target: S3Target | None
+) -> RunState:
+    """Join a batched scheduler listing and optional marker reads without probing each job twice."""
+    upload = None
+    if target:
+        upload = marker_state(target.access, upload_marker_uri(target.run_prefix, "done"),
+                              upload_marker_uri(target.run_prefix, "failed"))
+    stages = {}
+    for name, job_id in jobs.items():
+        marker = stage_marker(target.access, target.run_prefix, name) if target else None
+        if states is None:
+            stages[name] = StageState(job_id, marker=marker)
+        else:
+            raw = states.get(_short(job_id), LEFT_SCHEDULER)
+            stages[name] = StageState.from_qstat(job_id, raw, marker)
+    return RunState(stages, emulation, upload)

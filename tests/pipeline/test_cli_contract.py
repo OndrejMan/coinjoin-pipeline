@@ -39,7 +39,7 @@ def test_only_launch_values_are_command_line_options(tmp_path):
     with pytest.raises(SystemExit):
         load_configuration(["run", path, "--engine", "joinmarket"])
     config = load_configuration(["run", path, "--run-id", "old", "--run-id", "new", "--dry-run"])
-    assert (config.run_id, config.dry_run) == ("new", True)
+    assert (config.experiment.run_id, config.launch.dry_run) == ("new", True)
 
 
 @pytest.mark.parametrize("action", ["pbs-from-s3", "full-run"])
@@ -51,8 +51,8 @@ def test_analysis_actions_reject_unknown_coinjoin_type(action):
 def test_an_override_replaces_the_file_value(tmp_path):
     path = experiment(tmp_path, "action: emulate\nengine: joinmarket\nrun_id: old\n" + S3_YAML)
     config = load_configuration(["run", path, "--run-id", "new"])
-    assert config.run_id == "new"
-    assert resolve_configuration(config).coinjoin_type == "joinmarket"
+    assert config.experiment.run_id == "new"
+    assert resolve_configuration(config).experiment.coinjoin_type == "joinmarket"
 
 
 def test_set_replaces_yaml_keys_with_their_types(tmp_path):
@@ -75,18 +75,18 @@ def test_set_replaces_yaml_keys_with_their_types(tmp_path):
             'kubernetes.planned_quota={"cpu": 2}',
         ]
     )
-    assert config.pbs.ncpus == 4
-    assert config.pbs.walltime == "00:30:00"
-    assert config.stages.blocksci is True
-    assert config.coinjoin_analysis.actions == ("detect_coordinators",)
-    assert config.coinjoin_analysis.target_paths == ("first", "second")
-    assert config.kubernetes.planned_quota == '{"cpu": 2}'
+    assert config.experiment.pbs.ncpus == 4
+    assert config.experiment.pbs.walltime == "00:30:00"
+    assert config.experiment.stages.blocksci is True
+    assert config.experiment.coinjoin_analysis.actions == ("detect_coordinators",)
+    assert config.experiment.coinjoin_analysis.target_paths == ("first", "second")
+    assert config.experiment.kubernetes.planned_quota == '{"cpu": 2}'
 
 
 def test_later_set_wins_and_named_overrides_win_over_set(tmp_path):
     path = experiment(tmp_path, "action: emulate\nengine: wasabi\n")
     config = load_configuration(["run", path, "--set", "engine=joinmarket", "--set", "engine=wasabi"])
-    assert config.engine == "wasabi"
+    assert config.experiment.engine == "wasabi"
     with pytest.raises(ConfigurationError, match="use --run-id"):
         load_configuration(["run", path, "--set", "run_id=x"])
 
@@ -155,7 +155,7 @@ def test_yaml_takes_one_spelling_of_each_action(tmp_path):
     with pytest.raises(ConfigurationError):
         load_configuration(["run", path])
     path = experiment(tmp_path, "action: pbs-from-s3\nrun_id: x\n")
-    assert load_configuration(["run", path]).action == "pbs-from-s3"
+    assert load_configuration(["run", path]).experiment.action == "pbs-from-s3"
 
 
 def test_value_errors_name_the_yaml_key():

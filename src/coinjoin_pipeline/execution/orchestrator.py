@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager, nullcontext
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE, exit_with_error
-from coinjoin_pipeline.execution.locks import acquire_lock, command_lock_path
+from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.execution.pbs.kerberos import kerberos_ticket_renewal
 from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
 from coinjoin_pipeline.execution.markers import RunFailedError, is_setup_error
@@ -23,11 +23,13 @@ from coinjoin_pipeline.execution.resume import resume_full_run
 
 def _print_dry_run(args: PipelineConfiguration) -> None:
     """Say what a dry run renders instead of applying it."""
-    print(f"[dry-run] action: {args.action}")
-    print(f"[dry-run] engine: {args.engine}")
-    if args.action == "emulate":
+    print(f"[dry-run] action: {args.experiment.action}")
+    if args.launch.resume_run:
+        return
+    print(f"[dry-run] engine: {args.experiment.engine}")
+    if args.experiment.action == "emulate":
         print("[dry-run] Kubernetes resources will be rendered but not applied with kubectl.")
-    elif args.action == "full-run":
+    elif args.experiment.action == "full-run":
         print("[dry-run] Kubernetes resources and PBS job scripts will be rendered but not submitted.")
     else:
         print("[dry-run] PBS job script will be rendered but not submitted with qsub.")
@@ -39,45 +41,42 @@ def _pbs_credentials(args: PipelineConfiguration) -> AbstractContextManager[None
     pbs-from-s3 and mainnet-sync only submit and return, so the ticket they start with
     is enough for qsub and a rollback qdel; they need no renewable ticket.
     """
-    return nullcontext() if args.dry_run else kerberos_ticket_renewal()
+    return nullcontext() if args.launch.dry_run else kerberos_ticket_renewal()
 
 
-def _dispatch(args: PipelineConfiguration) -> None:
-    if args.action == "mainnet-sync":
+def _dispatch(context: RunContext) -> None:
+    args = context.config
+    if args.experiment.action == "mainnet-sync":
         from coinjoin_pipeline.execution.mainnet_sync import submit_sync
 
         submit_sync(args)
-    elif args.action == "pbs-from-s3":
+    elif args.experiment.action == "pbs-from-s3":
         submit_pbs_graph(args)
-    elif args.action == "compare-versions":
+    elif args.experiment.action == "compare-versions":
         from coinjoin_pipeline.execution.version_comparison import compare_versions
 
-        with nullcontext() if args.detach else _pbs_credentials(args):
+        with nullcontext() if args.launch.detach else _pbs_credentials(args):
             compare_versions(args)
-    elif args.action == "emulate":
-        if not args.dry_run:
-            stage_kubernetes_run(args)
+    elif args.experiment.action == "emulate":
+        if not args.launch.dry_run:
+            stage_kubernetes_run(args, context.publication)
         run_kubernetes_emulation(args)
-    elif args.drive:
+    elif args.launch.drive:
         # What the conductor job runs: bring the run from its records to its report.
         with _pbs_credentials(args):
             resume_full_run(args)
     else:
         # Submitting is one qsub; only following the job for hours needs a ticket that lasts.
-        with nullcontext() if args.detach else _pbs_credentials(args):
-            launch_full_run(args)
+        with nullcontext() if args.launch.detach else _pbs_credentials(args):
+            launch_full_run(context)
 
 
-def run_configuration(args: PipelineConfiguration) -> None:
-    if args.dry_run:
+def run_configuration(context: RunContext) -> None:
+    args = context.config
+    if args.launch.dry_run:
         _print_dry_run(args)
-    else:
-        try:
-            acquire_lock(command_lock_path(args, args.runs_path))
-        except RuntimeError as error:
-            exit_with_error(error)
     try:
-        _dispatch(args)
+        _dispatch(context)
     except RunFailedError as error:
         exit_with_error(error)
     except (OSError, RuntimeError) as error:
@@ -86,5 +85,5 @@ def run_configuration(args: PipelineConfiguration) -> None:
         # again while the run's retries allow (conductor.sh). A setup that only the user can
         # fix (a missing kubeconfig, credentials Kubernetes rejects, a queue PBS does not know)
         # fails the run at once instead.
-        retryable = args.drive and not is_setup_error(error)
+        retryable = args.launch.drive and not is_setup_error(error)
         exit_with_error(error, EXIT_RETRYABLE if retryable else EXIT_FAILURE)

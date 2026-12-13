@@ -16,7 +16,7 @@ from coinjoin_pipeline.execution.pbs.validation import kept_between_jobs
 from coinjoin_pipeline.images import DEFAULT_REGISTRY, REPOSITORIES, TAG_RE, image_names, is_singularity_reference, validate_image
 
 if TYPE_CHECKING:
-    from coinjoin_pipeline.configuration import PipelineConfiguration
+    from coinjoin_pipeline.configuration import Experiment
 
 #: The analyzers with comparable versions, in the order their jobs are submitted.
 COMPONENTS = ("coinjoin_analysis", "blocksci", "dumplings")
@@ -32,9 +32,6 @@ SETTINGS = frozenset(
     {
         "action",
         "run_id",
-        "runs_root",
-        "dry_run",
-        "detach",
         "run_timezone",
         "engine",
         "coinjoin_type",
@@ -93,7 +90,7 @@ def parse_version(component: str, name: str, registry: str | None = None) -> Ver
     return Version(name, name)
 
 
-def configuration_errors(config: PipelineConfiguration) -> list[str]:
+def configuration_errors(config: Experiment) -> list[str]:
     """Every rule a compare-versions configuration breaks."""
     errors = _unused_settings(config)
     for key, value in (
@@ -108,7 +105,7 @@ def configuration_errors(config: PipelineConfiguration) -> list[str]:
     return errors + _source_errors(config) + _version_errors(config)
 
 
-def _unused_settings(config: PipelineConfiguration) -> list[str]:
+def _unused_settings(config: Experiment) -> list[str]:
     errors = []
     for path in sorted(config.provided):
         parts = path.split(".")
@@ -124,7 +121,7 @@ def _unused_settings(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _source_errors(config: PipelineConfiguration) -> list[str]:
+def _source_errors(config: Experiment) -> list[str]:
     """One stored emulation, or mainnet, where each analyzer reads its own form of the chain."""
     versions = config.versions
     if bool(versions.source_run_id) == bool(config.dumplings_uri):
@@ -141,7 +138,7 @@ def _source_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _mainnet_errors(config: PipelineConfiguration) -> list[str]:
+def _mainnet_errors(config: Experiment) -> list[str]:
     """The chain each compared analyzer reads: the persistent index, or Core's checkpoint and the archived blocks."""
     versions, blocksci = config.versions, config.blocksci
     errors: list[str] = []
@@ -185,7 +182,7 @@ def _mainnet_errors(config: PipelineConfiguration) -> list[str]:
     return errors
 
 
-def _version_errors(config: PipelineConfiguration) -> list[str]:
+def _version_errors(config: Experiment) -> list[str]:
     errors = []
     for component in COMPONENTS:
         names = getattr(config.versions, component)

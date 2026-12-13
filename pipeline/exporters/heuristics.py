@@ -287,16 +287,13 @@ def explain_joinmarket_heuristic(record: TransactionRecord) -> JsonObject:
     }
 
 
-def add_blocksci_heuristic_explanations(records: dict[str, TransactionRecord], detector: Detector) -> None:
-    """Explain, rule by rule, why the selected BlockSci heuristic accepts or rejects each record."""
+def add_blocksci_heuristic_explanation(record: TransactionRecord, detector: Detector) -> None:
+    """Explain the selected BlockSci heuristic on the report's copy of a baseline record."""
     if detector.coinjoin_type == "wasabi2":
-        for record in records.values():
-            record["blocksci_heuristic_explanation"] = explain_wasabi2_heuristic(
-                record,
-                min_input_count=detector.min_input_count,
-                first_wasabi2_block=detector.first_wasabi2_block,
-            )
-        return
-    if detector.coinjoin_type == "joinmarket":
-        for record in records.values():
-            record["blocksci_heuristic_explanation"] = explain_joinmarket_heuristic(record)
+        record["blocksci_heuristic_explanation"] = explain_wasabi2_heuristic(
+            record,
+            min_input_count=detector.min_input_count,
+            first_wasabi2_block=detector.first_wasabi2_block,
+        )
+    elif detector.coinjoin_type == "joinmarket":
+        record["blocksci_heuristic_explanation"] = explain_joinmarket_heuristic(record)

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from coinjoin_pipeline.configuration import Experiment, StageConfiguration
+from coinjoin_pipeline.execution.plan import full_run_stages
 from coinjoin_pipeline.node.dumplings_jobs import (
     compact_size,
     exported_blocks,
@@ -15,7 +17,7 @@ from coinjoin_pipeline.node.dumplings_jobs import (
     scanner_detections,
 )
 from coinjoin_pipeline.node.stage import StageFailure
-from coinjoin_pipeline.execution.stages import full_run_plan
+from coinjoin_pipeline.execution.stages import ExecutionPlan
 from exporters.report_builder import build_dumplings_comparison, dumplings_detected
 
 # Blocks 0, 1 and 1148 of an emulation exported by the emulator (block 1148 holds a segwit spend).
@@ -80,14 +82,14 @@ def test_a_missing_scanner_file_fails_the_job(tmp_path: Path) -> None:
 
 
 def test_dumplings_waits_for_the_upload_and_the_report_for_dumplings() -> None:
-    plan = full_run_plan(mappings_pbs=False, dumplings_pbs=True, action="full-run")
+    plan = ExecutionPlan(full_run_stages(Experiment(stages=StageConfiguration(analysis=True, blocksci=True, dumplings=True))))
     stages = {stage.name: stage for stage in plan}
     assert stages["dumplings"].dependencies == ("kubernetes-emulation",)
     assert "dumplings" in stages["unified-report"].dependencies
 
 
 def test_adding_dumplings_to_a_finished_run_rebuilds_only_the_report() -> None:
-    plan = full_run_plan(mappings_pbs=False, dumplings_pbs=True, analysis_pbs=False, blocksci_pbs=False)
+    plan = ExecutionPlan(full_run_stages(Experiment(action='pbs-from-s3', stages=StageConfiguration(dumplings=True))))
     assert [(stage.name, stage.dependencies) for stage in plan.scheduled()] == [
         ("dumplings", ("kubernetes-emulation",)),
         ("unified-report", ("dumplings",)),

@@ -15,7 +15,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from functools import lru_cache
+from dataclasses import dataclass, field
 
 from coinjoin_pipeline.images import IMAGE_RE
 
@@ -106,12 +106,25 @@ def registry_digest(reference: str, timeout: float = REQUEST_TIMEOUT_SECONDS) ->
     return digest
 
 
-@lru_cache(maxsize=None)
+@dataclass
+class ImagePins:
+    """Resolve each tag once per submission. A later invocation sees fresh registry state."""
+
+    references: dict[str, str] = field(default_factory=dict)
+
+    def resolve(self, reference: str) -> str:
+        # Docker and Apptainer use the same registry but require different prefixes.
+        scheme = DOCKER_SCHEME if reference.startswith(DOCKER_SCHEME) else ""
+        name = reference.removeprefix(DOCKER_SCHEME)
+        if name not in self.references:
+            self.references[name] = pinned_reference(reference).removeprefix(DOCKER_SCHEME)
+        return scheme + self.references[name]
+
+
 def pinned_reference(reference: str) -> str:
     """The reference with its tag replaced by the current digest; unchanged when that is impossible.
 
-    One process resolves each tag once, so every stage it submits runs the same
-    image even if the tag moves meanwhile. A failure only warns: the run still
+    A failure only warns: the run still
     starts, and the unified report flags the missing digest.
     """
     parts = split_reference(reference)

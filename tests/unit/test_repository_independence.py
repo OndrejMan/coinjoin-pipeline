@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import unittest
 
@@ -30,20 +31,19 @@ FORBIDDEN = (
 class RepositoryIndependenceTests(unittest.TestCase):
     def test_no_runtime_or_test_dependency_on_original_controller_repositories(self) -> None:
         violations: list[str] = []
-        for path in PROJECT_ROOT.rglob("*"):
-            if (
-                not path.is_file()
-                or path.suffix not in TEXT_SUFFIXES
-                or path.resolve() == Path(__file__).resolve()
-                or ".git" in path.parts
-                or any(part in GENERATED_DIRS for part in path.parts)
-                or path.name == "MIGRATION.md"
-            ):
-                continue
-            content = path.read_text(encoding="utf-8", errors="replace")
-            for forbidden in FORBIDDEN:
-                if forbidden in content:
-                    violations.append(f"{path.relative_to(PROJECT_ROOT)}: {forbidden}")
+        for root, dirs, names in os.walk(PROJECT_ROOT):
+            # Prune before visiting millions of generated block and wallet files.
+            dirs[:] = [name for name in dirs if name != ".git" and name not in GENERATED_DIRS]
+            for name in names:
+                path = Path(root) / name
+                if name in {".git", "MIGRATION.md"} or path.suffix not in TEXT_SUFFIXES or not path.is_file():
+                    continue
+                if path.resolve() == Path(__file__).resolve():
+                    continue
+                content = path.read_text(encoding="utf-8", errors="replace")
+                for forbidden in FORBIDDEN:
+                    if forbidden in content:
+                        violations.append(f"{path.relative_to(PROJECT_ROOT)}: {forbidden}")
         self.assertEqual(violations, [], "Original controller dependency found:\n" + "\n".join(violations))
 
 

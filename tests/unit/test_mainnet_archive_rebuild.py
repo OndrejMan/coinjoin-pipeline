@@ -10,7 +10,7 @@ from collections import namedtuple
 
 import pytest
 
-from coinjoin_pipeline.node import mainnet_jobs
+from coinjoin_pipeline.node import mainnet_jobs, mainnet_restore
 from coinjoin_pipeline.node.mainnet_worker import atomic_json
 # The fixtures come from the synchronization tests; pytest finds them by these names.
 from test_mainnet_sync import config, no_core_settle_wait, worker  # noqa: F401
@@ -160,7 +160,7 @@ def test_without_the_archived_file_the_dataset_stays_empty(worker, tmp_path, mon
     worker.stage = "restore"
     # The marker is in the checkpoint, the object is not: nothing is restored at all.
     with pytest.raises(ValueError, match="block archive cannot replace them: The block archive lacks blk00000.dat"):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
     assert worker.dataset_members() == [] and not worker.reindex_marker.exists()
 
 
@@ -182,7 +182,7 @@ def test_a_history_with_a_gap_is_not_rebuilt(worker, tmp_path, monkeypatch):
     )
     worker.stage = "restore"
     with pytest.raises(ValueError, match="block archive cannot replace them: .*leave gaps"):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
     assert worker.dataset_members() == []
 
 
@@ -193,7 +193,7 @@ def test_a_damaged_archived_file_never_takes_its_place(worker, tmp_path, monkeyp
     (archive_directory(worker, tmp_path) / "blk00000.dat").write_bytes(b"x" * len(PAYLOAD))
     worker.stage = "restore"
     with pytest.raises(ValueError, match="does not match its marker"):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
     assert not (worker.core_dir / "blocks/blk00000.dat").exists()
     assert not [*worker.root.glob(".restore-*")]
 
@@ -203,10 +203,10 @@ def test_the_rebuild_needs_room_for_the_blocks_and_their_undo_data(worker, tmp_p
     delete_derived_backups(tmp_path)
     shutil.rmtree(worker.dumps)
     usage = namedtuple("usage", "total used free")
-    monkeypatch.setattr(mainnet_jobs.shutil, "disk_usage", lambda path: usage(0, 0, len(PAYLOAD)))
+    monkeypatch.setattr(mainnet_restore.shutil, "disk_usage", lambda path: usage(0, 0, len(PAYLOAD)))
     worker.stage = "restore"
     with pytest.raises(ValueError, match="with Core's undo data"):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
     assert not worker.reindex_marker.exists()
 
 

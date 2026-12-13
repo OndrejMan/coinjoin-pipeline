@@ -41,7 +41,7 @@ from exporters.integration_diagnostics import (
     build_integration_diagnostics,
     exported_block_targets,
 )
-from exporters.manifest import build_run_manifest, compare_run_manifests
+from exporters.manifest import ReportSource, build_run_manifest, compare_run_manifests
 from exporters.markdown_report import render_report
 from exporters.parameters import Detector, ReportImages  # noqa: E402
 from exporters.normalization import (
@@ -52,8 +52,9 @@ from exporters.normalization import (
     normalize_coinjoin_analysis,
 )
 from exporters.parameters import parse_min_input_count
-from exporters.report_builder import build_report
-from exporters.scenario import build_scenario_checks, load_scenario, normalize_scenario
+from exporters.report_builder import ReportInputs, ReportOptions, build_report
+from exporters.scenario import build_scenario_checks, load_early_end, load_scenario, normalize_scenario
+from exporters.script_metadata import enrich_analyzer_records
 
 
 def coinjoin_analysis_fixture():
@@ -454,12 +455,8 @@ class UnifiedReportTest(unittest.TestCase):
 
     def test_external_report_marks_metrics_as_baseline_agreement_only(self):
         report = build_report(
-            Path("/tmp/external-run"),
-            normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-            blocksci_fixture(),
-            Detector("wasabi2"),
-            mode="external",
-            network="bitcoin",
+            ReportInputs(ReportSource.read(Path("/tmp/external-run")), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture()),
+            ReportOptions(Detector("wasabi2"), mode="external", network="bitcoin"),
         )
 
         self.assertEqual(report["run"]["mode"], "external")
@@ -473,12 +470,8 @@ class UnifiedReportTest(unittest.TestCase):
 
     def test_external_report_shows_the_compared_window(self):
         report = build_report(
-            Path("/tmp/external-run"),
-            normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-            blocksci_fixture(),
-            Detector("wasabi2"),
-            mode="external",
-            network="bitcoin",
+            ReportInputs(ReportSource.read(Path("/tmp/external-run")), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture()),
+            ReportOptions(Detector("wasabi2"), mode="external", network="bitcoin"),
         )
         report["coverage"] = {"start_height": 100, "end_height": 200, "baseline_total": 4, "baseline_in_window": 1}
 
@@ -558,7 +551,7 @@ class UnifiedReportTest(unittest.TestCase):
 
     def test_run_manifest_comparison_reports_changed_provenance(self):
         previous = build_run_manifest(
-            Path("/tmp/run"),
+            ReportSource.read(Path("/tmp/run")),
             {"name": "scenario-a", "sha256": "old-hash"},
             Detector(
                 "joinmarket",
@@ -580,7 +573,7 @@ class UnifiedReportTest(unittest.TestCase):
             ),
         )
         current = build_run_manifest(
-            Path("/tmp/run"),
+            ReportSource.read(Path("/tmp/run")),
             {"name": "scenario-a", "sha256": "new-hash"},
             Detector(
                 "joinmarket",
@@ -615,7 +608,7 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
             previous_manifest = build_run_manifest(
-                run_dir,
+                ReportSource.read(run_dir),
                 {"name": "default", "sha256": "old-hash"},
                 Detector(
                     "wasabi2",
@@ -629,12 +622,8 @@ class UnifiedReportTest(unittest.TestCase):
                 "wasabi",
             )
             report = build_report(
-                run_dir,
-                coinjoin_analysis,
-                blocksci_fixture(),
-                Detector("wasabi2", min_input_count=1),
-                {"name": "default", "sha256": "new-hash"},
-                previous_run_manifest=previous_manifest,
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture(), {"name": "default", "sha256": "new-hash"}, previous_run_manifest=previous_manifest),
+                ReportOptions(Detector("wasabi2", min_input_count=1)),
             )
 
         comparison = report["run_manifest_comparison"]
@@ -648,12 +637,8 @@ class UnifiedReportTest(unittest.TestCase):
             marker = "coinjoin_emulator_data/data/early_end.json"
             save_json(run_dir / marker, {"rounds_planned": 2, "rounds_completed": 1, "reason": "round_stall"})
             report = build_report(
-                run_dir,
-                normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                {**scenario_fixture(), "rounds": 2},
-                emulator_data=emulator_data_fixture(),
+                ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture(), {**scenario_fixture(), "rounds": 2}, emulator_data=emulator_data_fixture(), early_end=load_early_end(run_dir, {"rounds": 2})),
+                ReportOptions(Detector("wasabi2")),
             )
         self.assertEqual(
             report["scenario_completion"],
@@ -679,12 +664,8 @@ class UnifiedReportTest(unittest.TestCase):
 
             def progress(rounds, data):
                 return build_report(
-                    run_dir,
-                    normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-                    blocksci_fixture(),
-                    Detector("wasabi2"),
-                    {**scenario_fixture(), "rounds": rounds},
-                    emulator_data=data,
+                    ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture(), {**scenario_fixture(), "rounds": rounds}, emulator_data=data, early_end=load_early_end(run_dir, {"rounds": rounds})),
+                    ReportOptions(Detector("wasabi2")),
                 )["scenario_completion"]
 
             data = emulator_data_fixture()
@@ -713,12 +694,8 @@ class UnifiedReportTest(unittest.TestCase):
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
             scenario = load_scenario(run_dir)
             report = build_report(
-                run_dir,
-                coinjoin_analysis,
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                scenario,
-                emulator_data=emulator_data_fixture(),
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture(), scenario, emulator_data=emulator_data_fixture()),
+                ReportOptions(Detector("wasabi2")),
             )
 
         self.assertEqual(report["schema_version"], SCHEMA_VERSION)
@@ -818,18 +795,15 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
 
             report = build_report(
-                run_dir,
-                normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-                {},
-                Detector("joinmarket"),
-                images=ReportImages(
+                ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), {}),
+                ReportOptions(Detector("joinmarket"), images=ReportImages(
                     digests={
                         "blocksci": "sha256:blocksci",
                         "coinjoin_analysis": "sha256:analysis",
                         "coinjoin_emulator": "sha256:emulator",
                         "uploader": "sha256:uploader",
                     }
-                ),
+                )),
             )
 
         self.assertEqual(report["run_manifest"]["image_digests"]["blocksci"], "sha256:blocksci")
@@ -857,11 +831,8 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
 
             report = build_report(
-                run_dir,
-                normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                integration_diagnostics=diagnostics,
+                ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture(), integration_diagnostics=diagnostics),
+                ReportOptions(Detector("wasabi2")),
             )
 
         self.assertEqual(report["integration_diagnostics"], diagnostics)
@@ -1020,11 +991,8 @@ class UnifiedReportTest(unittest.TestCase):
 
             emulator_data = build_emulator_data(run_dir, coinjoin_analysis_fixture(), "wasabi2")
             report = build_report(
-                run_dir,
-                normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                emulator_data=emulator_data,
+                ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture(), emulator_data=emulator_data),
+                ReportOptions(Detector("wasabi2")),
             )
 
         self.assertIsNone(emulator_data["transactions"]["txA"]["is_coinjoin"])
@@ -1215,7 +1183,10 @@ class UnifiedReportTest(unittest.TestCase):
             )
 
             emulator_data = build_emulator_data(run_dir, coinjoin_analysis_fixture(), "wasabi2")
-            report = build_report(run_dir, {}, {}, Detector("wasabi2"), emulator_data=emulator_data)
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), {}, {}, emulator_data=emulator_data),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         self.assertFalse(emulator_data["label_provenance"]["independent"])
         self.assertEqual(emulator_data["summary"]["unmatched_positive_txids"], [missing_txid])
@@ -1652,11 +1623,8 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
             report = build_report(
-                run_dir,
-                coinjoin_analysis,
-                blocksci_fixture("txB"),
-                Detector("wasabi2"),
-                emulator_data=emulator_data_fixture(),
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB"), emulator_data=emulator_data_fixture()),
+                ReportOptions(Detector("wasabi2")),
             )
 
         matrix = report["detector_evaluations"]["blocksci"]
@@ -1671,11 +1639,8 @@ class UnifiedReportTest(unittest.TestCase):
 
     def test_detector_evaluations_compare_both_analyzers_to_same_emulator_truth(self):
         report = build_report(
-            Path("/tmp/run"),
-            {**blocksci_fixture("txA"), **blocksci_fixture("txC")},
-            blocksci_fixture("txB"),
-            Detector("wasabi2"),
-            emulator_data=emulator_data_fixture(),
+            ReportInputs(ReportSource.read(Path("/tmp/run")), {**blocksci_fixture("txA"), **blocksci_fixture("txC")}, blocksci_fixture("txB"), emulator_data=emulator_data_fixture()),
+            ReportOptions(Detector("wasabi2")),
         )
 
         blocksci_matrix = report["detector_evaluations"]["blocksci"]
@@ -1711,11 +1676,8 @@ class UnifiedReportTest(unittest.TestCase):
 
     def test_detector_evaluation_reports_detections_outside_emulator_universe(self):
         report = build_report(
-            Path("/tmp/run"),
-            blocksci_fixture("baseline-outside"),
-            blocksci_fixture("blocksci-outside"),
-            Detector("wasabi2"),
-            emulator_data=emulator_data_fixture(),
+            ReportInputs(ReportSource.read(Path("/tmp/run")), blocksci_fixture("baseline-outside"), blocksci_fixture("blocksci-outside"), emulator_data=emulator_data_fixture()),
+            ReportOptions(Detector("wasabi2")),
         )
 
         blocksci_matrix = report["detector_evaluations"]["blocksci"]
@@ -1750,7 +1712,8 @@ class UnifiedReportTest(unittest.TestCase):
         emulator_data["summary"]["non_coinjoin_transactions"] = 1
         emulator_data["summary"]["unknown_transactions"] = 1
         report = build_report(
-            Path("/tmp/run"), blocksci_fixture("txC"), {}, Detector("wasabi2"), emulator_data=emulator_data
+            ReportInputs(ReportSource.read(Path("/tmp/run")), blocksci_fixture("txC"), {}, emulator_data=emulator_data),
+            ReportOptions(Detector("wasabi2")),
         )
 
         matrix = report["detector_evaluations"]["coinjoin_analysis"]
@@ -1767,7 +1730,10 @@ class UnifiedReportTest(unittest.TestCase):
             transaction["is_coinjoin"] = False
         emulator_data["summary"]["coinjoin_transactions"] = 0
         emulator_data["summary"]["non_coinjoin_transactions"] = 3
-        report = build_report(Path("/tmp/run"), {}, {}, Detector("wasabi2"), emulator_data=emulator_data)
+        report = build_report(
+            ReportInputs(ReportSource.read(Path("/tmp/run")), {}, {}, emulator_data=emulator_data),
+            ReportOptions(Detector("wasabi2")),
+        )
 
         matrix = report["detector_evaluations"]["coinjoin_analysis"]
         self.assertIsNone(matrix["precision"])
@@ -1780,7 +1746,10 @@ class UnifiedReportTest(unittest.TestCase):
         emulator_data = emulator_data_fixture()
         for transaction in emulator_data["transactions"].values():
             transaction["block_height"] = 100
-        report = build_report(Path("/tmp/run"), {}, {}, Detector("wasabi2"), emulator_data=emulator_data)
+        report = build_report(
+            ReportInputs(ReportSource.read(Path("/tmp/run")), {}, {}, emulator_data=emulator_data),
+            ReportOptions(Detector("wasabi2")),
+        )
 
         self.assertEqual(
             report["warnings"][0]["code"],
@@ -1804,12 +1773,8 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
             report = build_report(
-                run_dir,
-                coinjoin_analysis,
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                emulator_data=emulator_data_fixture(),
-                cluster_export_error="cluster export failed",
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture(), emulator_data=emulator_data_fixture(), cluster_export_error="cluster export failed"),
+                ReportOptions(Detector("wasabi2")),
             )
 
         self.assertFalse(report["clustering_evaluation"]["available"])
@@ -2048,7 +2013,10 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
 
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
-            report = build_report(run_dir, coinjoin_analysis, blocksci_fixture("txB"), Detector("wasabi2"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB")),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         self.assertEqual(report["summary"]["matched_by_both"], 0)
         self.assertEqual(report["summary"]["blocksci_only"], 1)
@@ -2201,7 +2169,10 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
 
             coinjoin_analysis = normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture())
-            report = build_report(run_dir, coinjoin_analysis, {}, Detector("joinmarket"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, {}),
+                ReportOptions(Detector("joinmarket")),
+            )
 
         explanation = report["transactions"]["txA"]["coinjoin_analysis"]["blocksci_heuristic_explanation"]
         self.assertEqual(explanation["heuristic"], "joinmarket")
@@ -2227,7 +2198,10 @@ class UnifiedReportTest(unittest.TestCase):
 
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
             fill_missing_block_heights(coinjoin_analysis, load_exported_block_tx_index(run_dir))
-            report = build_report(run_dir, coinjoin_analysis, blocksci_fixture("txB"), Detector("wasabi2"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB")),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         tx_record = report["transactions"]["txA"]["coinjoin_analysis"]
         self.assertEqual(tx_record["block_height"], 226)
@@ -2262,7 +2236,10 @@ class UnifiedReportTest(unittest.TestCase):
 
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture_with_block_height(12))
             fill_missing_block_heights(coinjoin_analysis, load_exported_block_tx_index(run_dir))
-            report = build_report(run_dir, coinjoin_analysis, blocksci_fixture("txB"), Detector("wasabi2"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB")),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         tx_record = report["transactions"]["txA"]["coinjoin_analysis"]
         self.assertEqual(tx_record["block_height"], 12)
@@ -2337,8 +2314,11 @@ class UnifiedReportTest(unittest.TestCase):
             )
 
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture_with_block_height(226))
+            blocksci = blocksci_fixture("txB")
+            enrich_analyzer_records(run_dir, coinjoin_analysis, blocksci)
             report = build_report(
-                run_dir, coinjoin_analysis, blocksci_fixture("txB"), Detector("wasabi2", min_input_count=1)
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci),
+                ReportOptions(Detector("wasabi2", min_input_count=1)),
             )
 
         tx_record = report["transactions"]["txA"]["coinjoin_analysis"]
@@ -2378,7 +2358,10 @@ class UnifiedReportTest(unittest.TestCase):
             blocksci_records["txA"]["outputs"][1]["value"] = 40000
 
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
-            report = build_report(run_dir, coinjoin_analysis, blocksci_records, Detector("wasabi2"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_records),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         mismatches = report["transactions"]["txA"]["comparison"]["field_mismatches"]
         self.assertIn("outputs[1].value: coinjoin_analysis=50000, blocksci=40000", mismatches)
@@ -2395,7 +2378,10 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
 
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
-            report = build_report(run_dir, coinjoin_analysis, blocksci_fixture("txB"), Detector("wasabi2"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB")),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         markdown = render_report(report)
 
@@ -2445,11 +2431,8 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir = Path(tmpdir) / "run"
             run_dir.mkdir()
             report = build_report(
-                run_dir,
-                normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                integration_diagnostics=diagnostics,
+                ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture(), integration_diagnostics=diagnostics),
+                ReportOptions(Detector("wasabi2")),
             )
 
         markdown = render_report(report)
@@ -2489,11 +2472,8 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir = Path(tmpdir) / "run"
             run_dir.mkdir()
             report = build_report(
-                run_dir,
-                normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                integration_diagnostics=diagnostics,
+                ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture(), integration_diagnostics=diagnostics),
+                ReportOptions(Detector("wasabi2")),
             )
 
         markdown = render_report(report)
@@ -2511,7 +2491,8 @@ class UnifiedReportTest(unittest.TestCase):
 
             coinjoin_analysis = normalize_coinjoin_analysis(wasabi2_passing_coinjoin_fixture())
             report = build_report(
-                run_dir, coinjoin_analysis, blocksci_fixture("txB"), Detector("wasabi2", min_input_count=1)
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB")),
+                ReportOptions(Detector("wasabi2", min_input_count=1)),
             )
 
         markdown = render_report(report)
@@ -2530,7 +2511,10 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
 
             coinjoin_analysis = normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture())
-            report = build_report(run_dir, coinjoin_analysis, {}, Detector("joinmarket"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, {}),
+                ReportOptions(Detector("joinmarket")),
+            )
 
         markdown = render_report(report)
 
@@ -2547,12 +2531,8 @@ class UnifiedReportTest(unittest.TestCase):
             run_dir.mkdir()
 
             report = build_report(
-                run_dir,
-                normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture()),
-                blocksci_fixture("txB"),
-                Detector("joinmarket"),
-                subset_matching={"records": blocksci_fixture("txA"), "skipped_txids": ["skipped-tx"]},
-                images=ReportImages(digests={"blocksci": "sha256:blocksci"}),
+                ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture()), blocksci_fixture("txB"), subset_matching={"records": blocksci_fixture("txA"), "skipped_txids": ["skipped-tx"]}),
+                ReportOptions(Detector("joinmarket"), images=ReportImages(digests={"blocksci": "sha256:blocksci"})),
             )
 
         comparison = report["blocksci_subset_matching"]
@@ -2571,10 +2551,8 @@ class UnifiedReportTest(unittest.TestCase):
 
     def test_report_without_subset_matching_scan_has_no_comparison(self):
         report = build_report(
-            Path("/tmp/run"),
-            normalize_coinjoin_analysis(coinjoin_analysis_fixture()),
-            blocksci_fixture(),
-            Detector("wasabi2"),
+            ReportInputs(ReportSource.read(Path("/tmp/run")), normalize_coinjoin_analysis(coinjoin_analysis_fixture()), blocksci_fixture()),
+            ReportOptions(Detector("wasabi2")),
         )
 
         self.assertIsNone(report["blocksci_subset_matching"])
@@ -2589,7 +2567,10 @@ class UnifiedReportTest(unittest.TestCase):
                 "4661b71b085395008966182375dd3b74d3b0c2f2617bfade403520da616bdb37"
             )
             coinjoin_analysis = normalize_coinjoin_analysis(fixture)
-            report = build_report(run_dir, coinjoin_analysis, blocksci_fixture("txB"), Detector("wasabi2"))
+            report = build_report(
+                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB")),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         markdown = render_report(report)
 
@@ -2711,11 +2692,8 @@ class UnifiedReportTest(unittest.TestCase):
             txids, sources = load_false_positive_txids(analysis_dir)
             filtered, removed = filter_coinjoin_analysis_false_positives(coinjoin_analysis_fixture(), txids)
             report = build_report(
-                Path(tmpdir) / "run",
-                normalize_coinjoin_analysis(filtered),
-                blocksci_fixture(),
-                Detector("wasabi2"),
-                emulator_data=emulator_data_fixture(),
+                ReportInputs(ReportSource.read(Path(tmpdir) / "run"), normalize_coinjoin_analysis(filtered), blocksci_fixture(), emulator_data=emulator_data_fixture()),
+                ReportOptions(Detector("wasabi2")),
             )
 
         self.assertEqual(txids, {"txA", "not-in-baseline"})
@@ -2762,7 +2740,10 @@ class UnifiedReportTest(unittest.TestCase):
             },
         }
         with tempfile.TemporaryDirectory() as tmpdir:
-            report = build_report(Path(tmpdir) / "run", {}, {}, Detector("wasabi2"), coinjoin_mappings=mappings)
+            report = build_report(
+                ReportInputs(ReportSource.read(Path(tmpdir) / "run"), {}, {}, coinjoin_mappings=mappings),
+                ReportOptions(Detector("wasabi2")),
+            )
 
         self.assertEqual(report["coinjoin_mappings"]["status"], "partial")
         self.assertEqual(report["summary"]["mapping_timed_out"], 1)
@@ -2771,7 +2752,10 @@ class UnifiedReportTest(unittest.TestCase):
 
     def test_report_without_mapping_artifact_keeps_mapping_section_absent(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            report = build_report(Path(tmpdir) / "run", {}, {}, Detector("wasabi2"))
+            report = build_report(
+                ReportInputs(ReportSource.read(Path(tmpdir) / "run"), {}, {}),
+                ReportOptions(Detector("wasabi2")),
+            )
         self.assertIsNone(report["coinjoin_mappings"])
         self.assertNotIn("mapping_transactions", report["summary"])
 

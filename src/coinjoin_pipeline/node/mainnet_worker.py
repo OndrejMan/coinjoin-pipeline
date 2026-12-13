@@ -1,5 +1,5 @@
 """What every job of a mainnet synchronization shares: its settings, the working dataset and
-its lock, containers, Bitcoin Core, Dumplings and the single backups in S3.
+its lock, containers, Bitcoin Core and archive backups in S3.
 
 The jobs themselves are ``mainnet_jobs``; ``mainnet_runtime`` runs one of them. Standard
 library only and Python 3.8 syntax, like every module a PBS job ships.
@@ -17,7 +17,6 @@ import signal
 import socket
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -29,12 +28,13 @@ if TYPE_CHECKING:  # TypeGuard needs Python 3.10; the PBS node never evaluates a
 
 from exporters.artifact_paths import INDEX_MANIFEST_COPY, pbs_marker
 
+from coinjoin_pipeline.node.mainnet_memory import ResourceSampler
 from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, alias_binds, exec_command, find_runtime
 from coinjoin_pipeline.node.index_store import MEMBERS as INDEX_MEMBERS
 from coinjoin_pipeline.node.index_store import PBS_JOB_ID, pbs_job_ended
 from coinjoin_pipeline.node.index_store import inventory as index_inventory
 from coinjoin_pipeline.node.index_store import multijob_home, usage_report, utc_now
-from coinjoin_pipeline.node.s5client import SHA256, S5Client, S5Error, new_staging, stream_sha256
+from coinjoin_pipeline.node.s5client import SHA256, S5Client, S5Error
 
 # Core spans methods; cleanup below owns its lifetime rather than a single local with block.
 # pylint: disable=consider-using-with
@@ -45,12 +45,6 @@ JsonObject = dict
 
 # How long an offline Core must keep the same tip before Dumplings pins its height.
 CORE_SETTLE_SECONDS = 10
-# How often ResourceSampler records the job's memory besides every progress report.
-SAMPLE_SECONDS = 30
-# The processes whose own memory the sampler records, by their /proc name.
-SAMPLED_PROCESSES = ("bitcoind", "dotnet")
-
-
 class PbsResources(TypedDict):
     ncpus: int
     mem: str
@@ -93,8 +87,6 @@ class Settings(TypedDict, total=False):
 
 
 CHUNK = 8 * 1024 * 1024
-# The lists compared by a Dumplings version (exporters.version_rows.SCANNER_FILES).
-SCANNER_LISTS = ("Wasabi2CoinJoins.txt", "WasabiCoinJoins.txt", "SamouraiCoinJoins.txt", "OtherCoinJoins.txt")
 
 
 # The parser's resume point; its bytes tie an index to one Core block directory.
@@ -117,17 +109,6 @@ def is_sha256(value: object) -> bool:
 def file_sizes(root: Path) -> dict[str, int]:
     """Relative path -> size of every regular file below root."""
     return {str(path.relative_to(root)): path.stat().st_size for path in sorted(root.rglob("*")) if path.is_file()}
-
-
-def scanner_hashes(scanner: Path) -> dict[str, str]:
-    """Fingerprint the detection lists so a reader can check even equal-sized replacements."""
-    hashes = {}
-    for name in SCANNER_LISTS:
-        path = scanner / name
-        if path.is_file():
-            with path.open("rb") as stream:
-                hashes[name] = stream_sha256(stream)
-    return hashes
 
 
 def megabytes_per_second(size: int, seconds: float) -> float:
@@ -154,196 +135,6 @@ def atomic_json(path: Path, value: object) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     temporary.replace(path)
-
-
-def scanner_complete(scanner: Path, height: int) -> None:
-    if int((scanner / "LastProcessedBlockHeight.txt").read_text()) != height:
-        raise ValueError("Dumplings did not reach the frozen Core height")
-    # Missing evidence is a failure too, not an empty misses list.
-    for name in ("Checkpoint.txt", "Tx0Candidates.txt", "Tx0CandidateMisses.txt", "ChainCheckpoint.json"):
-        if not (scanner / name).is_file():
-            raise ValueError(f"Dumplings recovery state is missing {name}")
-    if (scanner / "Tx0CandidateMisses.txt").read_text().strip():
-        raise ValueError("Dumplings has unresolved Tx0 candidates; publication/pruning refused")
-    lines = (scanner / "Checkpoint.txt").read_text().splitlines()
-    if not lines or int(lines[0]) != height:
-        raise ValueError("Dumplings checkpoint and published height disagree")
-    lengths = {}
-    for line in lines[1:]:
-        name, size = line.rsplit(" ", 1)
-        if Path(name).name != name or int(size) < 0 or name in lengths:
-            raise ValueError("Invalid Dumplings checkpoint file list")
-        lengths[name] = int(size)
-        path = scanner / name
-        if (path.stat().st_size if path.is_file() else 0) != int(size):
-            raise ValueError("Dumplings checkpoint file length mismatch: " + name)
-    if not {"Tx0Candidates.txt", "Tx0CandidateMisses.txt"} <= lengths.keys():
-        raise ValueError("Dumplings checkpoint has no Tx0 recovery state")
-    anchor = read_json(scanner / "ChainCheckpoint.json")
-    if anchor.get("height") != height or not is_sha256(anchor.get("hash")):
-        raise ValueError("Dumplings checkpoint has no matching chain anchor")
-
-
-def cgroup_memory(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sys/fs/cgroup")) -> dict[str, int]:
-    """This job's cgroup memory: anon (without the page cache PBS's mem counts), file and limit.
-
-    cgroup v1 names the memory controller on its own line; v2 has the single line ``0::``.
-    Missing values are left out, so a job outside a memory cgroup reports nothing.
-    """
-    try:
-        lines = proc.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return {}
-    paths: dict[str, str] = {}
-    for line in lines:
-        parts = line.split(":", 2)
-        if len(parts) == 3:
-            for controller in parts[1].split(",") if parts[1] else [""]:
-                paths[controller] = parts[2]
-    if "memory" in paths:
-        directory = root / "memory" / paths["memory"].lstrip("/")
-        keys, limit = {"total_rss": "anon", "total_cache": "file"}, "memory.limit_in_bytes"
-    elif "" in paths:
-        directory = root / paths[""].lstrip("/")
-        keys, limit = {"anon": "anon", "file": "file"}, "memory.max"
-    else:
-        return {}
-    values: dict[str, int] = {}
-    try:
-        for row in (directory / "memory.stat").read_text(encoding="utf-8").splitlines():
-            name, _, value = row.partition(" ")
-            if name in keys:
-                values[keys[name]] = int(value)
-    except (OSError, ValueError):
-        return {}
-    try:
-        text = (directory / limit).read_text(encoding="utf-8").strip()
-        if text.isdigit():
-            values["limit"] = int(text)
-    except OSError:
-        pass
-    return values
-
-
-def cgroup_anon_bytes(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sys/fs/cgroup")) -> int | None:
-    """Anonymous memory of this job's cgroup, without the page cache that PBS's mem counts."""
-    return cgroup_memory(proc, root).get("anon")
-
-
-def process_memory(
-    names: Sequence[str] = SAMPLED_PROCESSES, proc: Path = Path("/proc"), root: int | None = None
-) -> dict[str, dict[str, int]]:
-    """RssAnon and RssFile in bytes, summed over this job's processes of each name.
-
-    Only descendants of ``root`` (this worker by default) count: a PBS node runs other jobs,
-    which may run a bitcoind or a Dumplings of their own.
-    """
-    root = os.getpid() if root is None else root
-    parents: dict[int, int] = {}
-    candidates: list[tuple[int, str, dict[str, str]]] = []
-    for status in proc.glob("[0-9]*/status"):
-        try:
-            fields = dict(
-                line.split(":", 1) for line in status.read_text(encoding="utf-8").splitlines() if ":" in line
-            )
-            pid, parent = int(status.parent.name), int(fields.get("PPid", "0").strip() or 0)
-        except (OSError, ValueError):
-            continue
-        parents[pid] = parent
-        name = fields.get("Name", "").strip()
-        if name in names:
-            candidates.append((pid, name, fields))
-
-    def descends(pid: int) -> bool:
-        seen = set()
-        while pid not in seen and pid > 1:
-            if pid == root:
-                return True
-            seen.add(pid)
-            pid = parents.get(pid, 0)
-        return False
-
-    totals: dict[str, dict[str, int]] = {}
-    for pid, name, fields in candidates:
-        if not descends(pid):
-            continue
-        entry = totals.setdefault(name, {"rss_anon": 0, "rss_file": 0, "processes": 0})
-        entry["processes"] += 1
-        for key, field in (("rss_anon", "RssAnon"), ("rss_file", "RssFile")):
-            value = fields.get(field, "").split()
-            if value and value[0].isdigit():
-                entry[key] += int(value[0]) * 1024
-    return totals
-
-
-class ResourceSampler:
-    """Record the job's memory: the cgroup's and Core's and Dumplings' own.
-
-    It samples every SAMPLE_SECONDS and at every progress report, so a short phase is measured
-    too. One JSON line per sample goes to ``resources.jsonl`` beside the component logs, with
-    the job's phase and the heights it last reported; the peaks per phase go into its progress
-    (``memory_peaks``). PBS's mem counts the page cache as well and overstates the need.
-    """
-
-    def __init__(self, worker: Worker, interval: float = SAMPLE_SECONDS) -> None:
-        self.worker = worker
-        self.interval = interval
-        self.peaks: dict[str, dict[str, int]] = {}
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self.run, name="resource-sampler", daemon=True)
-        self.lock = threading.Lock()
-
-    def sample(self) -> JsonObject:
-        worker = self.worker
-        record: JsonObject = {
-            "t": utc_now(),
-            "phase": worker.phase,
-            "height": worker.last_height,
-            "cgroup": cgroup_memory(),
-            "processes": process_memory(),
-        }
-        try:
-            record["dumplings_height"] = int((worker.dumps / "Scanner/LastProcessedBlockHeight.txt").read_text())
-        except (OSError, ValueError):
-            pass
-        values = {f"cgroup_{key}": value for key, value in record["cgroup"].items() if key != "limit"}
-        for name, entry in record["processes"].items():
-            values[f"{name}_rss_anon"] = entry["rss_anon"]
-            values[f"{name}_rss_file"] = entry["rss_file"]
-        with self.lock:
-            peaks = self.peaks.setdefault(worker.phase or "start", {})
-            for key, value in values.items():
-                peaks[key] = max(peaks.get(key, 0), value)
-        return record
-
-    def record(self) -> None:
-        """Take one sample and append it to resources.jsonl; a failure is only reported."""
-        try:
-            record = self.sample()
-            with self.lock:
-                self.worker.logs.mkdir(parents=True, exist_ok=True)
-                with (self.worker.logs / "resources.jsonl").open("a", encoding="utf-8") as log:
-                    log.write(json.dumps(record) + "\n")
-        except OSError as error:
-            print(f"Resource sample failed: {error}", file=sys.stderr, flush=True)
-
-    def run(self) -> None:
-        while True:
-            self.record()
-            if self.stop.wait(self.interval):
-                return
-
-    def start(self) -> None:
-        self.thread.start()
-
-    def close(self) -> None:
-        self.stop.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=10)
-
-    def snapshot(self) -> dict[str, dict[str, int]]:
-        with self.lock:
-            return {phase: dict(values) for phase, values in self.peaks.items()}
 
 
 @contextmanager
@@ -768,51 +559,6 @@ class Worker:
         manifest_uri = prefix.rstrip("/") + "/manifest.json"
         self.uploaded[manifest_uri] = {key: manifest[key] for key in ("archive_size", "member_bytes")}
         return manifest_uri
-
-    def publish_dumplings(self, height: int) -> str:
-        """Mirror Scanner/ incrementally; manifest.json, written last, makes the copy readable.
-
-        Only changed files travel. The copy is checked by object sizes, never read back.
-        """
-        scanner = self.dumps / "Scanner"
-        scanner_complete(scanner, height)
-        prefix = self.c["dumplings_uri"].rstrip("/")
-        manifest_uri = prefix + "/manifest.json"
-        files = file_sizes(scanner)
-        self.storage.remove(manifest_uri)
-        self.progress("dumplings-backup")
-        self.storage.run("sync", "--delete", str(scanner) + "/", prefix + "/Scanner/", check=True, timeout=6 * 3600)
-        if self.storage.sizes(prefix + "/Scanner/") != files:
-            raise ValueError("The Dumplings copy in S3 does not match Scanner/")
-        manifest = {
-            "run_id": self.run_id,
-            "last_processed_height": height,
-            "files": files,
-            "list_sha256": scanner_hashes(scanner),
-            "upload_validation": "size-only",
-            "uploaded_at": utc_now(),
-        }
-        self.publish_json(manifest_uri, manifest)
-        return manifest_uri
-
-    def restore_dumplings(self, manifest_uri: str, destination: Path) -> None:
-        """Explicit recovery of Scanner/ into a new directory, checked against the manifest."""
-        files = self.storage.cat_json(manifest_uri).get("files")
-        if (
-            not isinstance(files, dict)
-            or not files
-            or any(name.startswith("/") or ".." in Path(name).parts for name in files)
-        ):
-            raise ValueError("Invalid Dumplings manifest")
-        staging = new_staging(destination)
-        try:
-            self.storage.copy(manifest_uri.rsplit("/", 1)[0] + "/Scanner/*", str(staging) + "/", timeout=6 * 3600)
-            if file_sizes(staging) != files:
-                raise ValueError("The restored Scanner/ does not match its manifest")
-            staging.rename(destination)
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging)
 
     def settled_chain(self) -> JsonObject:
         """Wait until an offline Core stops connecting the blocks it already stored.

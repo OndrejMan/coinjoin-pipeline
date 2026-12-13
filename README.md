@@ -7,8 +7,8 @@ is thin; heavy work runs in explicitly versioned container images.
 This is a local prototype and is not published to PyPI.
 
 Manual mainnet Core/Dumplings → BlockSci synchronization is described in
-[the synchronization runbook](docs/mainnet-synchronization.md). It chains six
-dependent PBS jobs (restore, producer, BlockSci, checkpoint, pack, clear) and
+[the synchronization runbook](docs/mainnet-synchronization.md). It chains restore, producer, BlockSci, checkpoint and pack, with optional
+reindex after restore and clear after pack. It
 carries the data from one run to the next in its S3 backups.
 
 ## Install and run
@@ -27,6 +27,7 @@ cjp doctor
 
 # An experiment is a YAML file; the command line only adds launch values.
 # Every run goes Kubernetes → S3 → PBS: fill in the namespace, kubeconfig and S3 keys first.
+cjp plan examples/metacentrum-regtest-s3.yaml --json
 cjp run examples/metacentrum-regtest-s3.yaml --dry-run
 cjp run examples/metacentrum-regtest-s3.yaml
 cjp run examples/metacentrum-regtest-s3.yaml --set min_input_count=15
@@ -205,11 +206,22 @@ repeatable `--pbs-job STAGE=JOB_ID`; job state changes are included in the
 prefixed stream. Pipeline actions are `full-run`, `emulate`, `pbs-from-s3`,
 `compare-versions` and `mainnet-sync`. BlockSci tasks belong under `blocksci.task`.
 
+Use `cjp plan CONFIG.yaml --json` to inspect the effective plan without a launch.
+Use `-` as the file name to read YAML on stdin, or omit `--json` for text.
+The planner accepts the same setting and image overrides as `run`. It validates
+the configuration locally. It does not check the scenario file, the registry,
+GitHub, S3, Kubernetes or PBS. Tags and source refs are shown as requested.
+A generated run ID belongs to this preview only. Pass `--run-id` for a stable ID.
+Resuming depends on the saved conductor bundle and is outside this offline view.
+
 `cjp --help` lists every YAML key grouped by configuration section, each with
 its description and default, and the launch overrides; every utility answers
 `--help` too. Overrides given after `cjp run CONFIG.yaml` replace the file's
 value. A `--dry-run` prints the resolved
-run directory and component images before the execution plan. Exit codes:
+run directory and component images before the execution plan. For new
+`full-run` experiments, `pbs-from-s3` and `compare-versions`, the preview
+lists the PBS jobs with their dependencies, resource requests, run-relative
+inputs and primary outputs before printing the scripts. Exit codes:
 `0` success; `2` invalid configuration or arguments, a failed preflight check
 (each problem on its own `ERROR:` line), or an execution failure reported as
 `[ERROR] ...`; `3` `clean-s3` not confirmed; `5` an unexpected runtime error,
@@ -348,7 +360,11 @@ MetaCentrum's `oven` node has, and `kubectl` from the environment modules in
 `pbs.conductor.modules` (MetaCentrum: `kubectl`, without a version so that the newest one
 loads), loaded before the pipeline; `.pipeline/conductor/tools-<PBS job>.json` records which. A
 conductor that PBS killed leaves the run where it was: `cjp run <file> --resume-run
---run-id <id>` submits a new one, which keeps what is finished or still running. Once the
+--run-id <id>` submits a new one, which keeps what is finished or still running.
+The frontend reads the saved experiment and conductor budget from the bundle before
+submission. The local invocation supplies the run ID, storage access, runs root and
+whether to detach. Editing stage budgets locally does not change a resumed experiment.
+Once the
 job is submitted the run needs nothing from the launching host: its state is the job's in
 PBS and the markers under `.pipeline/conductor/` of the run prefix, which `cjp status
 --markers --s3-job-ids` and `cjp watch --conductor-log` read from any host with the same
@@ -479,6 +495,8 @@ replaces the same value from YAML; `--set` values apply in order before the
 named overrides. Programmatic consumers load the schema through
 the immutable typed `PipelineConfiguration.from_mapping()`, or
 `PipelineConfiguration.from_paths()` for YAML paths such as `artifacts.uri`.
+The returned object separates the frozen experiment (`config.experiment`) from the
+options of this invocation (`config.launch`). YAML and CLI names stay unchanged.
 
 The typed schema also covers the advanced modes used by decomposed and mainnet
 workflows:
@@ -591,6 +609,8 @@ against the producer labels (`detector_evaluations.dumplings` and the report's
 `dumplings` section). It uses the run's `min_input_count` as its minimum Wasabi 2
 input count. A `pbs-from-s3` with only `stages.dumplings` (and the same
 `min_input_count` as the run) adds it to a finished run and rebuilds the report.
+Before submitting Dumplings, the launcher checks that the run already contains
+`coinjoin-analysis_data/coinjoin_tx_info.json` and `blocksci-analysis_data/blocksci_analysis.json`.
 `dumplings.image` and `dumplings.core_image` name the scanner and the Bitcoin Core image.
 
 ### Comparing versions of an analyzer

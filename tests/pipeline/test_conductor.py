@@ -1,6 +1,7 @@
 """The conductor: the PBS job that drives an S3 full-run, its bundle and the command that submits it."""
 
 import json
+import shutil
 import os
 import signal
 import subprocess
@@ -18,6 +19,7 @@ from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE
 from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.execution import orchestrator
 from coinjoin_pipeline.execution import conductor
+from coinjoin_pipeline.execution.run_manifest import ManifestPublication
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError
 from coinjoin_pipeline.manifest import pipeline_source
@@ -43,7 +45,7 @@ def full_run(tmp_path: Path, overrides=None) -> PipelineConfiguration:
 
 def script(tmp_path: Path, **overrides) -> str:
     values = {
-        "target": S3Target.from_args(full_run(tmp_path)),
+        "target": S3Target.from_args(full_run(tmp_path).experiment),
         "queue": "oven",
         "mem": "150mb",
         "walltime": "10:00:00",
@@ -57,7 +59,7 @@ def script(tmp_path: Path, **overrides) -> str:
 def test_the_bundled_experiment_carries_what_the_file_set_and_what_the_launcher_resolved(tmp_path: Path) -> None:
     args = full_run(tmp_path, {"detach": True, "pbs.conductor.queue": "oven"})
 
-    experiment = conductor.conductor_configuration(args)
+    experiment = conductor.conductor_configuration(args.experiment)
 
     # The conductor reads the bundle's scenario and gets its own launch settings.
     assert experiment["scenario"] == "scenario.json"
@@ -66,18 +68,18 @@ def test_the_bundled_experiment_carries_what_the_file_set_and_what_the_launcher_
     assert experiment["emulation_retries"] == 2
     assert experiment["pbs"]["conductor"] == {"queue": "oven"}
     # Resolved here, so the node's environment cannot name other images.
-    assert experiment["images"]["emulator"] == args.images.emulator
-    assert experiment["images"]["unified_report"] == args.images.unified_report
-    assert experiment["images"]["blocksci"] == args.images.blocksci
+    assert experiment["images"]["emulator"] == args.experiment.images.emulator
+    assert experiment["images"]["unified_report"] == args.experiment.images.unified_report
+    assert experiment["images"]["blocksci"] == args.experiment.images.blocksci
     # What the bundle holds decodes to the same run as the launcher's configuration.
     decoded = RunContext.prepare(PipelineConfiguration.from_mapping(experiment)).config
-    assert decoded.images == args.images
-    assert decoded.stages == args.stages
-    assert decoded.kubernetes.namespace == "shared-ns"
+    assert decoded.experiment.images == args.experiment.images
+    assert decoded.experiment.stages == args.experiment.stages
+    assert decoded.experiment.kubernetes.namespace == "shared-ns"
 
 
 def test_the_bundle_is_a_checkout_the_conductor_can_run_from(tmp_path: Path) -> None:
-    bundle = conductor.write_bundle(full_run(tmp_path), SOURCE, tmp_path)
+    bundle = conductor.write_bundle(full_run(tmp_path).experiment, SOURCE, tmp_path, walltime="48:00:00")
 
     with tarfile.open(bundle) as archive:
         names = set(archive.getnames())
@@ -98,27 +100,29 @@ def test_the_bundle_is_a_checkout_the_conductor_can_run_from(tmp_path: Path) -> 
 def test_a_run_whose_scenario_file_is_missing_is_refused(tmp_path: Path) -> None:
     args = full_run(tmp_path, {"scenario": str(tmp_path / "missing.json")})
     with pytest.raises(RuntimeError, match="Scenario file not found"):
-        conductor.bundled_scenario(args)
+        conductor.bundled_scenario(args.experiment)
 
 
 def test_the_walltime_covers_every_emulation_attempt_and_every_stage(tmp_path: Path) -> None:
     args = full_run(tmp_path, {"emulation_timeout": 3600, "pbs.walltime": "02:00:00"})
-    plan = conductor.full_run_plan_from_args(args)
+    plan = conductor.full_run_plan_from_args(args.experiment)
     stages = len(plan.scheduled())
     assert stages >= 3
 
     # Three attempts of one hour plus the 30 min a Job may take to start; each stage two hours
     # plus its one-hour queue margin; half an hour for the conductor itself.
     expected = 3 * (3600 + 1800) + stages * (2 * 3600 + 3600) + 1800
-    assert conductor.conductor_walltime(args, plan) == f"{expected // 3600:02d}:{expected % 3600 // 60:02d}:00"
+    assert (
+        conductor.conductor_walltime(args.experiment, plan) == f"{expected // 3600:02d}:{expected % 3600 // 60:02d}:00"
+    )
 
     week = full_run(tmp_path, {"emulation_timeout": 30 * 24 * 3600})
-    assert conductor.conductor_walltime(week, plan) == "720:00:00"
+    assert conductor.conductor_walltime(week.experiment, plan) == "720:00:00"
 
 
 def test_the_conductor_asks_for_little_memory_on_the_shared_node(tmp_path: Path) -> None:
     # The oven node is shared and has 8 GB; there 250 MB jobs were killed at up to 400 MB.
-    assert full_run(tmp_path).pbs.conductor.mem == "500mb"
+    assert full_run(tmp_path).experiment.pbs.conductor.mem == "500mb"
     assert "#PBS -l select=1:ncpus=1:mem=150mb\n" in script(tmp_path, mem="150mb")
 
 
@@ -157,7 +161,8 @@ def test_the_launchers_source_record_survives_into_a_tree_without_git(tmp_path: 
 class Launch:
     """launch_full_run with S3, PBS and the registry replaced; records what it did in order."""
 
-    def __init__(self, *, bundle=True, staged=True, live=None):
+    def __init__(self, *, bundle=True, staged=True, live=None, saved=None):
+        self.saved = saved
         self.events: list[str] = []
         self.uploads: dict[str, str] = {}
         self.script = ""
@@ -176,16 +181,24 @@ class Launch:
         def record(_access, _prefix, stage, path):
             self.events.append(f"record {stage} {Path(path).read_text().strip()}")
 
-        if not args.dry_run:
+        def download(_access, command, uri, path):
+            assert command == "cp" and uri == f"{PREFIX}/.pipeline/conductor/bundle.tar.gz"
+            if self.saved is not None:
+                shutil.copyfile(self.saved, path)
+            else:
+                conductor.write_bundle(args.experiment, SOURCE, Path(path).parent, walltime="48:00:00")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        if not args.launch.dry_run:
             # The record the CLI writes before it executes the command.
-            store_host_manifest(args.runs_path / "run-1" / "research_manifest.json", {"launch_id": "launch-1"})
+            store_host_manifest(args.launch.runs_path / "run-1" / "research_manifest.json", {"launch_id": "launch-1"})
 
         with (
             mock.patch.object(conductor, "pin_emulation_images", side_effect=lambda value: value) as pin,
             mock.patch.object(conductor, "pipeline_source", return_value=SOURCE),
             mock.patch.object(conductor, "require_qsub"),
             mock.patch.object(conductor, "s3_access_preflight"),
-            mock.patch.object(conductor, "stage_kubernetes_run", side_effect=lambda _: self.events.append("stage")),
+            mock.patch.object(conductor, "stage_kubernetes_run", side_effect=lambda *_: self.events.append("stage")),
             mock.patch.object(
                 conductor,
                 "staged_exporters_state",
@@ -194,6 +207,7 @@ class Launch:
             mock.patch.object(conductor, "s3_object_exists", side_effect=lambda *_: self.bundle),
             mock.patch.object(conductor, "live_conductor", side_effect=lambda *_: self.live),
             mock.patch.object(conductor, "upload_s3_file", upload),
+            mock.patch.object(conductor, "run_s5cmd", download),
             mock.patch.object(
                 conductor, "clear_s3_stage_markers", side_effect=lambda *_: self.events.append("clear markers")
             ),
@@ -204,14 +218,18 @@ class Launch:
             ) as follow,
             mock.patch.object(conductor, "print_full_run_plan") as plan,
             mock.patch.object(
-                conductor, "publish_run_manifest", side_effect=lambda *_, **__: self.events.append("publish record")
+                ManifestPublication, "publish", side_effect=lambda *_, **__: self.events.append("publish record")
             ),
             mock.patch.object(
-                conductor, "hand_over_run_manifests", side_effect=lambda: self.events.append("hand over record")
+                ManifestPublication, "hand_over", side_effect=lambda: self.events.append("hand over record")
             ),
         ):
             self.pin, self.follow, self.plan = pin, follow, plan
-            conductor.launch_full_run(args)
+            context = RunContext.prepare(args)
+            if args.launch.resume_run and not args.launch.dry_run:
+                context = conductor.prepare_resume(context)
+            self.context = context
+            conductor.launch_full_run(context)
         return self
 
 
@@ -232,9 +250,9 @@ def test_a_new_run_is_staged_bundled_and_handed_to_the_conductor(tmp_path: Path)
         "upload /.pipeline/conductor/bundle.tar.gz",
         "clear markers",
         "qsub",
-        "record conductor 77.pbs-m1.metacentrum.cz",
         # The job now owns the launch record in S3: this command's own end must not replace its outcome.
         "hand over record",
+        "record conductor 77.pbs-m1.metacentrum.cz",
         "follow",
     ]
     launch.pin.assert_called_once()
@@ -267,7 +285,7 @@ def test_a_launch_the_bundle_cannot_carry_is_refused_before_the_prefix_is_touche
 def test_detach_returns_once_the_conductor_is_recorded(tmp_path: Path, capsys) -> None:
     launch = Launch(bundle=False).run(full_run(tmp_path, {"detach": True}))
 
-    assert launch.events[-2:] == ["record conductor 77.pbs-m1.metacentrum.cz", "hand over record"]
+    assert launch.events[-2:] == ["hand over record", "record conductor 77.pbs-m1.metacentrum.cz"]
     launch.follow.assert_not_called()
     assert "Detached; PBS job 77.pbs-m1.metacentrum.cz drives run run-1" in capsys.readouterr().out
 
@@ -281,10 +299,52 @@ def test_resume_submits_a_new_conductor_over_the_bundle_the_run_has(tmp_path: Pa
         "publish record",
         "clear markers",
         "qsub",
-        "record conductor 77.pbs-m1.metacentrum.cz",
         "hand over record",
+        "record conductor 77.pbs-m1.metacentrum.cz",
     ]
     launch.pin.assert_not_called()
+
+
+def test_resume_uses_the_bundled_experiment_and_only_the_current_launch_options(tmp_path: Path):
+    original = full_run(tmp_path, {"pbs.blocksci.walltime": "48:00:00", "pbs.conductor.queue": "original"})
+    saved_source = {"origin": "checkout", "commit": "frozen", "dirty": False}
+    plan = conductor.full_run_plan_from_args(original.experiment)
+    expected = conductor.conductor_walltime(original.experiment, plan)
+    bundle = conductor.write_bundle(original.experiment, saved_source, tmp_path, walltime=expected)
+    request = full_run(
+        tmp_path,
+        {
+            "resume_run": True,
+            "detach": True,
+            "pbs.blocksci.walltime": "02:00:00",
+            "pbs.conductor.queue": "changed",
+            "emulation_retries": 0,
+            "stages.analysis": False,
+        },
+    )
+    launch = Launch(saved=bundle).run(request)
+    assert f"#PBS -l walltime={expected}\n" in launch.script
+    assert "#PBS -q original\n" in launch.script
+    assert "DRIVE_RETRIES=2\n" in launch.script
+    assert "frozen" in launch.script
+    assert launch.context.config.experiment.stages == original.experiment.stages
+    assert launch.context.config.launch == request.launch
+    launch.follow.assert_not_called()
+
+
+def test_resume_refuses_a_foreign_bundle_before_publication(tmp_path: Path):
+    stored = full_run(tmp_path, {"run_id": "other-run"})
+    launch = Launch(saved=conductor.write_bundle(stored.experiment, SOURCE, tmp_path, walltime="48:00:00"))
+    with pytest.raises(RuntimeError, match="does not describe this run"):
+        launch.run(full_run(tmp_path, {"resume_run": True}))
+    assert not launch.events
+
+
+def test_resume_dry_run_does_not_invent_resources_from_the_local_yaml(tmp_path, capsys):
+    launch = Launch(bundle=False).run(full_run(tmp_path, {"resume_run": True, "dry_run": True}))
+    output = capsys.readouterr().out
+    assert "bundle.tar.gz" in output and "#PBS" not in output
+    assert not launch.events
 
 
 @pytest.mark.parametrize(
@@ -378,12 +438,11 @@ def test_the_orchestrator_launches_a_full_run_and_drives_only_inside_the_conduct
 ) -> None:
     args = full_run(tmp_path, overrides)
     with (
-        mock.patch.object(orchestrator, "acquire_lock"),
         mock.patch.object(orchestrator, "launch_full_run") as launch,
         mock.patch.object(orchestrator, "resume_full_run") as drive,
         mock.patch.object(orchestrator, "kerberos_ticket_renewal") as renewal,
     ):
-        orchestrator.run_configuration(args)
+        orchestrator.run_configuration(RunContext.prepare(args))
 
     assert (launch.call_count, drive.call_count) == ((1, 0) if called == "launch" else (0, 1))
     # One qsub needs no ticket that lasts for hours; following or driving does.
@@ -430,13 +489,12 @@ def test_only_the_job_driving_a_run_reports_an_infrastructure_failure_as_retryab
 ) -> None:
     args = full_run(tmp_path, overrides)
     with (
-        mock.patch.object(orchestrator, "acquire_lock"),
         mock.patch.object(orchestrator, "launch_full_run", side_effect=error),
         mock.patch.object(orchestrator, "resume_full_run", side_effect=error),
         mock.patch.object(orchestrator, "kerberos_ticket_renewal"),
         pytest.raises(SystemExit) as exited,
     ):
-        orchestrator.run_configuration(args)
+        orchestrator.run_configuration(RunContext.prepare(args))
 
     assert exited.value.code == code
 
@@ -672,3 +730,69 @@ def test_a_missing_bundle_fails_the_run_instead_of_hanging(tmp_path: Path) -> No
 
     assert process.returncode == 1
     assert (remote / "failed").is_file()
+
+
+def test_unsafe_stage_budget_is_rejected_before_launching_the_conductor(tmp_path):
+    launch = Launch(bundle=False)
+    with pytest.raises(PBSError, match="Unsupported PBS memory"):
+        launch.run(full_run(tmp_path, {"pbs.unified_report.mem": "invalid"}))
+    assert launch.events == []
+    launch.pin.assert_not_called()
+
+
+def test_corrupt_bundle_never_reaches_submission(tmp_path: Path):
+    broken = tmp_path / "broken.tar.gz"
+    broken.write_bytes(b"partial")
+    launch = Launch(saved=broken)
+    with pytest.raises(RuntimeError, match="Invalid conductor bundle"):
+        launch.run(full_run(tmp_path, {"resume_run": True}))
+    assert not launch.events
+
+
+def test_resume_of_an_older_bundle_derives_its_budget_from_the_original_stages(tmp_path: Path):
+    original = full_run(tmp_path, {"pbs.blocksci.walltime": "48:00:00"})
+    path = tmp_path / "previous.tar.gz"
+    with tarfile.open(path, "w:gz") as archive:
+        conductor._add_text(archive, "experiment.yaml", json.dumps(conductor.conductor_configuration(original.experiment)))
+        conductor._add_text(archive, "source.json", json.dumps(SOURCE))
+    request = full_run(tmp_path, {"resume_run": True, "pbs.blocksci.walltime": "02:00:00"})
+    launch = Launch(saved=path).run(request)
+    plan = conductor.full_run_plan_from_args(original.experiment)
+    expected = conductor.conductor_walltime(original.experiment, plan)
+    assert f"#PBS -l walltime={expected}\n" in launch.script
+
+
+def test_refused_resume_stays_in_local_history_without_overwriting_s3(tmp_path: Path):
+    from coinjoin_pipeline import cli
+
+    original = full_run(tmp_path)
+    root = original.launch.runs_path
+    target = root / "run-1/research_manifest.json"
+    store_host_manifest(target, {"launch_id": "original", "status": "handed-over"})
+    request = tmp_path / "resume.yaml"
+    request.write_text(json.dumps(conductor.conductor_configuration(original.experiment)))
+    saved = conductor.write_bundle(original.experiment, SOURCE, tmp_path, walltime="01:23:00")
+
+    def download(_access, _command, _uri, path):
+        shutil.copyfile(saved, path)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    with (
+        mock.patch.object(cli, "doctor_check", return_value=[]),
+        mock.patch.object(conductor, "require_qsub"),
+        mock.patch.object(conductor, "s3_access_preflight"),
+        mock.patch.object(conductor, "staged_exporters_state", return_value=("complete", [])),
+        mock.patch.object(conductor, "s3_object_exists", return_value=True),
+        mock.patch.object(conductor, "run_s5cmd", download),
+        mock.patch.object(conductor, "live_conductor", return_value="123.pbs"),
+        mock.patch.object(ManifestPublication, "publish") as publish,
+        mock.patch.object(conductor, "submit_pbs") as submit,
+    ):
+        result = cli.main(["run", str(request), "--runs-root", str(root), "--resume-run", "--detach"])
+    assert result == EXIT_FAILURE
+    publish.assert_not_called()
+    submit.assert_not_called()
+    record = json.loads(target.read_text())
+    assert record["earlier_host_launchers"][0]["launch_id"] == "original"
+    assert record["host_launcher"]["status"] == "failed"
+    assert record["host_launcher"]["configuration"]["pbs"]["conductor"]["walltime"] == "01:23:00"

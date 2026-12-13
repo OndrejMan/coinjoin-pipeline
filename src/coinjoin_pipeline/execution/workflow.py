@@ -22,11 +22,10 @@ from exporters.artifact_paths import (
 
 from coinjoin_pipeline.configuration import PipelineConfiguration
 from coinjoin_pipeline.execution.pbs.validation import PBSError
-from coinjoin_pipeline.execution.pbs_settings import stage_pbs_resources
 from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
 from coinjoin_pipeline.execution.markers import cancel_dependent_pbs_job, wait_for_pbs_stage
-from coinjoin_pipeline.execution.stage_submission import full_run_plan_from_args, submit_pbs_graph
-from coinjoin_pipeline.execution.stages import StageGraph, StagePlan, RESOURCE_GROUPS
+from coinjoin_pipeline.execution.stage_submission import submit_pbs_graph
+from coinjoin_pipeline.execution.stages import ExecutionPlan, StagePlan
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
     S3Access,
@@ -39,13 +38,12 @@ from coinjoin_pipeline.storage.s3 import (
 
 def _wait_for_pbs_stage(
     *,
-    plan: StageGraph,
+    plan: ExecutionPlan,
     stage: StagePlan,
     job_id: str,
     pending: tuple[tuple[StagePlan, str], ...],
     run_prefix: str,
     access: S3Access,
-    walltime: str,
 ) -> None:
     """Wait for a PBS marker and cancel only the stages the graph blocks.
 
@@ -60,7 +58,7 @@ def _wait_for_pbs_stage(
             job_id=job_id,
             run_prefix=run_prefix,
             access=access,
-            walltime=walltime,
+            walltime=stage.resources.walltime,
         )
     except (ArtifactTransportError, PBSError):
         blocked = {dependent.name for dependent in plan.dependents_of(stage.name)}
@@ -77,32 +75,27 @@ def _wait_for_pbs_stage(
         raise
 
 
-def print_full_run_plan(args: PipelineConfiguration) -> None:
+def print_full_run_plan(args: PipelineConfiguration, plan: ExecutionPlan) -> None:
     """Dry run of a new S3 full-run: the emulation's resources, the waits and the PBS graph, nothing applied."""
-    target = S3Target.from_args(args)
+    target = S3Target.from_args(args.experiment)
     run_prefix = run_prefix_uri(target.artifact_uri, target.run_id)
-    plan = full_run_plan_from_args(args)
     run_kubernetes_emulation(args)
-    print(f"[dry-run] Would wait for {upload_marker_uri(run_prefix, 'done')} (timeout {args.emulation_timeout}s)")
-    if args.emulation_retries:
+    print(f"[dry-run] Would wait for {upload_marker_uri(run_prefix, 'done')} (timeout {args.experiment.emulation_timeout}s)")
+    if args.experiment.emulation_retries:
         print(
-            f"[dry-run] A failed emulation would run again up to {args.emulation_retries} times under the "
+            f"[dry-run] A failed emulation would run again up to {args.experiment.emulation_retries} times under the "
             f"same run ID, each failed attempt archived below {run_prefix}/{EMULATION_ATTEMPTS_DIR}/"
         )
     # Without analyzers the run ends at the emulation upload and submits no stage.
     if plan.scheduled():
-        submit_pbs_graph(args)
+        submit_pbs_graph(args, plan=plan)
     for stage in plan.scheduled():
         print(f"[dry-run] Would wait for {stage_marker_uri(run_prefix, stage.name, 'done')}")
 
 
-def wait_for_pbs_graph(
-    args: PipelineConfiguration, plan: StageGraph, jobs: dict[str, str], run_prefix: str, access: S3Access
-) -> None:
+def wait_for_pbs_graph(plan: ExecutionPlan, jobs: dict[str, str], run_prefix: str, access: S3Access) -> None:
     """Wait for every submitted or adopted stage in graph order; stages without a job are skipped."""
-    submitted: list[tuple[StagePlan, str]] = [
-        (stage, jobs[stage.name]) for stage in plan.scheduled() if stage.name in jobs
-    ]
+    submitted = [(stage, jobs[stage.name]) for stage in plan.scheduled() if stage.name in jobs]
     for index, (stage, job_id) in enumerate(submitted):
         _wait_for_pbs_stage(
             plan=plan,
@@ -111,7 +104,6 @@ def wait_for_pbs_graph(
             pending=tuple(submitted[index + 1 :]),
             run_prefix=run_prefix,
             access=access,
-            walltime=stage_pbs_resources(args, RESOURCE_GROUPS[stage.kind]).walltime,
         )
 
 

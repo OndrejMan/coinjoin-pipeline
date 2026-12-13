@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from coinjoin_pipeline.configuration import PipelineConfiguration, required
+from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
 from coinjoin_pipeline.execution.kubernetes import (
     EMULATION_JOB_START_TIMEOUT_SECONDS,
     collect_emulation_diagnostics,
@@ -60,7 +60,7 @@ def record_emulation_attempt(access: S3Access, run_prefix: str, attempt: int) ->
     write_s3_text(access, f"{attempt}\n", emulation_attempt_uri(run_prefix))
 
 
-def emulation_job(args: PipelineConfiguration) -> dict | None:
+def emulation_job(args: Experiment) -> dict | None:
     """The run's emulation Job, None when Kubernetes says it does not exist."""
     kubeconfig = resolve_kubeconfig(args.kubernetes.kubeconfig)
     if not kubeconfig.is_file():
@@ -80,7 +80,7 @@ def emulation_job(args: PipelineConfiguration) -> dict | None:
 
 
 def _start_emulation_attempt(args: PipelineConfiguration, run_prefix: str, access: S3Access, attempt: int) -> None:
-    attempts = args.emulation_retries + 1
+    attempts = args.experiment.emulation_retries + 1
     if attempt > 1:
         print(f"[full-run] Starting emulation attempt {attempt} of {attempts}")
     run_kubernetes_emulation(args)
@@ -105,8 +105,8 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
     leaves an active Job this function adopts under the previous number, which can cost
     one attempt more than configured but never one less.
     """
-    run_id = required(args.run_id, "run_id")
-    attempts = args.emulation_retries + 1
+    run_id = required(args.experiment.run_id, "run_id")
+    attempts = args.experiment.emulation_retries + 1
     done_uri, failed_uri = upload_marker_uri(run_prefix, "done"), upload_marker_uri(run_prefix, "failed")
     submitted = submitted_emulation_attempt(access, run_prefix)
     while True:
@@ -117,27 +117,27 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
         if upload == "failed":
             failure = f"the emulation of run {run_id} failed ({failed_uri}); there is nothing to resume"
         else:
-            job = emulation_job(args)
+            job = emulation_job(args.experiment)
             if job is None and submitted == 0:
                 if staged_exporters_state(access, run_prefix)[0] != STAGED_EXPORTERS_COMPLETE:
                     raise RuntimeError(
                         f"run {run_id} was never prepared: {run_prefix}/ holds no staged exporters; "
                         "start it without --resume-run"
                     )
-                if args.dry_run:
+                if args.launch.dry_run:
                     print(f"[dry-run] Would start the emulation and wait for {done_uri}")
                     return
                 submitted = 1
                 _start_emulation_attempt(args, run_prefix, access, submitted)
-                job = emulation_job(args)
+                job = emulation_job(args.experiment)
             state = None if job is None else emulation_job_state(job)
             if job is not None and state not in {"done", "failed"}:
-                if args.dry_run:
+                if args.launch.dry_run:
                     print(f"[dry-run] Would keep waiting for {done_uri}")
                     return
                 print("[full-run] Emulation Job is active; waiting for its upload")
                 try:
-                    wait_for_emulation_upload(args, run_prefix, access)
+                    wait_for_emulation_upload(args.experiment, run_prefix, access)
                     return
                 except ArtifactTransportError as error:
                     failure = str(error)
@@ -149,16 +149,16 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
         submitted = max(submitted, 1)
         if submitted >= attempts:
             raise RunFailedError(f"{failure}, start a new run")
-        if args.dry_run:
+        if args.launch.dry_run:
             print(f"[dry-run] Would run the emulation again as attempt {submitted + 1} of {attempts}")
             return
         print(f"[full-run] Emulation attempt {submitted} of {attempts} failed: {failure}", file=sys.stderr)
-        prepare_emulation_retry(args, run_prefix, access, failed_attempt=submitted)
+        prepare_emulation_retry(args.experiment, run_prefix, access, failed_attempt=submitted)
         submitted += 1
         _start_emulation_attempt(args, run_prefix, access, submitted)
 
 
-def wait_for_emulation_upload(args: PipelineConfiguration, run_prefix: str, access: S3Access) -> None:
+def wait_for_emulation_upload(args: Experiment, run_prefix: str, access: S3Access) -> None:
     """Wait for the uploader's marker; a failure collects diagnostics and deletes the Job.
 
     The upload marker, or its failure or timeout, ends the Job's use of its S3 key, so a
@@ -180,7 +180,7 @@ def wait_for_emulation_upload(args: PipelineConfiguration, run_prefix: str, acce
 
 
 def _wait_for_emulation_upload(
-    args: PipelineConfiguration, run_prefix: str, access: S3Access, kubeconfig_path: Path, run_id: str
+    args: Experiment, run_prefix: str, access: S3Access, kubeconfig_path: Path, run_id: str
 ) -> None:
     job_name = emulation_job_name(run_id)
     print(f"[full-run] Waiting for emulation upload marker {upload_marker_uri(run_prefix, 'done')}")

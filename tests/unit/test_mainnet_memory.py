@@ -6,8 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from coinjoin_pipeline.node import mainnet_worker
-from coinjoin_pipeline.node.mainnet_worker import ResourceSampler
+from coinjoin_pipeline.node import mainnet_memory
+from coinjoin_pipeline.node.mainnet_memory import ResourceSampler
 
 # The fixtures come from the synchronization tests; pytest finds them by these names.
 from test_mainnet_sync import config, worker  # noqa: F401
@@ -19,13 +19,13 @@ def test_cgroup_memory_reads_v1_and_v2(tmp_path):
     (v2 / "cgroup").write_text("0::/job\n")
     (v2 / "sys/job/memory.stat").write_text("anon 100\nfile 200\n")
     (v2 / "sys/job/memory.max").write_text("4096\n")
-    assert mainnet_worker.cgroup_memory(v2 / "cgroup", v2 / "sys") == {"anon": 100, "file": 200, "limit": 4096}
+    assert mainnet_memory.cgroup_memory(v2 / "cgroup", v2 / "sys") == {"anon": 100, "file": 200, "limit": 4096}
     v1 = tmp_path / "v1"
     (v1 / "sys/memory/job").mkdir(parents=True)
     (v1 / "cgroup").write_text("4:memory:/job\n")
     (v1 / "sys/memory/job/memory.stat").write_text("total_rss 7\ntotal_cache 9\n")
     (v1 / "sys/memory/job/memory.limit_in_bytes").write_text("99\n")
-    assert mainnet_worker.cgroup_memory(v1 / "cgroup", v1 / "sys") == {"anon": 7, "file": 9, "limit": 99}
+    assert mainnet_memory.cgroup_memory(v1 / "cgroup", v1 / "sys") == {"anon": 7, "file": 9, "limit": 99}
 
 
 def test_process_memory_sums_only_this_jobs_core_and_dumplings(tmp_path):
@@ -45,7 +45,7 @@ def test_process_memory_sums_only_this_jobs_core_and_dumplings(tmp_path):
         (tmp_path / str(pid) / "status").write_text(
             f"Name:\t{name}\nPPid:\t{parent}\nRssAnon:\t{anon} kB\nRssFile:\t1 kB\n"
         )
-    memory = mainnet_worker.process_memory(proc=tmp_path, root=5)
+    memory = mainnet_memory.process_memory(proc=tmp_path, root=5)
     assert memory["bitcoind"] == {"rss_anon": 2048, "rss_file": 1024, "processes": 1}
     assert memory["dotnet"] == {"rss_anon": 7168, "rss_file": 2048, "processes": 2}
     assert set(memory) == {"bitcoind", "dotnet"}
@@ -55,7 +55,7 @@ def test_process_memory_of_the_running_worker_finds_its_own_child():
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
     try:
         names = {Path(sys.executable).name, Path(sys.executable).resolve().name, "python3"}
-        memory = mainnet_worker.process_memory(names=tuple(names))
+        memory = mainnet_memory.process_memory(names=tuple(names))
     finally:
         child.kill()
         child.wait()
@@ -64,8 +64,8 @@ def test_process_memory_of_the_running_worker_finds_its_own_child():
 
 def test_resource_peaks_follow_the_phase_and_reach_the_progress(worker, monkeypatch):
     values = iter([{"anon": 5}, {"anon": 9}, {"anon": 3}])
-    monkeypatch.setattr(mainnet_worker, "cgroup_memory", lambda: next(values))
-    monkeypatch.setattr(mainnet_worker, "process_memory", lambda: {})
+    monkeypatch.setattr(mainnet_memory, "cgroup_memory", lambda: next(values))
+    monkeypatch.setattr(mainnet_memory, "process_memory", lambda: {})
     worker.stage = "producer"
     worker.sampler = ResourceSampler(worker)
     # Each report samples once itself.

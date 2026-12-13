@@ -22,7 +22,7 @@ from exporters.artifact_paths import (
     WALLETS_INFO_FILE,
 )
 from exporters.common import file_sha256, save_json, tree_sha256
-from exporters.manifest import build_run_manifest, compare_run_manifests
+from exporters.manifest import ReportSource, build_run_manifest, compare_run_manifests
 from exporters.parameters import Detector
 
 
@@ -46,7 +46,7 @@ def run(tmp_path: Path) -> Path:
     staged = root / STAGED_EXPORTERS_DIR
     staged.mkdir(parents=True)
     (staged / "worker.py").write_text("# original")
-    manifest = build_run_manifest(root, None, Detector())
+    manifest = build_run_manifest(ReportSource.read(root), None, Detector())
     manifest["mode"] = "emulator"
     manifest["source_trees"]["exporters_sha256"] = tree_sha256(staged)
     save_json(root / REPORT_FILE, {"run_manifest": manifest})
@@ -138,7 +138,7 @@ def test_manifest_does_not_follow_declared_logs_outside_the_run(run):
     (run / EMULATOR_DATA_DIR / "Logs.txt").symlink_to(outside)
     sources = [{"path": name} for name in ("Logs.txt", "../../../Logs.txt", str(outside), "invalid.txt")]
     save_json(run / LABEL_MANIFEST_FILE, {"engine": "wasabi", "sources": sources})
-    manifest = build_run_manifest(run, None, Detector())
+    manifest = build_run_manifest(ReportSource.read(run), None, Detector())
     assert file_sha256(outside) not in manifest["inputs"].values()
 
 
@@ -150,7 +150,7 @@ def test_wallet_fallback_files_are_checked_and_compared_on_reexport(run, filenam
     save_json(path, {"alice": [{"address": "a"}]})
     assert load_wallet_address_mapping(path.parent, {}) == {"a": "alice"}
     assert verify_run(run)[filename] == "UNRECORDED"
-    saved = build_run_manifest(run, None, Detector())
+    saved = build_run_manifest(ReportSource.read(run), None, Detector())
     saved["source_trees"]["exporters_sha256"] = tree_sha256(run / STAGED_EXPORTERS_DIR)
     save_json(run / REPORT_FILE, {"run_manifest": saved})
     assert cli.main(["verify", str(run)]) == 0
@@ -159,7 +159,7 @@ def test_wallet_fallback_files_are_checked_and_compared_on_reexport(run, filenam
     assert load_wallet_address_mapping(path.parent, {}) == {}
     assert verify_run(run)[filename] == "MODIFIED"
     assert cli.main(["verify", str(run)]) == 5
-    current = build_run_manifest(run, None, Detector())
+    current = build_run_manifest(ReportSource.read(run), None, Detector())
     current["source_trees"] = saved["source_trees"]
     comparison = compare_run_manifests(saved, current)
     assert comparison["matches"] is False
@@ -191,7 +191,7 @@ def test_block_hash_covers_bytes_names_and_missing_blocks(run):
 
 
 def test_manifest_comparison_includes_changed_added_and_removed_inputs_and_code(run):
-    previous = build_run_manifest(run, None, Detector())
+    previous = build_run_manifest(ReportSource.read(run), None, Detector())
     current = deepcopy(previous)
     assert compare_run_manifests(previous, current)["matches"] is True
     current["inputs"][BASELINE_FILE] = "a" * 64

@@ -13,24 +13,36 @@ import json
 import signal
 import sys
 import traceback
-from collections.abc import Callable
 from pathlib import Path
 
 from exporters.artifact_paths import pbs_marker
 
-from coinjoin_pipeline.node.mainnet_jobs import blocksci, checkpoint, clear, pack, producer, reindex, restore
-from coinjoin_pipeline.node.mainnet_worker import ResourceSampler, Worker, atomic_json, read_json
+from coinjoin_pipeline.node.mainnet_jobs import blocksci, checkpoint, clear, pack, producer, reindex
+from coinjoin_pipeline.node.mainnet_dumplings import restore_dumplings
+from coinjoin_pipeline.node.mainnet_memory import ResourceSampler
+from coinjoin_pipeline.node.mainnet_restore import restore
+from coinjoin_pipeline.node.mainnet_worker import Worker, atomic_json, read_json
 from coinjoin_pipeline.node.index_store import IndexStore
 
-JOBS: dict[str, Callable[[Worker], None]] = {
-    "restore": restore,
-    "reindex": reindex,
-    "producer": producer,
-    "blocksci": blocksci,
-    "checkpoint": checkpoint,
-    "pack": pack,
-    "clear": clear,
-}
+
+def run_job(worker: Worker) -> None:
+    stage = worker.stage
+    if stage == "restore":
+        restore(worker)
+    elif stage == "reindex":
+        reindex(worker)
+    elif stage == "producer":
+        producer(worker)
+    elif stage == "blocksci":
+        blocksci(worker)
+    elif stage == "checkpoint":
+        checkpoint(worker)
+    elif stage == "pack":
+        pack(worker)
+    elif stage == "clear":
+        clear(worker)
+    else:
+        raise ValueError(f"Unknown synchronization stage {stage!r}")
 
 
 GENERIC_ERROR = "PBS stage failed before the worker recorded a cause; inspect the persistent job logs"
@@ -72,7 +84,7 @@ def main(argv: list[str] | None = None) -> None:
         worker.storage.restore_backup(args[2], Path(args[3]))
         return
     if args[1] == "restore-dumplings":
-        worker.restore_dumplings(args[2], Path(args[3]))
+        restore_dumplings(worker, args[2], Path(args[3]))
         return
     if args[1] == "failed":
         worker.stage = args[2][len("mainnet-") :] if args[2].startswith("mainnet-") else args[2]
@@ -84,7 +96,8 @@ def main(argv: list[str] | None = None) -> None:
         worker.report_storage()
         return
     worker.stage = args[1]
-    job = JOBS[args[1]]
+    if worker.stage not in worker.c["sync_stages"]:
+        raise ValueError(f"Unknown synchronization stage {worker.stage!r}")
     # The fixed state directory may hold the markers of an earlier run of this stage.
     (worker.run / f"{worker.stage}.quiescent").unlink(missing_ok=True)
     (worker.run / f"{worker.stage}.error").unlink(missing_ok=True)
@@ -104,7 +117,7 @@ def main(argv: list[str] | None = None) -> None:
             index.lock_exclusive()
         elif mode == "shared":
             index.lock_shared()
-        job(worker)
+        run_job(worker)
     except Exception as error:
         record_error(worker, error)
         raise

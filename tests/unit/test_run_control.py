@@ -434,3 +434,16 @@ def test_stop_without_kubectl_is_incomplete(tmp_path, monkeypatch, capsys) -> No
 
     assert code != 0
     assert "kubectl is missing" in json.loads(capsys.readouterr().out)["warnings"][0]
+
+
+def test_observations_keep_unavailable_pbs_and_failed_or_absent_markers_distinct():
+    from coinjoin_pipeline.run_records import StageState, observe_run
+    from coinjoin_pipeline.execution.probes import PROBE_TERMINAL, PROBE_UNKNOWN
+
+    jobs = {"analysis": "42.server"}
+    assert observe_run(jobs, None, None, None).stages["analysis"].phase is None
+    assert observe_run(jobs, {}, None, None).stages["analysis"].phase == PROBE_TERMINAL
+    unknown = StageState.from_qstat("42.server", "?")
+    assert unknown.phase == PROBE_UNKNOWN and not unknown.live and unknown.marker is None
+    failed = StageState.from_qstat("42.server", "R", marker="failed")
+    assert failed.live and failed.marker == "failed"

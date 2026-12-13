@@ -30,6 +30,11 @@ def _args(tmp_path):
 
 
 @pytest.fixture
+def publication():
+    return run_manifest.ManifestPublication()
+
+
+@pytest.fixture
 def uploads(tmp_path):
     """What each upload carried: the object and the launches the record held at that moment."""
     sent = []
@@ -39,11 +44,8 @@ def uploads(tmp_path):
         earlier = [item["launch_id"] for item in record.get("earlier_host_launchers", [])]
         sent.append((uri, earlier, record["host_launcher"]["launch_id"], record["host_launcher"]["status"]))
 
-    run_manifest._PUBLISHED.clear()
     with mock.patch.object(run_manifest, "upload_s3_file", side_effect=upload):
         yield sent
-    run_manifest._PUBLISHED.clear()
-    run_manifest._HANDED_OVER[0] = False
 
 
 def _record(tmp_path, launch_id="local", status="prepared"):
@@ -52,27 +54,27 @@ def _record(tmp_path, launch_id="local", status="prepared"):
     return target
 
 
-def test_a_new_run_uploads_its_record_and_again_with_its_outcome(tmp_path, uploads) -> None:
+def test_a_new_run_uploads_its_record_and_again_with_its_outcome(tmp_path, publication, uploads) -> None:
     target = _record(tmp_path)
     with mock.patch.object(run_manifest, "s3_json") as remote:
-        run_manifest.publish_run_manifest(_args(tmp_path))
+        publication.publish(_args(tmp_path))
     # A new run's prefix was just found empty, so there is nothing to read back.
     remote.assert_not_called()
 
     store_host_manifest(target, {"launch_id": "local", "status": "completed"})
-    run_manifest.republish_run_manifests()
-    run_manifest.republish_run_manifests()
+    publication.republish()
+    publication.republish()
 
     assert uploads == [(URI, [], "local", "prepared"), (URI, [], "local", "completed")]
 
 
-def test_a_run_without_a_launch_record_publishes_nothing(tmp_path, uploads) -> None:
-    run_manifest.publish_run_manifest(_args(tmp_path))
-    run_manifest.republish_run_manifests()
+def test_a_run_without_a_launch_record_publishes_nothing(tmp_path, publication, uploads) -> None:
+    publication.publish(_args(tmp_path))
+    publication.republish()
     assert uploads == []
 
 
-def test_a_continued_run_keeps_the_launches_only_s3_records(tmp_path, uploads) -> None:
+def test_a_continued_run_keeps_the_launches_only_s3_records(tmp_path, publication, uploads) -> None:
     target = _record(tmp_path, "resume")
     recorded = {
         "host_launcher": {"launch_id": "second", "status": "failed"},
@@ -82,53 +84,53 @@ def test_a_continued_run_keeps_the_launches_only_s3_records(tmp_path, uploads) -
         mock.patch.object(run_manifest, "s3_prefix_has_objects", return_value=True),
         mock.patch.object(run_manifest, "s3_json", return_value=recorded),
     ):
-        run_manifest.publish_run_manifest(_args(tmp_path), continued=True)
+        publication.publish(_args(tmp_path), continued=True)
         # A second resume from this directory already holds them.
-        run_manifest.publish_run_manifest(_args(tmp_path), continued=True)
+        publication.publish(_args(tmp_path), continued=True)
 
     assert uploads == [(URI, ["first", "second"], "resume", "prepared")] * 2
     assert json.loads(target.read_text())["host_launcher"]["launch_id"] == "resume"
 
 
-def test_a_continued_run_leaves_an_empty_prefix_empty(tmp_path, uploads) -> None:
+def test_a_continued_run_leaves_an_empty_prefix_empty(tmp_path, publication, uploads) -> None:
     _record(tmp_path)
     with mock.patch.object(run_manifest, "s3_prefix_has_objects", return_value=False):
-        run_manifest.publish_run_manifest(_args(tmp_path), continued=True)
-    run_manifest.republish_run_manifests()
+        publication.publish(_args(tmp_path), continued=True)
+    publication.republish()
     assert uploads == []
 
 
-def test_an_unreadable_copy_is_replaced(tmp_path, uploads, capsys) -> None:
+def test_an_unreadable_copy_is_replaced(tmp_path, publication, uploads, capsys) -> None:
     _record(tmp_path)
     with (
         mock.patch.object(run_manifest, "s3_prefix_has_objects", return_value=True),
         mock.patch.object(run_manifest, "s3_json", side_effect=json.JSONDecodeError("bad", "{", 0)),
     ):
-        run_manifest.publish_run_manifest(_args(tmp_path), continued=True)
+        publication.publish(_args(tmp_path), continued=True)
     assert uploads == [(URI, [], "local", "prepared")]
     assert "is unreadable and is replaced" in capsys.readouterr().err
 
 
-def test_a_failed_last_upload_only_warns(tmp_path, uploads, capsys) -> None:
+def test_a_failed_last_upload_only_warns(tmp_path, publication, uploads, capsys) -> None:
     _record(tmp_path)
-    run_manifest.publish_run_manifest(_args(tmp_path))
+    publication.publish(_args(tmp_path))
     with mock.patch.object(run_manifest, "upload_s3_file", side_effect=ArtifactTransportError("s5cmd cp failed")):
-        run_manifest.republish_run_manifests()
+        publication.republish()
     assert "still records a running launch: s5cmd cp failed" in capsys.readouterr().err
-    assert not run_manifest._PUBLISHED
+    assert publication.published is None
 
 
-def test_a_record_handed_to_the_conductor_is_not_uploaded_again(tmp_path, uploads) -> None:
+def test_a_record_handed_to_the_conductor_is_not_uploaded_again(tmp_path, publication, uploads) -> None:
     """The launching command ends first (or detaches); its exit code is not the run's outcome."""
     _record(tmp_path)
-    run_manifest.publish_run_manifest(_args(tmp_path))
-    run_manifest.hand_over_run_manifests()
-    run_manifest.republish_run_manifests()
+    publication.publish(_args(tmp_path))
+    publication.hand_over()
+    publication.republish()
     assert uploads == [(URI, [], "local", "prepared")]
-    assert run_manifest.run_handed_over()
+    assert publication.handed_over
 
 
-def test_a_resume_takes_the_launch_it_handed_over_from_the_copy_the_job_wrote(tmp_path, uploads) -> None:
+def test_a_resume_takes_the_launch_it_handed_over_from_the_copy_the_job_wrote(tmp_path, publication, uploads) -> None:
     """The run directory only knows that the command ended; the job recorded how the run did."""
     target = _record(tmp_path, launch_id="first", status="handed-over")
     store_host_manifest(target, {"launch_id": "refused", "status": "failed"})
@@ -136,7 +138,7 @@ def test_a_resume_takes_the_launch_it_handed_over_from_the_copy_the_job_wrote(tm
     recorded = {"host_launcher": {"launch_id": "first", "status": "failed", "exit_code": 1}}
     with mock.patch.object(run_manifest, "s3_json", return_value=recorded):
         with mock.patch.object(run_manifest, "s3_prefix_has_objects", return_value=True):
-            run_manifest.publish_run_manifest(_args(tmp_path), continued=True)
+            publication.publish(_args(tmp_path), continued=True)
     assert uploads == [(URI, ["first", "refused"], "resume", "prepared")]
     earlier = json.loads(target.read_text())["earlier_host_launchers"]
     assert earlier[0] == {"launch_id": "first", "status": "failed", "exit_code": 1}
@@ -150,7 +152,7 @@ def test_the_conductor_writes_the_runs_outcome_into_its_launch(tmp_path, uploads
     }
     monkeypatch.setenv("COINJOIN_LAUNCH_ID", "resume")
     with mock.patch.object(run_manifest, "s3_json", return_value=recorded):
-        run_manifest.record_run_outcome(_args(tmp_path), 1)
+        run_manifest.record_run_outcome(_args(tmp_path).experiment, 1)
     assert uploads == [(URI, ["first"], "resume", "failed")]
     assert recorded["host_launcher"]["exit_code"] == 1 and "finished_at" in recorded["host_launcher"]
 
@@ -171,7 +173,7 @@ def test_an_outcome_is_written_only_into_the_launch_of_this_job(
     if launch_id:
         monkeypatch.setenv("COINJOIN_LAUNCH_ID", launch_id)
     with mock.patch.object(run_manifest, "s3_json", return_value=recorded):
-        run_manifest.record_run_outcome(_args(tmp_path), 0)
+        run_manifest.record_run_outcome(_args(tmp_path).experiment, 0)
     assert uploads == []
     assert "does not record this job's launch" in capsys.readouterr().err
 
@@ -179,6 +181,6 @@ def test_an_outcome_is_written_only_into_the_launch_of_this_job(
 def test_an_outcome_that_cannot_be_written_only_warns(tmp_path, uploads, monkeypatch, capsys) -> None:
     monkeypatch.setenv("COINJOIN_LAUNCH_ID", "local")
     with mock.patch.object(run_manifest, "s3_json", side_effect=ArtifactTransportError("endpoint down")):
-        run_manifest.record_run_outcome(_args(tmp_path), 0)
+        run_manifest.record_run_outcome(_args(tmp_path).experiment, 0)
     assert uploads == []
     assert "still records a running launch: endpoint down" in capsys.readouterr().err

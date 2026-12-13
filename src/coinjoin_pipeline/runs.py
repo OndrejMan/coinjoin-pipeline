@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .configuration import PipelineConfiguration
+from .configuration import Experiment
 from .manifest import HANDED_OVER, atomic_write
 from .run_ids import RUN_ID_MAX_LENGTH
 
@@ -33,7 +33,7 @@ def scenario_file(value: str | None) -> Path | None:
     return named if named.is_file() else None
 
 
-def run_id_for(config: PipelineConfiguration) -> str:
+def run_id_for(config: Experiment) -> str:
     if config.run_id:
         return config.run_id
     candidate = scenario_file(config.scenario)

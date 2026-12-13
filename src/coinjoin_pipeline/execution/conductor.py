@@ -25,11 +25,13 @@ import re
 import sys
 import tarfile
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from exporters.artifact_paths import CONDUCTOR_DIR, CONDUCTOR_STAGE, RUN_MANIFEST
 
-from coinjoin_pipeline.configuration import PipelineConfiguration, required, set_mapping_path
+from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, config_value, required, set_mapping_path
+from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.execution.kubernetes import EMULATION_JOB_START_TIMEOUT_SECONDS
 from coinjoin_pipeline.execution.pbs.scripts import template
 from coinjoin_pipeline.execution.pbs.status import job_ended
@@ -47,19 +49,18 @@ from coinjoin_pipeline.execution.pbs.validation import (
     require_safe_pbs_token,
     walltime_to_seconds,
 )
-from coinjoin_pipeline.execution.pbs_settings import pbs_wait_timeout, stage_pbs_resources
+from coinjoin_pipeline.execution.pbs_settings import pbs_wait_timeout
 from coinjoin_pipeline.execution.emulation import pin_emulation_images
 from coinjoin_pipeline.execution.markers import wait_for_s3_marker
-from coinjoin_pipeline.execution.run_manifest import hand_over_run_manifests, publish_run_manifest
 from coinjoin_pipeline.execution.staging import (
     STAGED_EXPORTERS_COMPLETE,
     stage_kubernetes_run,
     staged_exporters_state,
 )
-from coinjoin_pipeline.execution.stage_submission import full_run_plan_from_args
+from coinjoin_pipeline.execution.plan import full_run_plan_from_args
+from coinjoin_pipeline.execution.stages import ExecutionPlan
 from coinjoin_pipeline.execution.workflow import print_full_run_completed, print_full_run_plan
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
-from coinjoin_pipeline.execution.stages import RESOURCE_GROUPS, StageGraph
 from coinjoin_pipeline.manifest import LAUNCH_ID_ENVIRONMENT, PIPELINE_SOURCE_ENVIRONMENT, pipeline_source
 from coinjoin_pipeline.paths import PACKAGE_ROOT, PIPELINE_ROOT, scenarios_dir
 from coinjoin_pipeline.runs import read_host_manifest
@@ -70,6 +71,7 @@ from coinjoin_pipeline.storage.s3 import (
     clear_s3_stage_markers,
     conductor_uri,
     read_s3_text,
+    run_s5cmd,
     s3_access_preflight,
     s3_object_exists,
     s3_text,
@@ -99,29 +101,20 @@ RESOLVED_IMAGE_PATHS = (
     "images.sake",
     "images.unified_report",
 )
-#: Settings of one command on one host, not of the run: the conductor gets its own.
-LAUNCH_PATHS = frozenset({"dry_run", "resume_run", "detach", "drive", "runs_root", "run_dir", "scenario"})
 
 
-def _value(config: object, path: str) -> object:
-    for part in path.split("."):
-        config = getattr(config, part)
-    return config
-
-
-def conductor_configuration(args: PipelineConfiguration) -> dict[str, object]:
+def conductor_configuration(args: Experiment) -> dict[str, object]:
     """The experiment as the conductor reads it: what the file set, plus what the launcher resolved.
 
     Only provided paths are written, so the conductor derives the same defaults the launcher
     did (the stages a full-run adds on its own, for one). The scenario is the bundle's copy.
     """
-    paths = (
-        set(args.provided) | {path for path in RESOLVED_IMAGE_PATHS if _value(args, path)} | {"run_id"}
-    ) - LAUNCH_PATHS
+    paths = (args.provided | set(RESOLVED_IMAGE_PATHS) | {"action", "run_id"}) - {"scenario"}
     mapping: dict[str, object] = {}
     for path in sorted(paths):
-        value = _value(args, path)
-        set_mapping_path(mapping, path, list(value) if isinstance(value, tuple) else value)
+        value = config_value(args, path)
+        if value is not None or path in args.provided:
+            set_mapping_path(mapping, path, list(value) if isinstance(value, tuple) else value)
     mapping["scenario"] = SCENARIO_FILE
     return mapping
 
@@ -144,7 +137,7 @@ def _add_text(archive: tarfile.TarFile, name: str, text: str) -> None:
     archive.addfile(member, io.BytesIO(data))
 
 
-def bundled_scenario(args: PipelineConfiguration) -> Path:
+def bundled_scenario(args: Experiment) -> Path:
     """The scenario file the bundle carries, the only file of the launcher's disk an S3 full-run reads.
 
     Checked before the run's prefix is touched, so a refused launch leaves nothing behind.
@@ -155,25 +148,30 @@ def bundled_scenario(args: PipelineConfiguration) -> Path:
     return scenario
 
 
-def write_bundle(args: PipelineConfiguration, source: dict[str, object], directory: Path) -> Path:
+def write_bundle(args: Experiment, source: dict[str, object], directory: Path, *, walltime: str) -> Path:
     """Pack what the conductor runs: ``src/`` and ``pipeline/`` laid out as in a checkout, the experiment and the scenario."""
     scenario = bundled_scenario(args)
+    experiment = conductor_configuration(args)
+    # The next launcher may have different defaults. Keep the actual job budget.
+    set_mapping_path(experiment, "pbs.conductor.walltime", walltime)
+    set_mapping_path(experiment, "pbs.conductor.mem", args.pbs.conductor.mem)
+    experiment["emulation_retries"] = args.emulation_retries
     bundle = directory / BUNDLE_NAME
     with tarfile.open(bundle, "w:gz") as archive:
         archive.add(PACKAGE_ROOT.parent, arcname="src", filter=_bundled)
         archive.add(PIPELINE_ROOT, arcname="pipeline", filter=_bundled)
-        _add_text(archive, EXPERIMENT_FILE, json.dumps(conductor_configuration(args), indent=2, sort_keys=True) + "\n")
+        _add_text(archive, EXPERIMENT_FILE, json.dumps(experiment, indent=2, sort_keys=True) + "\n")
         _add_text(archive, SCENARIO_FILE, scenario.read_text(encoding="utf-8"))
         _add_text(archive, "source.json", json.dumps(source, sort_keys=True) + "\n")
     return bundle
 
 
-def conductor_walltime(args: PipelineConfiguration, plan: StageGraph) -> str:
+def conductor_walltime(args: Experiment, plan: ExecutionPlan) -> str:
     """Long enough for every emulation attempt and every stage in turn, each with its queue margin."""
     attempts = args.emulation_retries + 1
     seconds = attempts * (args.emulation_timeout + EMULATION_JOB_START_TIMEOUT_SECONDS) + WALLTIME_OVERHEAD_SECONDS
-    for stage in plan.scheduled():
-        seconds += pbs_wait_timeout(stage_pbs_resources(args, RESOURCE_GROUPS[stage.kind]).walltime)
+    for job in plan.scheduled():
+        seconds += pbs_wait_timeout(job.resources.walltime)
     seconds = min(seconds, MAX_WALLTIME_SECONDS)
     return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
@@ -283,22 +281,76 @@ def follow_conductor(access: S3Access, run_prefix: str, job_id: str, walltime: s
     print_full_run_completed(run_prefix)
 
 
-def launch_full_run(args: PipelineConfiguration) -> None:
-    """Prepare the run, hand it to a conductor job, then follow that job unless detached.
+def _bundle_json(bundle: tarfile.TarFile, name: str) -> dict[str, object]:
+    member = bundle.getmember(name)
+    if not member.isfile():
+        raise ValueError(f"{name} must be a regular file")
+    stream = bundle.extractfile(member)
+    if stream is None:
+        raise ValueError(f"cannot read {name}")
+    with stream:
+        value = json.load(stream)
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must contain an object")
+    return value
 
-    ``--resume-run`` submits a new conductor over the bundle the run already has, so a
-    continued run keeps the code, the images and the settings it started with.
-    """
-    if not args.resume_run:
-        bundled_scenario(args)
-        args = pin_emulation_images(args)
+
+def prepare_resume(context: RunContext) -> RunContext:
+    """Read the original experiment and its provenance under the command lock, before any write."""
+    request = context.config
+    target = S3Target.from_args(request.experiment)
+    access, prefix = target.access, target.run_prefix
+    uri = conductor_uri(prefix, BUNDLE_NAME)
+    s3_access_preflight(access, target.artifact_uri)
+    if staged_exporters_state(access, prefix)[0] != STAGED_EXPORTERS_COMPLETE or not s3_object_exists(access, uri):
+        raise RuntimeError(f"run {target.run_id} has no conductor bundle in {prefix}/; there is nothing to continue")
+    with tempfile.TemporaryDirectory(prefix="coinjoin-resume-") as directory:
+        path = Path(directory) / BUNDLE_NAME
+        result = run_s5cmd(access, "cp", uri, str(path))
+        if result.returncode:
+            raise ArtifactTransportError(f"Cannot download {uri}: {result.stderr.strip()}")
+        try:
+            with tarfile.open(path, "r:gz") as bundle:
+                experiment = Experiment.from_mapping(_bundle_json(bundle, EXPERIMENT_FILE))
+                source = _bundle_json(bundle, "source.json")
+        except (tarfile.TarError, OSError, EOFError, KeyError, ValueError) as error:
+            raise RuntimeError(f"Invalid conductor bundle {uri}: {error}") from error
+    saved = experiment.artifacts
+    if (
+        "action" not in experiment.provided
+        or experiment.action != "full-run"
+        or experiment.run_id != target.run_id
+        or saved.uri != target.artifact_uri
+        or saved.endpoint_url != access.endpoint_url
+    ):
+        raise RuntimeError(f"Conductor bundle {uri} does not describe this run and storage")
+    # The frontend authenticates locally. The node still gets its own settings from the original bundle.
+    artifacts = replace(saved, credentials_file=access.credentials_file, profile=access.profile)
+    resumed = RunContext.prepare(PipelineConfiguration(replace(experiment, artifacts=artifacts), request.launch))
+    return replace(resumed, publication=context.publication, experiment_source=source)
+
+
+def launch_full_run(context: RunContext) -> None:
+    """Prepare a fresh run or submit the preserved experiment, then optionally follow its conductor."""
+    args, launch = context.config.experiment, context.config.launch
+    publication = context.publication
     target = S3Target.from_args(args)
     access, run_prefix = target.access, target.run_prefix
+    bundle_uri = conductor_uri(run_prefix, BUNDLE_NAME)
+    if launch.resume_run and launch.dry_run:
+        print(f"[dry-run] Would submit a new conductor using the settings saved in {bundle_uri}")
+        return
     plan = full_run_plan_from_args(args)
+    if launch.resume_run:
+        source = required(context.experiment_source, "the saved conductor source")
+    else:
+        bundled_scenario(args)
+        args = pin_emulation_images(args)
+        source = pipeline_source()
     conductor = args.pbs.conductor
     walltime = conductor.walltime or conductor_walltime(args, plan)
-    run_dir = args.runs_path / target.run_id
-    launch = read_host_manifest(run_dir / RUN_MANIFEST).get("host_launcher")
+    run_dir = launch.runs_path / target.run_id
+    record = read_host_manifest(run_dir / RUN_MANIFEST).get("host_launcher")
     script = render_conductor_script(
         target=target,
         queue=conductor.queue,
@@ -306,51 +358,40 @@ def launch_full_run(args: PipelineConfiguration) -> None:
         walltime=walltime,
         retries=args.emulation_retries,
         modules=conductor.modules,
-        source=pipeline_source(),
-        # A dry run records no launch.
-        launch_id=str(launch["launch_id"]) if isinstance(launch, dict) else "dry-run",
+        source=source,
+        launch_id=str(record["launch_id"]) if isinstance(record, dict) else "dry-run",
     )
-    bundle_uri = conductor_uri(run_prefix, BUNDLE_NAME)
-    if args.dry_run:
-        if args.resume_run:
-            print(f"[dry-run] Would submit a new conductor job over {bundle_uri}")
-        else:
-            print_full_run_plan(args)
-            print(f"[dry-run] Would upload the conductor bundle to {bundle_uri}")
+    settings = PipelineConfiguration(args, launch)
+    if launch.dry_run:
+        print_full_run_plan(settings, plan)
+        print(f"[dry-run] Would upload the conductor bundle to {bundle_uri}")
         print(f"[dry-run] PBS script for {CONDUCTOR_STAGE}:\n{script}")
         return
 
     require_qsub()
-    if args.resume_run:
-        s3_access_preflight(access, target.artifact_uri)
-        if staged_exporters_state(access, run_prefix)[0] != STAGED_EXPORTERS_COMPLETE or not s3_object_exists(
-            access, bundle_uri
-        ):
-            raise RuntimeError(
-                f"run {target.run_id} has no conductor bundle in {run_prefix}/; there is nothing to continue"
-            )
+    if launch.resume_run:
+        # Keep rejected attempts in local launch history, but never replace a live job's S3 record.
         driving = live_conductor(access, run_prefix)
         if driving:
             raise RuntimeError(f"run {target.run_id} is still driven by PBS job {driving}; stop it or let it finish")
-        publish_run_manifest(args, continued=True)
+        publication.publish(settings, continued=True)
     else:
-        # The run's emulation may not exist yet, so only the bundle tells that the run ID is taken.
         if s3_object_exists(access, bundle_uri):
             raise RuntimeError(
                 f"run {target.run_id} was already handed to a conductor job ({bundle_uri} exists); "
                 "continue it with --resume-run or launch under a new run_id"
             )
-        stage_kubernetes_run(args)
+        stage_kubernetes_run(settings, publication)
         with tempfile.TemporaryDirectory(prefix="coinjoin-conductor-") as directory:
-            upload_s3_file(access, write_bundle(args, pipeline_source(), Path(directory)), bundle_uri)
+            upload_s3_file(access, write_bundle(args, source, Path(directory), walltime=walltime), bundle_uri)
     clear_s3_stage_markers(access, run_prefix, CONDUCTOR_STAGE)
     job_id = submit_pbs(script)
+    # The job can already finish even if persisting its ID fails.
+    publication.hand_over()
     print(f"[pbs] Submitted {CONDUCTOR_STAGE} PBS job: {job_id}")
     persist_pbs_job_id(run_dir, CONDUCTOR_STAGE, job_id)
     upload_s3_job_id(access, run_prefix, CONDUCTOR_STAGE, pbs_job_id_path(run_dir, CONDUCTOR_STAGE))
-    # From here the job writes the run's outcome into the launch record in S3.
-    hand_over_run_manifests()
-    if args.detach:
+    if launch.detach:
         print(
             f"[full-run] Detached; PBS job {job_id} drives run {target.run_id}. "
             f"Follow it with `cjp status` and `cjp watch`; its log is {conductor_uri(run_prefix, LOG_NAME)}"

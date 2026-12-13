@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from job_scripts import embedded_file
+from coinjoin_pipeline.execution.plan import report_artifacts
 from coinjoin_pipeline.node import explorer_output
 from coinjoin_pipeline.execution.pbs.scripts import PBSError
 from coinjoin_pipeline.execution.pbs.renderers import (
@@ -147,7 +148,7 @@ def report_script(job: dict[str, Path], **options: bool) -> str:
         run_id="run-1",
         access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="coinjoin"),
     )
-    return render_unified_report_pbs(target, image="docker://report:1", command="report-command", **options)
+    return render_unified_report_pbs(target, image="docker://report:1", command="report-command", artifacts=report_artifacts(**options))
 
 
 def start(job: dict[str, Path], script: str, **environment: str) -> subprocess.Popen:
@@ -261,12 +262,50 @@ def test_terminated_report_job_still_publishes_a_failed_marker(job: dict[str, Pa
     assert not remote(job, ".pbs/unified-report.done").exists()
 
 
-def test_report_job_downloads_mappings_only_when_requested(job: dict[str, Path]) -> None:
-    def downloads(script: str) -> list[str]:
-        return json.loads(embedded_file(script, "settings.json"))["downloads"]
+@pytest.mark.parametrize("mappings,dumplings", [(False, False), (True, False), (False, True), (True, True)])
+def test_report_contract_reaches_the_worker(job, mappings, dumplings):
+    from exporters.artifact_paths import DUMPLINGS_FILE, MAPPINGS_FILE, WALLETS_INFO_FILE
+    from coinjoin_pipeline.execution.plan import full_run_plan_from_args
+    from coinjoin_pipeline.execution.stage_scripts import StageScripts
+    from coinjoin_pipeline.execution.preview import plan_document
+    from config_support import configuration
 
-    assert "coinjoin-mappings_data" not in downloads(report_script(job))
-    assert "coinjoin-mappings_data" in downloads(report_script(job, include_mappings=True))
+    config = configuration({
+        "action": "full-run", "run_id": "run-1", "stages.analysis": True, "stages.blocksci": True,
+        "stages.mappings": mappings, "stages.dumplings": dumplings,
+        "artifacts.uri": "s3://bucket/runs", "artifacts.endpoint_url": "https://s3.example.org",
+        "artifacts.credentials_file": str(job["credentials"]), "artifacts.profile": "coinjoin",
+    })
+    plan = full_run_plan_from_args(config.experiment)
+    report = plan.pending()[-1]
+    script = StageScripts(config.experiment, S3Target.from_args(config.experiment)).render(report)
+    settings = json.loads(embedded_file(script, "settings.json"))
+    preview = json.loads(json.dumps(plan_document(config.experiment, plan)))["jobs"][-1]
+    for key in ("downloads", "required_files", "outputs"):
+        assert settings[key] == preview[key] == list(getattr(report.artifacts, key))
+    assert WALLETS_INFO_FILE not in settings["required_files"]
+    inputs = dict(REPORT_INPUTS)
+    for name, enabled in ((MAPPINGS_FILE, mappings), (DUMPLINGS_FILE, dumplings)):
+        assert (name in settings["required_files"]) == enabled
+        assert (name.split("/")[0] in settings["downloads"]) == enabled
+        if enabled:
+            inputs[name] = "{}"
+    upload_inputs(job, inputs)
+    process = start(job, script)
+    output, _ = process.communicate(timeout=60)
+    assert process.returncode == 0, output
+    assert remote(job, settings["outputs"][0]).is_file()
+
+
+def test_worker_checks_the_enabled_detector_before_running_the_report(job):
+    from exporters.artifact_paths import DUMPLINGS_FILE
+
+    upload_inputs(job, REPORT_INPUTS)
+    process = start(job, report_script(job, dumplings=True))
+    output, _ = process.communicate(timeout=60)
+    assert process.returncode == 1
+    assert f"requires {DUMPLINGS_FILE}" in output
+    assert not (job["scratch"].parent / "singularity.calls").exists()
 
 
 def analysis_script(job: dict[str, Path]) -> str:
@@ -531,7 +570,6 @@ def test_mappings_provenance_records_the_registry_digest_of_the_pinned_images(
 
     digest = "sha256:" + "ab" * 32
     monkeypatch.setattr(registry, "registry_digest", lambda reference, timeout=0: digest)
-    registry.pinned_reference.cache_clear()
     upload_inputs(job, {"coinjoin-analysis_data/coinjoin_tx_info.json": '{"coinjoins": {}}'})
     process = start(job, mappings_script(job))
     output, _ = process.communicate(timeout=60)

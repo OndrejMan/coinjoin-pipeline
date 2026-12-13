@@ -1,6 +1,6 @@
 # Current execution architecture
 
-Updated 2026-12-05. Every run takes the Kubernetes → S3 → PBS path. The
+Updated 2026-12-13. Every run takes the Kubernetes → S3 → PBS path. The
 experimental local Docker, Podman, Kubernetes-without-S3 and shared-storage PBS
 paths were removed on 2026-12-05 (see [removed paths](#removed-paths)).
 
@@ -19,7 +19,7 @@ Contents: [input and host layer](#input-and-host-layer) ·
 
 ```text
 cjp run FILE.yaml [options]   |   cjp <utility> ...
-  → PipelineConfiguration (one schema)                         └─ version, doctor, verify, watch, status, stop,
+  → PipelineConfiguration (experiment + launch)                         └─ version, doctor, verify, watch, status, stop,
   → RunContext.prepare (defaults, validation, identity, images)   download-report, clean-s3
   → host preflight (option errors, then host tools)               (no experiment; cli._utility)
   → command lock, research_manifest.json
@@ -48,7 +48,10 @@ reads the rest as JSON, and the decoder then checks the type as for a file
 value. The `--set` values apply first, so a named override always wins.
 It also owns the `--help` text, which lists every YAML key by configuration
 section. `configuration.py` owns field types, YAML keys and value bounds; `option_rules.py` owns every
-cross-field rule (`PipelineConfiguration.validate` only calls it).
+cross-field rule. The YAML keys stay flat. `PipelineConfiguration.from_mapping` separates
+the immutable `Experiment` from `LaunchOptions` (`runs_root`, `dry_run`, `resume_run`, `detach` and `drive`).
+Only the experiment goes to the stage planner and into the bundle. The launch record keeps
+the flat configuration format, including the options for that invocation.
 `console.py` holds the exit codes and `ERROR:` output shared by `cli.py`, the
 utilities (`verify`, `watch`, `status`, `stop`, `download-report`, `clean-s3`), and
 `exit_with_error`, which ends a failed run. There is no
@@ -58,8 +61,11 @@ disabled stage is an error. Cross-field rules read typed configuration attribute
 directly. The `provided` field set distinguishes explicit values from defaults,
 and every validation message names a setting by its YAML path.
 
-`context.py` resolves run ID, output root and image selection, and restores
-the bytecode policy, signal handlers and locks after execution. It exports nothing
+`context.py` resolves run ID, output root and image selection. Each invocation gets
+its own `ManifestPublication`. `RunContext.activate` owns the command lock and the
+conductor's PBS submission lock until the last local and remote manifest writes.
+It closes the descriptors and restores the bytecode policy and signal handlers on
+every exit, including an exception while saving the final record. It exports nothing
 into the environment: every child of the command is `kubectl`, `s5cmd` or a PBS
 client, and a job gets its values in its script. For
 `full-run` and `emulate` the host computes the run ID (`runs.run_id_for`), which the
@@ -86,7 +92,8 @@ gone. An `emulate` uploads it again when the command ends, with its outcome; a f
 upload only warns, because the exit code is decided by then. A `full-run` hands the run to
 its conductor job (below) and its own end says nothing about the run: its local record gets
 the status `handed-over`, and the conductor writes the run's outcome into the copy in S3,
-into the launch that submitted it (`COINJOIN_LAUNCH_ID`).
+into the launch that submitted it (`COINJOIN_LAUNCH_ID`). The handover occurs
+as soon as `qsub` returns the conductor ID, before persisting that ID.
 A cancelled job records the interruption there (`failed`, exit code 130) when PBS leaves
 it the time to; a job killed outright leaves its launch `prepared`. `pbs-from-s3` records
 no launch.
@@ -121,7 +128,9 @@ Orchestration of the Kubernetes → S3 → PBS path:
 | Responsibility | Owner |
 |---|---|
 | Action dispatch and the S3 `emulate`/`full-run`/`pbs-from-s3`, `compare-versions` and `mainnet-sync` branches | `execution/orchestrator.py` |
-| Graph definitions and dependency queries | `execution/stages.py` |
+| Graph definitions and dependency queries | `execution/stages.py` (`ExecutionPlan`, `StagePlan`) |
+| Resolved PBS dependencies, input and output artifacts and resource budgets | `execution/plan.py` |
+| Rendering each pending job before submission | `execution/stage_scripts.py` (`StageScripts`), `execution/version_comparison.py` (`VersionScripts`) |
 | The conductor: the PBS job that drives an S3 full-run, its bundle and the command that submits it | `execution/conductor.py`, `execution/pbs/templates/conductor.sh` |
 | S3 full-run: staging, emulation Job and its attempts, PBS graph, marker waits, rollback | `execution/emulation_drive.py` (`drive_emulation`), `workflow.py`, `staging.py`, `emulation.py`, `stage_submission.py`, `markers.py` |
 | Driving a full-run from its records to its report, also one that another conductor left | `execution/resume.py` (`resume_full_run`, `decide_resume`) |
@@ -155,7 +164,8 @@ imports them too, for what it shares with the jobs (the S3 client, the index loc
 | Responsibility | Owner |
 |---|---|
 | Every S3 PBS job (shell only writes and starts it): entry, job frame, settings types, jobs | `node/stage_runtime.py`, `stage.py`, `stage_settings.py`, `analyzer_jobs.py`, `blocksci_jobs.py` (index writers), `blocksci_analysis_jobs.py` (index reader), `blocksci_index.py` (what both share) |
-| Mainnet synchronization jobs on the node: entry, the seven jobs, their shared dataset/Core/Dumplings services | `node/mainnet_runtime.py`, `mainnet_jobs.py`, `mainnet_worker.py` (rendered by `mainnet_sync.py`) |
+| Mainnet dispatch, dataset lock, Bitcoin Core and job sequence | `node/mainnet_runtime.py`, `mainnet_worker.py`, `mainnet_jobs.py` |
+| Working dataset restore, archived block recovery, Scanner mirror and memory measurements | `node/mainnet_restore.py`, `mainnet_dumplings.py`, `mainnet_memory.py` |
 | Apptainer/Singularity on the node: runtime, `exec` command line, binds of multijob aliases | `node/apptainer.py` (S3 stages and mainnet jobs alike) |
 | The jobs only a version comparison has | `node/version_jobs.py`, `node/version_scan.py` (Dumplings over mainnet) |
 | Persistent index lock, completeness, backup and restore; the index manifest every parse and update records | `node/index_store.py` (`IndexStore`, `index_manifest`) |
@@ -301,15 +311,16 @@ request the queue never grants. A quota that is full for now stays retryable.
    a conductor that continues the run neither repeats a live attempt nor exceeds the
    retries.
 5. **Submit the PBS graph** (`stage_submission.submit_pbs_graph`). Under the
-   run's `.pbs-submit.lock`, and only when no recorded job of the run is still
-   queued, running or unverifiable. It checks what the graph will read (another
-   run's index manifest for `blocksci.cache_source_run_id`, an existing baseline
-   when the report or the mappings run without the analyzer) and stages the
-   exporters when the prefix has none. `StageRunner` then submits the stages in
-   graph order through one `_submit`: clear the stage's stale markers, `qsub` the
-   script through stdin with `depend=afterok` on its PBS dependencies, record the
-   job ID in `<runs-root>/<run-id>/.pbs/<stage>.jobid` and copy it to the run
-   prefix. Any error rolls back the jobs submitted so far and names those it
+   run's `.pbs-submit.lock`, a fresh submission refuses to overlap an active or
+   unverifiable job. A resume keeps completed work and adopts live jobs whose
+   dependencies still hold. The frontend checks stored inputs and renders every
+   pending script before staging any missing exporters or submitting the first
+   stage. A bad report setting therefore cannot leave a parser running.
+   `stage_submission.submit_prepared` clears each stage's stale markers immediately
+   before `qsub`, passes the script through stdin with `depend=afterok` on the
+   remaining PBS dependencies, records the job ID in
+   `<runs-root>/<run-id>/.pbs/<stage>.jobid` and copies it to the run prefix.
+   A submission error rolls back only newly submitted jobs and names those it
    could not cancel.
 6. **Wait for the stages** (`wait_for_pbs_graph`), in graph order, each for its
    `.pbs/<stage>.done` or `.failed` marker with a `qstat` probe. A failed stage
@@ -329,9 +340,39 @@ measured. Hosts without `kinit` and the local PBS container skip the check;
 
 ### The stage graph
 
-`stages.full_run_plan` declares the graph once; submission takes its scheduler
-dependencies from it, the wait its order and its cancellation policy, and
-`--dry-run` prints it.
+`plan.full_run_stages` declares the logical stages and their artifacts. The mappings
+and report stages depend on the stages producing the exact files they require in
+this run. A file without a producer must already exist in storage or belong to the
+separately staged exporter tree. The emulation upload, index readiness and mainnet
+checkpoints remain explicit dependencies. The planner resolves budgets and images
+and constructs a single `ExecutionPlan`, which checks PBS budgets before a conductor
+can be submitted. Logical dependencies can still be tested without budgets.
+`cache_source_run_id` identifies the supplying run when a stage reads an index archive.
+Recovery and cancellation follow the complete graph. `pending()` excludes
+Kubernetes and completed stages from the scheduler edges. It skips adopted
+jobs but keeps their IDs as dependencies of newly submitted jobs.
+
+Follow the analysis path through `submit_pbs_graph`, `StageScripts.render`
+and `submit_prepared`. Version comparisons use `VersionScripts.plan` and
+`VersionScripts.render`. Mainnet uses `sync_plan` and `render_sync`. All three
+prepare their scripts before calling `submit_prepared`. Each `PreparedJob`
+pairs a stage and script with its S3 target. Jobs sharing the fixed mainnet
+state prefix have no per-run target. Their worker owns the markers under the
+dataset lock. The Explorer job uses a separate run and waits only for checkpoint.
+
+The CLI command `cjp plan CONFIG.yaml --json` uses these same planners.
+`execution/preview.py` projects the result into schema version 1. Its ordered
+`jobs` contain logical PBS dependencies, resources, images, inputs, required
+files, download prefixes and primary outputs. `stored_inputs` lists inputs
+that no upstream PBS job provides, including the emulation upload and the
+exporter tree. For a full run, `emulation` and `conductor` describe the
+Kubernetes step and the PBS job driving the run separately. The preview
+contains neither the launcher credentials nor script contents.
+
+The frontend checks reused mandatory files and the three objects of a cached
+index before submission. The exporter tree has its own staging check.
+Emulation directories, external datasets and persistent indexes retain
+their worker checks. See [the report contract](pbs-stage-contract.md).
 
 ```text
 kubernetes-emulation ─┬─ coinjoin-analysis ─┬─ coinjoin-mappings ─┐
@@ -386,10 +427,17 @@ marker raises `RunFailedError`: the run failed itself, and nothing drives it aga
 ### Resume
 
 `full-run --resume-run` continues a run whose conductor is gone without a terminal marker.
-It submits a new conductor over the bundle the run already has, so the continued run keeps
-the code, the images and the settings it started with; nothing is staged, pinned or bundled
-again. It refuses a run without a bundle and one whose conductor PBS still lists, and it
-refuses when PBS cannot tell.
+Before recording the launch, the frontend reads only
+`experiment.yaml` and `source.json` from the original bundle. It verifies the action,
+run ID, endpoint and prefix. The bundle supplies the settings, images and code
+identity, including the original conductor budget and retry count. A change to
+the local YAML cannot shorten the job. The frontend keeps the current local
+access settings, runs root and detach option. The node still loads the original
+bundle. An offline resume dry run prints the bundle location and makes no claim
+about its contents. A missing or unreadable bundle prevents submission.
+The frontend checks the active job just before publishing. A live conductor or
+an inconclusive scheduler response leaves the failed attempt in local history
+without replacing the S3 record or submitting another job.
 
 What the new conductor does is what every conductor does (`resume_full_run`): it reads
 the run's records and goes on from there. An uploaded emulation is kept and an active Job
@@ -532,7 +580,11 @@ emulator mode `emulator_data.py` builds the ground truth from the exported block
 and the verified producer-label manifest; a label source that fails verification
 makes the labels unavailable for the whole run instead of partly trusted. The
 BlockSci artifact supplies the detector records, clustering and mix events.
-`report_builder.build_report` compares them per transaction, and
+`load_report_inputs` reads the block script metadata, early completion evidence and
+file fingerprints into `ReportInputs` and resolves `ReportOptions`. The function
+`report_builder.build_report` computes agreement, diagnostics and the manifest from
+these values. It reads no files and annotates only report-owned copies of the
+transactions and outputs. The function `write_report` saves the document and its sidecars.
 `markdown_report.py` renders the same document. The report records SHA-256
 for each input and false-positive sidecar, plus a count and aggregate SHA-256
 over the exported blocks. `cjp verify RUN_DIR` compares a local copy with
@@ -615,14 +667,20 @@ the emulation runs. `mainnet_sync.submit_sync` submits up to seven jobs, each
 `afterok` the previous one: `mainnet-restore`, `-reindex` (Bitcoin Core's reindex, only with
 `mainnet.rebuild`, a reanalysis), `-producer` (Bitcoin Core and Dumplings), `-blocksci`,
 `-checkpoint`, `-pack` and, only with `mainnet.clear_after_sync: true`, `-clear`. Every job
-records its memory (`mainnet_worker.ResourceSampler`).
+records its memory (`mainnet_memory.ResourceSampler`).
 They ship `MAINNET_RUNTIME_MODULES` the same way as the S3 stages, work in place
 on one multijob scratch, and keep single backups in S3 in the format of
-`s5client.py`. Submission records every job ID at once and rolls back a partial
+`s5client.py`. Submission records each ID as soon as PBS returns it and rolls back a partial
 chain. [Manual mainnet synchronization](mainnet-synchronization.md) describes the
 jobs, the working data and the failure rules.
 
 ## Operating a run
+
+`run_records.RunState` groups `StageState` observations by stage. Each keeps
+the job ID, normalized phase and S3 marker separately. `watch` also keeps the
+raw scheduler state for its log. An unavailable scheduler produces a warning in
+`status` and prevents adoption or resubmission by the conductor. A missing job
+in a successful listing has left PBS. Only a successful marker proves completion.
 
 These utilities take no experiment configuration; each parses its own arguments
 and reads the run's records.

@@ -26,7 +26,7 @@ def test_relative_external_scenario_survives_launcher_working_directory(tmp_path
             {"action": "emulate", "scenario": "../coinjoin-scenarios/fin-cliff.json", **S3_SETTINGS}
         )
     )
-    assert config.scenario == str(scenario)
+    assert config.experiment.scenario == str(scenario)
 
 
 EMULATE = (
@@ -52,8 +52,8 @@ def experiment(tmp_path: Path) -> str:
 )
 def test_host_run_id_matches_argparse_last_value(arguments: list[str], tmp_path: Path) -> None:
     config = load_configuration(["run", experiment(tmp_path), *arguments])
-    assert config.run_id == "new-run"
-    assert run_id_for(config) == "new-run"
+    assert config.experiment.run_id == "new-run"
+    assert run_id_for(config.experiment) == "new-run"
 
 
 def test_local_build_preserves_explicit_and_environment_image_overrides(

@@ -284,7 +284,7 @@ def test_the_retry_deletes_the_run_objects_and_waits_before_archiving(tmp_path: 
         mock.patch.object(emulation_retry, "wait_until_run_id_unused", order.wait),
         mock.patch.object(emulation_retry, "archive_failed_attempt", order.archive),
     ):
-        emulation_retry.prepare_emulation_retry(args, PREFIX, ACCESS, failed_attempt=1)
+        emulation_retry.prepare_emulation_retry(args.experiment, PREFIX, ACCESS, failed_attempt=1)
     assert [call[0] for call in order.mock_calls] == ["delete", "wait", "archive"]
     assert order.delete.call_args.kwargs == {"temporary_secret": True}
     assert order.delete.call_args.args[2] == "app.kubernetes.io/name=coinjoin-s3,coinjoin.run-id=run-1,!coinjoin.owner"

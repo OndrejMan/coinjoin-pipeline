@@ -177,7 +177,7 @@ def test_pbs_job_writes_the_script_next_to_the_input_and_runs_it(tmp_path):
     )
     model.validate()
     script = render_coinjoin_tools_pbs(
-        S3Target.from_args(model), "docker://test/image:latest", model.coinjoin_analysis
+        S3Target.from_args(model.experiment), "docker://test/image:latest", model.experiment.coinjoin_analysis
     )
     settings = json.loads(embedded_file(script, "settings.json"))
     assert settings["files"] == {"coinjoin_statistics.sh": SCRIPT.read_text()}

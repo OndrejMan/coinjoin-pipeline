@@ -21,18 +21,16 @@ on 2026-12-05; the environment export itself was removed on 2026-12-06.
 
 Implemented: a `bitcoin-blocks-s3` cache updates with `blocksci.task: update` and
 `blocksci.bitcoin_blocks_uri`, and both parse and update download only the
-block files they need (`node/block_archive.py`). Still unverified: the
-extended `tests/test-bitcoin-block-archive-s3-minio.sh` (parse → archive grows →
-update, compared with a full parse) has not run yet, and no update has run on
-MetaCentrum. The update relies on BlockSci reading only `newestBlock.nFile`
+block files they need (`node/block_archive.py`). Verified locally on 2026-12-13 with
+`tests/test-bitcoin-block-archive-s3-minio.sh`. The cache for heights 0–1 was
+updated through height 3 in a separate run. Block fields and transaction hashes
+matched a fresh parse. A MetaCentrum update remains unverified. The update relies on BlockSci reading only `newestBlock.nFile`
 onwards for headers and each new block from its own `nFile`
 (`tools/parser/chain_index.cpp`, `block_processor.cpp`).
 
 ## 4. Verification still owed
 
-- Golden comparison: compare analytic results (transactions, labels, skipped txids,
-  clustering, metrics, diagnostics) of new reports against pre-refactor runs. The exporter
-  source hash (`exporters_sha256`) changes on purpose; nothing else should.
+- [x] [Golden report comparison](docs/report-regression.md) over three stored runs.
 - One MetaCentrum run with a valid Kerberos ticket (emulation → PBS BlockSci → report).
 
 ## 5. Fixes hidden in the code that a rewrite must not lose

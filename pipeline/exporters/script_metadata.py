@@ -78,26 +78,22 @@ def apply_script_metadata(record: IORecord, metadata: JsonObject | None) -> None
             record[key] = metadata[key]
 
 
-def enrich_records_with_script_metadata(
-    records: dict[str, TransactionRecord],
-    run_dir: Path,
-    index: ScriptMetadataIndex | None = None,
+def enrich_analyzer_records(
+    run_dir: Path, baseline: dict[str, TransactionRecord], blocksci: dict[str, TransactionRecord]
 ) -> None:
-    """Copy script metadata onto each record's inputs and outputs.
-
-    Pass ``index`` to enrich several record sets from one read of the blocks.
-    """
-    outputs, input_prevouts = index if index is not None else load_exported_block_script_metadata(run_dir)
+    """Enrich both freshly loaded sets of records in one pass over the block files."""
+    outputs, input_prevouts = load_exported_block_script_metadata(run_dir)
     if not outputs and not input_prevouts:
         return
 
-    for txid, tx_record in records.items():
-        for input_record in tx_record.get("inputs", []):
-            input_index = str(input_record.get("index"))
-            prevout = input_prevouts.get((txid, input_index))
-            if prevout is not None:
-                apply_script_metadata(input_record, outputs.get(prevout))
+    for records in (baseline, blocksci):
+        for txid, tx_record in records.items():
+            for input_record in tx_record.get("inputs", []):
+                input_index = str(input_record.get("index"))
+                prevout = input_prevouts.get((txid, input_index))
+                if prevout is not None:
+                    apply_script_metadata(input_record, outputs.get(prevout))
 
-        for output_record in tx_record.get("outputs", []):
-            output_index = str(output_record.get("index"))
-            apply_script_metadata(output_record, outputs.get((txid, output_index)))
+            for output_record in tx_record.get("outputs", []):
+                output_index = str(output_record.get("index"))
+                apply_script_metadata(output_record, outputs.get((txid, output_index)))

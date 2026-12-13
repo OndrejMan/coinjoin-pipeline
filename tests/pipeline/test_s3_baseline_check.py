@@ -9,8 +9,9 @@ from coinjoin_pipeline.execution import stage_submission
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
 
-def _args(overrides=None):
+def _args(tmp_path, overrides=None):
     values = {
+        "runs_root": tmp_path,
         "artifacts.uri": "s3://bucket/runs",
         "run_id": "run-1",
         "artifacts.endpoint_url": "https://s3.example",
@@ -33,21 +34,23 @@ def submission():
         mock.patch.object(stage_submission, "s3_access_preflight"),
         mock.patch.object(stage_submission, "s3_object_exists", return_value=False) as exists,
         mock.patch.object(stage_submission, "ensure_staged_exporters"),
-        mock.patch.object(stage_submission, "StageRunner") as runner,
+        mock.patch.object(stage_submission, "clear_s3_stage_markers"),
+        mock.patch.object(stage_submission, "upload_s3_job_id"),
+        mock.patch.object(stage_submission, "submit_pbs_job", return_value="1.server") as runner,
     ):
         yield exists, runner
 
 
-def test_resumed_detect_still_requires_the_stored_baseline(submission) -> None:
+def test_resumed_detect_still_requires_the_stored_baseline(submission, tmp_path) -> None:
     exists, runner = submission
     with pytest.raises(ArtifactTransportError, match="requires an existing"):
-        stage_submission._submit_pbs_stages(_args({"action": "pbs-from-s3"}), [])
+        stage_submission.submit_pbs_graph(_args(tmp_path, {"action": "pbs-from-s3"}))
     exists.assert_called_once()
     runner.assert_not_called()
 
 
-def test_full_run_blocksci_without_analysis_reads_no_baseline(submission) -> None:
+def test_full_run_blocksci_without_analysis_reads_no_baseline(submission, tmp_path) -> None:
     exists, runner = submission
-    stage_submission._submit_pbs_stages(_args(), [])
+    stage_submission.submit_pbs_graph(_args(tmp_path))
     exists.assert_not_called()
-    runner.return_value.submit_all.assert_called_once()
+    runner.assert_called_once()

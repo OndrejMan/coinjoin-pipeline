@@ -155,7 +155,16 @@
       "job_log": "unified-report.pbs.log",
       "log_prefix": "s3://your-bucket/runs/2026-07-28-wasabi-k8s-s3-06/logs",
       "ncpus": 2,
+      "outputs": [
+        "coinjoinPipeline_data/unified_report.json"
+      ],
       "profile": "coinjoin",
+      "required_files": [
+        ".pipeline/exporters/worker.py",
+        "coinjoin-analysis_data/coinjoin_tx_info.json",
+        "blocksci-analysis_data/blocksci_analysis.json",
+        "dumplings_data/dumplings_detection.json"
+      ],
       "run_id": "2026-07-28-wasabi-k8s-s3-06",
       "run_prefix": "s3://your-bucket/runs/2026-07-28-wasabi-k8s-s3-06",
       "stage": "unified-report"

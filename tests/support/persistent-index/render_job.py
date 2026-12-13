@@ -11,7 +11,12 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from coinjoin_pipeline.configuration import BlockSciConfiguration, PipelineConfiguration
+from coinjoin_pipeline.configuration import (
+    BlockSciConfiguration,
+    CoinjoinAnalysisConfiguration,
+    Experiment,
+    ImageConfiguration,
+)
 from coinjoin_pipeline.execution.pbs import analysis_modes
 from coinjoin_pipeline.execution.pbs import renderers
 from coinjoin_pipeline.execution.pbs.defaults import DEFAULT_RESOURCES
@@ -65,25 +70,21 @@ def main() -> int:
             args.output.write_text(script, encoding="utf-8")
             return 0
         if args.kind == "statistics":
-            options = PipelineConfiguration.from_mapping(
-                {
-                    "coinjoin_analysis": {
-                        "program": "coinjoin_statistics",
-                        "data_mode": "mainnet",
-                        "actions": args.protocol,
-                        "input_uri": args.input_uri,
-                    }
-                }
-            ).coinjoin_analysis
+            options = CoinjoinAnalysisConfiguration(
+                program="coinjoin_statistics",
+                data_mode="mainnet",
+                actions=tuple(args.protocol),
+                input_uri=args.input_uri,
+            )
             script = renderers.render_coinjoin_tools_pbs(target, "docker://coinjoin-analysis-local", options)
             args.output.write_text(script, encoding="utf-8")
             return 0
-        index = dict(index_dir=args.index_dir, index_backup_uri=args.backup_uri)
-        chain = dict(
-            external_bitcoin_datadir=str(args.bitcoin_datadir), network="bitcoin_regtest", max_block=args.max_block
+        index = BlockSciConfiguration(index_dir=args.index_dir, index_backup_uri=args.backup_uri)
+        chain = replace(
+            index, external_bitcoin_datadir=str(args.bitcoin_datadir), network="bitcoin_regtest", max_block=args.max_block
         )
         short = replace(DEFAULT_RESOURCES["blocksci"], walltime="02:00:00")
-        common = dict(image="docker://blocksci-local", resources=short)
+        image = "docker://blocksci-local"
         if args.kind == "parse":
             script = renderers.render_blocksci_parse_pbs(
                 target,
@@ -93,51 +94,38 @@ def main() -> int:
                     disk_path="/mnt/data",
                     max_block_expression=str(args.max_block + 1),
                 ),
-                blocksci=BlockSciConfiguration(**index, **chain),
-                **common,
+                blocksci=chain,
+                image=image,
+                resources=short,
             )
         elif args.kind == "update":
             script = renderers.render_blocksci_update_pbs(
                 target,
                 command=blocksci_update_pbs_command(args.run_id),
-                blocksci=BlockSciConfiguration(**index, **chain),
-                **common,
+                blocksci=chain,
+                image=image,
+                resources=short,
             )
         elif args.kind == "backup":
             script = renderers.render_blocksci_index_backup_pbs(
-                target, blocksci=BlockSciConfiguration(**index), resources=short
-            )
-        elif args.kind == "compare":
-            config = PipelineConfiguration.from_paths(
-                {
-                    "coinjoin_type": "wasabi2",
-                    "min_input_count": 15,
-                    "blocksci.pin_height": args.pin_height,
-                    "images.blocksci": common["image"],
-                }
-            )
-            script = renderers.render_blocksci_analyze_pbs(
-                target,
-                command=blocksci_external_report_pbs_command(args.run_id, config),
-                mode="blocksci-external",
-                blocksci=BlockSciConfiguration(**index, external_baseline_uri=args.baseline_uri),
-                **common,
+                target, blocksci=index, resources=short
             )
         else:
-            config = PipelineConfiguration.from_paths(
-                {
-                    "coinjoin_type": "wasabi2",
-                    "min_input_count": 15,
-                    "blocksci.pin_height": args.pin_height,
-                    "images.blocksci": common["image"],
-                }
+            config = Experiment(
+                min_input_count=15,
+                blocksci=replace(index, pin_height=args.pin_height),
+                images=ImageConfiguration(blocksci=image, coinjoin_analysis="docker://coinjoin-analysis-local"),
             )
+            if args.kind == "compare":
+                command = blocksci_external_report_pbs_command(args.run_id, config)
+                blocksci = replace(config.blocksci, external_baseline_uri=args.baseline_uri)
+                mode = "blocksci-external"
+            else:
+                command = blocksci_script_pbs_command(args.run_id, config)
+                blocksci = replace(config.blocksci, script=str(args.script))
+                mode = "blocksci-script"
             script = renderers.render_blocksci_analyze_pbs(
-                target,
-                command=blocksci_script_pbs_command(args.run_id, config),
-                mode="blocksci-script",
-                blocksci=BlockSciConfiguration(**index, script=str(args.script)),
-                **common,
+                target, image=image, command=command, mode=mode, blocksci=blocksci, resources=short
             )
     args.output.write_text(script, encoding="utf-8")
     return 0

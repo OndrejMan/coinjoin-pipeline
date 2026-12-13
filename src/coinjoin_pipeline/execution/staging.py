@@ -10,13 +10,13 @@ from pathlib import Path
 from exporters.artifact_paths import STAGED_EXPORTERS_DIR
 from exporters.common import tree_sha256
 
-from coinjoin_pipeline.configuration import PipelineConfiguration
+from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration
 from coinjoin_pipeline.execution.kubernetes import (
     kubernetes_auth_preflight,
     require_unused_run_id,
     resolve_kubeconfig,
 )
-from coinjoin_pipeline.execution.run_manifest import publish_run_manifest
+from coinjoin_pipeline.execution.run_manifest import ManifestPublication
 from coinjoin_pipeline.paths import EXPORTERS_ROOT, REQUIRED_EXPORTERS
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
@@ -97,15 +97,7 @@ def upload_exporters(access: S3Access, run_prefix: str, exporters_dir: Path) -> 
             raise ArtifactTransportError(f"exporter upload did not produce {destination}{relative}")
 
 
-def pbs_stages_need_exporters(args: PipelineConfiguration) -> bool:
-    """Return whether this S3 PBS invocation runs the exporter checkout."""
-    if not args.stages.blocksci:
-        return False
-    # A reusable script or notebook also schedules the parser, which needs worker.py.
-    return args.blocksci.workflow == "reusable" or args.blocksci.operation in {"analyze", "external", "update"}
-
-
-def ensure_staged_exporters(args: PipelineConfiguration) -> None:
+def ensure_staged_exporters(args: Experiment) -> None:
     """Stage the checkout's exporters into a run prefix that has none.
 
     The BlockSci detect and unified-report jobs download
@@ -137,7 +129,7 @@ def ensure_staged_exporters(args: PipelineConfiguration) -> None:
     upload_exporters(target.access, target.run_prefix, EXPORTERS_ROOT)
 
 
-def stage_kubernetes_run(args: PipelineConfiguration) -> None:
+def stage_kubernetes_run(args: PipelineConfiguration, publication: ManifestPublication) -> None:
     """Prepare the S3 run prefix before any Kubernetes Job is created.
 
     Shared by ``full-run`` and ``emulate``. The preflights (S3 access, Kubernetes permissions, and a run ID that
@@ -146,22 +138,22 @@ def stage_kubernetes_run(args: PipelineConfiguration) -> None:
     a run id that then needs cleaning up. The launch record follows the exporters; the in-cluster prefix
     preflight expects exactly these two in an otherwise empty prefix.
     """
-    target = S3Target.from_args(args)
+    target = S3Target.from_args(args.experiment)
     access = target.access
     s3_access_preflight(access, target.artifact_uri)
-    kubeconfig_path = resolve_kubeconfig(args.kubernetes.kubeconfig)
+    kubeconfig_path = resolve_kubeconfig(args.experiment.kubernetes.kubeconfig)
     kubernetes_auth_preflight(
         kubeconfig_path,
-        args.kubernetes.namespace,
-        args.artifacts.secret_name,
+        args.experiment.kubernetes.namespace,
+        args.experiment.artifacts.secret_name,
     )
     require_unused_run_id(
         kubeconfig_path,
-        args.kubernetes.namespace,
+        args.experiment.kubernetes.namespace,
         target.run_id,
-        secrets=args.artifacts.secret_name is None,
+        secrets=args.experiment.artifacts.secret_name is None,
     )
     ensure_empty_run_prefix(access, target.artifact_uri, target.run_id)
     print(f"[stage] Uploading exporters from {EXPORTERS_ROOT}")
     upload_exporters(access, target.run_prefix, EXPORTERS_ROOT)
-    publish_run_manifest(args)
+    publication.publish(args)

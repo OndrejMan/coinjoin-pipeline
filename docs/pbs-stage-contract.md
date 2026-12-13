@@ -38,6 +38,21 @@ of the node. The mappings job runs the enumerator and Sake from `templates/mappi
 | S3 `blocksci-backup` | `blocksci.task backup` of a persistent index | `blocksci_jobs.py` (`blocksci_backup`) |
 | S3 `unified-report` | BlockSci detect selected, after selected analyzers; a `full-run` also needs coinjoin-analysis | `analyzer_jobs.py` (`unified_report`) |
 
+## Unified report inputs
+
+`execution/plan.py:report_artifacts` declares the required files and the report
+output once. `Artifacts.downloads` combines the input prefixes with the parent
+directories of those files, preserving order and removing duplicates. The
+renderer sends `downloads`, `required_files` and `outputs` in `settings.json`.
+The worker downloads those directories, checks every required file before
+starting the report container and verifies the outputs before publishing them.
+
+Mappings and Dumplings add their JSON results to the required files only when
+selected. The wallet metadata remains optional. A result supplied by an
+upstream job is checked on the node after the job succeeds. Reused files
+are checked in the bucket before submission. The exporter tree is staged
+separately. The JSON report format and run paths stay unchanged.
+
 ## Marker files
 
 All coordination state lives in the run directory under `.pbs/`:
@@ -97,7 +112,11 @@ Dumplings' own 15). It uploads `dumplings_data/` (`dumplings_detection.json`, `S
 `logs/`) even when the scan fails, and waits only for the emulation upload. The report job
 then also downloads `dumplings_data/`. A `pbs-from-s3` with `stages.dumplings` alone adds
 Dumplings to a finished run: it needs the baseline and the BlockSci analysis already in the
-run prefix and resubmits only the report after Dumplings.
+run prefix and resubmits only the report after Dumplings. The frontend checks
+both `coinjoin-analysis_data/coinjoin_tx_info.json` and
+`blocksci-analysis_data/blocksci_analysis.json` before submitting Dumplings.
+It checks each file only when this invocation reuses it. The report also
+requires the staged exporters even if no BlockSci job is scheduled.
 
 Every S3 parser publishes
 `blocksci-parse_data/{blocksci_index.tar.zst,blocksci_index.tar.zst.sha256,manifest.json}`;
@@ -412,11 +431,11 @@ lists every longer key it starts:
   — uploaded by the S3 PBS job traps. A full run returns successfully only
   after the report marker is present.
 
-`mainnet-sync` jobs publish `.pbs/mainnet-{restore,producer,blocksci,checkpoint,pack,clear}.*`
-from their own worker (`mainnet_runtime.py` runs one of the job functions in `mainnet_jobs.py`
+`mainnet-sync` jobs publish `.pbs/mainnet-{restore,reindex,producer,blocksci,checkpoint,pack,clear}.*`
+from their own worker (`mainnet_runtime.py` calls `mainnet_restore.restore` or a job in `mainnet_jobs.py`
 over the shared services of `mainnet_worker.Worker`); their bodies are JSON state records,
 not the `done`/`failed` lines above. The jobs are chained with `afterok`:
-restore (fills an empty working dataset from S3, otherwise ends at once), producer,
+restore (checks the working dataset and restores missing parts), optional reindex for a rebuild, producer,
 blocksci (updates the index, no backups), checkpoint (index backup, pruning,
 Core checkpoint, `done.json`), pack (compresses pruned block files in S3) and,
 only with `mainnet.clear_after_sync: true`, clear (empties the working dataset).

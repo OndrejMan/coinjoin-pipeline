@@ -13,9 +13,9 @@ import pytest
 from coinjoin_pipeline.context import resolve_run_images
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.context import resolve_configuration
-from coinjoin_pipeline.execution import mainnet_sync, mainnet_sync_rules
+from coinjoin_pipeline.execution import stage_submission, mainnet_sync, mainnet_sync_rules
 from coinjoin_pipeline.execution import markers
-from coinjoin_pipeline.node import mainnet_jobs
+from coinjoin_pipeline.node import mainnet_jobs, mainnet_restore
 from coinjoin_pipeline.node import mainnet_runtime
 from coinjoin_pipeline.node import mainnet_worker
 from coinjoin_pipeline.node.index_store import IndexStore
@@ -24,11 +24,11 @@ from coinjoin_pipeline.node.blocksci_index import check_manifest
 from coinjoin_pipeline.node.blocksci_jobs import check_source
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.node.s5client import S5Error
+from coinjoin_pipeline.node.mainnet_dumplings import publish_dumplings, restore_dumplings, scanner_complete
 from coinjoin_pipeline.node.mainnet_jobs import require_ready
 from coinjoin_pipeline.node.mainnet_worker import (
     Worker,
     resume_file,
-    scanner_complete,
     atomic_json,
     resume_signature,
 )
@@ -70,7 +70,7 @@ def test_restore_check_never_touches_the_working_dataset_or_sync_state(config):
     settings = json.loads(embedded_file(script, "settings.json"))
 
     assert settings["root"].startswith("@WORK@/") and settings["index_dir"].startswith("@WORK@/")
-    assert settings["state_uri"].startswith(config.mainnet.state_uri.rstrip("/") + "-restore-check/")
+    assert settings["state_uri"].startswith(config.experiment.mainnet.state_uri.rstrip("/") + "-restore-check/")
     assert settings["index_lock"] is None and settings["measure_download"] is True
     assert "select=1:ncpus=2:mem=4gb:scratch_ssd=200gb" in script
     assert 'run.py" "$WORK/settings.json" restore' in script
@@ -95,8 +95,8 @@ def test_every_script_is_self_contained_and_syntactically_valid(config):
         assert "rm -rf" not in script
         assert script.rstrip().endswith(f'"$WORK/settings.json" {stage}')
         assert "clean_scratch" not in script
-        assert '"log_root": ' + json.dumps(str(config.runs_path / config.run_id / "logs")) in script
-    assert not config.stages.blocksci
+        assert '"log_root": ' + json.dumps(str(config.launch.runs_path / config.experiment.run_id / "logs")) in script
+    assert not config.experiment.stages.blocksci
 
 
 def test_shipped_worker_imports_only_the_shipped_package(config, tmp_path):
@@ -119,7 +119,7 @@ def test_shipped_worker_imports_only_the_shipped_package(config, tmp_path):
 
 
 def test_checkpoint_job_defaults_to_little_memory(config):
-    resources = {stage: mainnet_sync_rules.resources(config, stage) for stage in mainnet_sync.SYNC_STAGES}
+    resources = {stage: mainnet_sync_rules.resources(config.experiment, stage) for stage in mainnet_sync.SYNC_STAGES}
     assert resources["blocksci"].mem == "96gb"
     assert resources["checkpoint"].mem == "4gb"
     assert resources["restore"].mem == "2gb"
@@ -144,7 +144,7 @@ def test_blocksci_job_reads_anonymous_memory_without_page_cache(tmp_path, cgroup
 
 
 def test_every_job_must_use_the_same_multijob(config):
-    changed = replace(config, pbs=replace(config.pbs, checkpoint=replace(config.pbs.checkpoint, multijob="brno")))
+    changed = replace(config.experiment, pbs=replace(config.experiment.pbs, checkpoint=replace(config.experiment.pbs.checkpoint, multijob="brno")))
     assert "All jobs must request the same multijob location" in mainnet_sync_rules.configuration_errors(changed)
 
 
@@ -157,22 +157,23 @@ def test_dependencies_are_persisted_and_rolled_back(config, monkeypatch):
             raise RuntimeError("scheduler refused second job")
         return "101.local"
 
-    monkeypatch.setattr(mainnet_sync, "submit_pbs_job", submit)
+    monkeypatch.setattr(stage_submission, "submit_pbs_job", submit)
     monkeypatch.setattr(markers, "qdel_pbs_job", lambda job: cancelled.append(job) or True)
     with pytest.raises(RuntimeError, match="scheduler refused"):
         mainnet_sync.submit_sync(config)
     assert [job.stage for job in calls] == ["mainnet-restore", "mainnet-producer"]
     assert calls[1].dependencies == ("101.local",)
     assert cancelled == ["101.local"]
-    assert (config.runs_path / config.run_id / ".pbs/mainnet-restore.jobid").read_text().strip() == "101.local"
+    assert (config.launch.runs_path / config.experiment.run_id / ".pbs/mainnet-restore.jobid").read_text().strip() == "101.local"
 
 
 def test_jobs_are_chained_in_order(config, monkeypatch):
     calls = []
     monkeypatch.setattr(
-        mainnet_sync, "submit_pbs_job", lambda job, _dry: calls.append(job) or f"{100 + len(calls)}.local"
+        stage_submission, "submit_pbs_job", lambda job, _dry: calls.append(job) or f"{100 + len(calls)}.local"
     )
-    mainnet_sync.submit_sync(replace(config, mainnet=replace(config.mainnet, clear_after_sync=True)))
+    enabled = replace(config.experiment.mainnet, clear_after_sync=True)
+    mainnet_sync.submit_sync(replace(config, experiment=replace(config.experiment, mainnet=enabled)))
     # An ordinary synchronization has no reindex job; a reanalysis puts it right after the restore.
     assert [job.stage for job in calls] == [f"mainnet-{stage}" for stage in mainnet_sync.SYNC_STAGES if stage != "reindex"]
     assert [job.dependencies for job in calls] == [
@@ -233,12 +234,12 @@ def test_resume_requires_real_file_and_offset(tmp_path):
 
 
 def test_nested_working_directories_are_rejected(config):
-    changed = replace(config, blocksci=replace(config.blocksci, index_dir=config.mainnet.root + "/index"))
+    changed = replace(config.experiment, blocksci=replace(config.experiment.blocksci, index_dir=config.experiment.mainnet.root + "/index"))
     assert any("nesting" in message for message in mainnet_sync_rules.configuration_errors(changed))
 
 
 def test_scan_start_override_is_restricted_to_regtest(config):
-    changed = replace(config, mainnet=replace(config.mainnet, scan_start_height=1))
+    changed = replace(config.experiment, mainnet=replace(config.experiment.mainnet, scan_start_height=1))
     assert any("isolated regtest" in message for message in mainnet_sync_rules.configuration_errors(changed))
     regtest = replace(changed, mainnet=replace(changed.mainnet, network="bitcoin_regtest"))
     assert mainnet_sync_rules.configuration_errors(regtest) == []
@@ -251,10 +252,10 @@ def test_invalid_sync_target_is_rejected(value):
 
 
 def test_sync_target_is_embedded_in_every_job(config):
-    bounded = replace(config, mainnet=replace(config.mainnet, target_height=200000))
+    bounded = replace(config.experiment, mainnet=replace(config.experiment.mainnet, target_height=200000))
     assert mainnet_sync_rules.configuration_errors(bounded) == []
     for stage in mainnet_sync.SYNC_STAGES:
-        assert '"target_height": 200000' in mainnet_sync.render_sync(bounded, stage)
+        assert '"target_height": 200000' in mainnet_sync.render_sync(replace(config, experiment=bounded), stage)
 
 
 @pytest.mark.parametrize("target", [100, 90])
@@ -467,21 +468,21 @@ def worker(config, tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(fake) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("FAKE_S3", str(tmp_path / "s3"))
     settings = {
-        **asdict(config.mainnet),
+        **asdict(config.experiment.mainnet),
         **dict(
-            root=config.mainnet.root,
-            index_dir=config.blocksci.index_dir,
-            run_id=config.run_id,
+            root=config.experiment.mainnet.root,
+            index_dir=config.experiment.blocksci.index_dir,
+            run_id=config.experiment.run_id,
             sync_stages=mainnet_sync.SYNC_STAGES,
-            log_root=str(config.runs_path / config.run_id / "logs"),
-            endpoint=config.artifacts.endpoint_url,
-            credentials=config.artifacts.credentials_file,
-            profile=config.artifacts.profile,
+            log_root=str(config.launch.runs_path / config.experiment.run_id / "logs"),
+            endpoint=config.experiment.artifacts.endpoint_url,
+            credentials=config.experiment.artifacts.credentials_file,
+            profile=config.experiment.artifacts.profile,
             pbs_resources={"ncpus": 1, "mem": "1gb"},
         ),
         "blocksci_image": "local.sif",
-        "backup_uri": config.mainnet.backup_uri,
-        "index_backup_uri": config.blocksci.index_backup_uri,
+        "backup_uri": config.experiment.mainnet.backup_uri,
+        "index_backup_uri": config.experiment.blocksci.index_backup_uri,
         "poll_seconds": 1,
     }
     work = tmp_path / "work"
@@ -579,7 +580,7 @@ def test_failed_worker_uploads_logs_even_when_cleanup_fails(worker, monkeypatch,
             raise RuntimeError("Core did not shut down cleanly")
 
     monkeypatch.setattr(mainnet_runtime, "Worker", lambda *_: worker)
-    monkeypatch.setitem(mainnet_runtime.JOBS, "producer", lambda _worker: producer())
+    monkeypatch.setattr(mainnet_runtime, "producer", lambda _worker: producer())
     monkeypatch.setattr(worker, "cleanup", cleanup)
     monkeypatch.setattr(worker, "publish_logs", lambda: uploaded.append(True))
     message = "Core did not shut down cleanly" if cleanup_fails else "Core failed to start"
@@ -672,7 +673,7 @@ def test_failed_core_allows_failure_hook_to_release_only_its_dataset(worker, mon
         raise RuntimeError("Core failed to start")
 
     monkeypatch.setattr(mainnet_runtime, "Worker", lambda *_: worker)
-    monkeypatch.setitem(mainnet_runtime.JOBS, "producer", lambda _worker: producer())
+    monkeypatch.setattr(mainnet_runtime, "producer", lambda _worker: producer())
     monkeypatch.setattr(worker, "publish_logs", lambda: uploaded.append(True))
     monkeypatch.setattr(worker, "progress", lambda *args, **kwargs: None)
     monkeypatch.setattr(worker, "publish_json", lambda *args: None)
@@ -705,7 +706,7 @@ def test_failure_hook_reports_the_cause_and_keeps_the_traceback(worker, monkeypa
         raise RuntimeError(f"Core failed to start: {mainnet_worker.last_line(worker.logs / 'core-producer.log')}")
 
     monkeypatch.setattr(mainnet_runtime, "Worker", lambda *_: worker)
-    monkeypatch.setitem(mainnet_runtime.JOBS, "producer", lambda _worker: producer())
+    monkeypatch.setattr(mainnet_runtime, "producer", lambda _worker: producer())
     monkeypatch.setattr(worker, "publish_logs", lambda: None)
     monkeypatch.setattr(worker, "progress", lambda *args, **kwargs: progress.append(kwargs))
     monkeypatch.setattr(worker, "publish_json", lambda *args: None)
@@ -755,7 +756,7 @@ def test_core_shutdown_timeout_keeps_dataset_locked(worker, monkeypatch):
         raise RuntimeError("producer failed")
 
     monkeypatch.setattr(mainnet_runtime, "Worker", lambda *_: worker)
-    monkeypatch.setitem(mainnet_runtime.JOBS, "producer", lambda _worker: producer())
+    monkeypatch.setattr(mainnet_runtime, "producer", lambda _worker: producer())
     monkeypatch.setattr(worker, "rpc", lambda *args: None)
     monkeypatch.setattr(worker, "publish_logs", lambda: uploaded.append(True))
     monkeypatch.setattr(worker, "progress", lambda *args, **kwargs: None)
@@ -838,33 +839,33 @@ def scanner_fixture(worker, height):
 def test_dumplings_copy_is_incremental_and_mirrors_deletions(worker, tmp_path):
     scanner = scanner_fixture(worker, 500)
     (scanner / "Obsolete.txt").write_text("gone next run")
-    uri = worker.publish_dumplings(500)
+    uri = publish_dumplings(worker, 500)
     remote = tmp_path / "s3/local/dumps"
     assert uri == "s3://local/dumps/manifest.json"
     assert (remote / "Scanner/Obsolete.txt").exists()
     (scanner / "Obsolete.txt").unlink()
     scanner_fixture(worker, 600)
-    worker.publish_dumplings(600)
+    publish_dumplings(worker, 600)
     assert sorted(path.name for path in remote.iterdir()) == ["Scanner", "manifest.json"]
     assert not (remote / "Scanner/Obsolete.txt").exists()
     manifest = json.loads((remote / "manifest.json").read_text())
     assert manifest["last_processed_height"] == 600
     assert manifest["files"]["LastProcessedBlockHeight.txt"] == 3
     restored = tmp_path / "restored/Scanner"
-    worker.restore_dumplings(uri, restored)
+    restore_dumplings(worker, uri, restored)
     assert (restored / "LastProcessedBlockHeight.txt").read_text() == "600"
     (remote / "Scanner/Checkpoint.txt").write_text("truncated")
     with pytest.raises(ValueError, match="does not match its manifest"):
-        worker.restore_dumplings(uri, tmp_path / "restored-again/Scanner")
+        restore_dumplings(worker, uri, tmp_path / "restored-again/Scanner")
     assert not (tmp_path / "restored-again/Scanner").exists()
 
 
 def test_a_dumplings_size_mismatch_publishes_no_manifest(worker, tmp_path, monkeypatch):
     scanner_fixture(worker, 500)
-    worker.publish_dumplings(500)
+    publish_dumplings(worker, 500)
     monkeypatch.setattr(worker.storage, "sizes", lambda prefix: {})
     with pytest.raises(ValueError, match="does not match Scanner"):
-        worker.publish_dumplings(500)
+        publish_dumplings(worker, 500)
     assert not (tmp_path / "s3/local/dumps/manifest.json").exists()
 
 
@@ -891,7 +892,7 @@ def test_published_comparison_checks_the_scanner_against_core(worker, tmp_path, 
     for name, _ in SCANNER_FILES:
         (scanner / name).write_bytes(b"")
     (scanner / "Wasabi2CoinJoins.txt").write_bytes(b"a:::block:::1\nb:::block:::2\n")
-    worker.publish_dumplings(500)
+    publish_dumplings(worker, 500)
     remote = tmp_path / "s3/local/dumps"
     manifest_path = remote / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -1244,12 +1245,12 @@ def explorer_config(tmp_path, **overrides):
 def test_the_explorer_baseline_waits_only_for_the_checkpoint(tmp_path, monkeypatch):
     calls, cleared, uploaded = [], [], []
     monkeypatch.setattr(
-        mainnet_sync, "submit_pbs_job", lambda job, _dry: calls.append(job) or f"{100 + len(calls)}.local"
+        stage_submission, "submit_pbs_job", lambda job, _dry: calls.append(job) or f"{100 + len(calls)}.local"
     )
-    monkeypatch.setattr(mainnet_sync, "clear_s3_stage_markers", lambda _a, prefix, stage: cleared.append((prefix, stage)))
-    monkeypatch.setattr(mainnet_sync, "upload_s3_job_id", lambda _a, prefix, stage, _p: uploaded.append((prefix, stage)))
+    monkeypatch.setattr(stage_submission, "clear_s3_stage_markers", lambda _a, prefix, stage: cleared.append((prefix, stage)))
+    monkeypatch.setattr(stage_submission, "upload_s3_job_id", lambda _a, prefix, stage, _p: uploaded.append((prefix, stage)))
     config = explorer_config(tmp_path)
-    assert mainnet_sync_rules.configuration_errors(config) == []
+    assert mainnet_sync_rules.configuration_errors(config.experiment) == []
     mainnet_sync.submit_sync(config)
     stages = [job.stage for job in calls]
     # The chain stays as it was; the Explorer job comes last and depends on the checkpoint alone.
@@ -1261,13 +1262,13 @@ def test_the_explorer_baseline_waits_only_for_the_checkpoint(tmp_path, monkeypat
     script = calls[5].script
     assert "s3://local/dumps" in script and "s3://local/explorer" in script
     assert "select=1:ncpus=2:mem=96gb" in script
-    run_dir = config.runs_path / "mainnet-baseline-explorer-202611210100"
+    run_dir = config.launch.runs_path / "mainnet-baseline-explorer-202611210100"
     assert (run_dir / ".pbs/coinjoin-analysis.jobid").read_text().strip() == "106.local"
 
 
 def test_without_an_explorer_run_id_the_explorer_settings_are_refused(tmp_path):
     config = explorer_config(tmp_path)
-    errors = mainnet_sync_rules.configuration_errors(replace(config, mainnet=replace(config.mainnet, explorer_run_id=None)))
+    errors = mainnet_sync_rules.configuration_errors(replace(config.experiment, mainnet=replace(config.experiment.mainnet, explorer_run_id=None)))
     assert "explorer_uri is not used by mainnet-sync" in errors
     assert "artifacts.uri is not used by mainnet-sync" in errors
     assert any(message.startswith("pbs.analysis.") for message in errors)
@@ -1275,17 +1276,17 @@ def test_without_an_explorer_run_id_the_explorer_settings_are_refused(tmp_path):
 
 def test_the_explorer_baseline_needs_its_data_and_marker_prefixes(tmp_path):
     config = explorer_config(tmp_path)
-    missing = replace(config, explorer_uri=None, artifacts=replace(config.artifacts, uri=None))
+    missing = replace(config.experiment, explorer_uri=None, artifacts=replace(config.experiment.artifacts, uri=None))
     errors = mainnet_sync_rules.configuration_errors(missing)
     assert "mainnet.explorer_run_id requires explorer_uri" in errors
     assert any(message.startswith("artifacts.uri:") for message in errors)
-    same = replace(config, mainnet=replace(config.mainnet, explorer_run_id="mainnet-sync-local-1"))
+    same = replace(config.experiment, mainnet=replace(config.experiment.mainnet, explorer_run_id="mainnet-sync-local-1"))
     assert "mainnet.explorer_run_id must differ from the synchronization's run_id" in mainnet_sync_rules.configuration_errors(same)
 
 
 def test_a_bad_explorer_setting_refuses_the_synchronization_before_any_job(tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr(mainnet_sync, "submit_pbs_job", lambda job, _dry: calls.append(job) or "1.local")
+    monkeypatch.setattr(stage_submission, "submit_pbs_job", lambda job, _dry: calls.append(job) or "1.local")
     inside = explorer_config(tmp_path, explorer_uri="s3://local/dumps/explorer")
     with pytest.raises(PBSError, match="inside the Dumplings copy"):
         mainnet_sync.submit_sync(inside)
@@ -1294,18 +1295,19 @@ def test_a_bad_explorer_setting_refuses_the_synchronization_before_any_job(tmp_p
 
 def test_the_clear_job_runs_only_when_turned_on(config, monkeypatch):
     calls = []
-    monkeypatch.setattr(mainnet_sync, "submit_pbs_job", lambda job, _dry: calls.append(job) or "1.local")
+    monkeypatch.setattr(stage_submission, "submit_pbs_job", lambda job, _dry: calls.append(job) or "1.local")
     mainnet_sync.submit_sync(config)
     assert "mainnet-clear" not in [job.stage for job in calls]
     calls.clear()
-    mainnet_sync.submit_sync(replace(config, mainnet=replace(config.mainnet, clear_after_sync=True)))
+    enabled = replace(config.experiment.mainnet, clear_after_sync=True)
+    mainnet_sync.submit_sync(replace(config, experiment=replace(config.experiment, mainnet=enabled)))
     assert [job.stage for job in calls][-1] == "mainnet-clear"
 
 
 def synchronize(worker, *stages):
     for stage in stages:
         worker.stage = stage
-        mainnet_runtime.JOBS[stage](worker)
+        mainnet_runtime.run_job(worker)
         assert not worker.active.exists(), f"{stage} must release the dataset"
 
 
@@ -1456,7 +1458,7 @@ def test_restore_job_refuses_an_index_backup_of_other_block_files(worker, monkey
     resume.write_bytes(bytes([1]) * resume.stat().st_size)
     worker.stage = "restore"
     with pytest.raises(ValueError, match="does not continue from the Core blocks here"):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
     # Nothing took its place, not even the Scanner that did check out.
     assert not worker.dumps.exists() and not (worker.index / "config.json").exists()
     assert not [*worker.root.glob(".restore-*"), *worker.index.glob(".restore-*")]
@@ -1488,7 +1490,7 @@ def test_restore_job_refuses_backups_that_do_not_belong_together(worker, tmp_pat
         message = "lacks the backups index"
     worker.stage = "restore"
     with pytest.raises(ValueError, match=message):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
     assert worker.dataset_members() == []
 
 
@@ -1529,7 +1531,7 @@ def test_unfinished_index_stays_until_its_backups_check_out(worker, tmp_path, mo
         message = "do not belong together"
     worker.stage = "restore"
     with pytest.raises(ValueError, match=message):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
     assert worker.dataset_members() == present and (worker.index / ".writing").exists()
 
 
@@ -1538,7 +1540,7 @@ def test_restore_job_refuses_archived_blocks_without_backups(worker, tmp_path):
     (tmp_path / "s3/local/blocks/blk00000.dat").write_bytes(bytes(88))
     worker.stage = "restore"
     with pytest.raises(ValueError, match="archived blocks but no backups"):
-        mainnet_jobs.restore(worker)
+        mainnet_restore.restore(worker)
 
 
 def test_producer_refuses_an_empty_dataset_the_restore_job_did_not_check(worker):
@@ -1579,8 +1581,11 @@ def test_checkpoint_job_refuses_an_index_another_job_changed(worker, tmp_path, m
 def test_only_the_checkpoint_replaces_the_dumplings_backup(worker, tmp_path, monkeypatch):
     events = []
     fake_components(worker, monkeypatch, events)
-    real_publish = worker.publish_dumplings
-    monkeypatch.setattr(worker, "publish_dumplings", lambda height: events.append("dumplings") or real_publish(height))
+    def publish(current, height):
+        events.append("dumplings")
+        return publish_dumplings(current, height)
+
+    monkeypatch.setattr(mainnet_jobs, "publish_dumplings", publish)
     synchronize(worker, "restore")
     backup = tmp_path / "s3/local/dumps/manifest.json"
     backup.parent.mkdir(parents=True)

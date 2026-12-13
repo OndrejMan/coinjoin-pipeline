@@ -16,7 +16,6 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from coinjoin_pipeline.execution.locks import (
     acquire_lock,
-    close_locks,
     command_lock_path,
     ensure_no_active_pbs_submission,
 )
@@ -51,7 +50,7 @@ def _full_run_s3_args(overrides=None) -> Namespace:
 def test_pbs_from_s3_uses_a_run_specific_submission_lock(tmp_path: Path) -> None:
     args = Namespace({"action": "pbs-from-s3", "run_id": "run-1"})
 
-    assert command_lock_path(args, tmp_path) == (tmp_path / "run-1" / ".pbs-submit.lock")
+    assert command_lock_path(args.experiment, tmp_path) == (tmp_path / "run-1" / ".pbs-submit.lock")
 
 
 @pytest.mark.parametrize("action", ["full-run", "emulate"])
@@ -59,12 +58,10 @@ def test_s3_runs_lock_only_their_own_run(tmp_path: Path, action: str) -> None:
     def s3_args(run_id: str) -> Namespace:
         return Namespace({"action": action, "run_id": run_id})
 
-    assert command_lock_path(s3_args("run-1"), tmp_path) == tmp_path / "run-1" / ".pipeline.lock"
-    try:
-        acquire_lock(command_lock_path(s3_args("run-1"), tmp_path))
-        acquire_lock(command_lock_path(s3_args("run-2"), tmp_path))
-    finally:
-        close_locks()
+    assert command_lock_path(s3_args("run-1").experiment, tmp_path) == tmp_path / "run-1" / ".pipeline.lock"
+    with acquire_lock(command_lock_path(s3_args("run-1").experiment, tmp_path)):
+        with acquire_lock(command_lock_path(s3_args("run-2").experiment, tmp_path)):
+            assert (tmp_path / "run-2/.pipeline.lock").is_file()
 
 
 def test_pbs_from_s3_refuses_a_recorded_active_graph(tmp_path: Path) -> None:
@@ -102,7 +99,7 @@ class FullRunS3OrchestrationTest(unittest.TestCase):
         patches = {name: mock.patch(target) for name, target in targets.items()}
         # The records of a new run: nothing uploaded, no attempt applied, no job, and a Job only once one is.
         patches["marker_state"] = mock.patch(f"{workflow}.marker_state", return_value=None)
-        patches["stage_marker_state"] = mock.patch(f"{resume}.marker_state", return_value=None)
+        patches["stage_marker_state"] = mock.patch(f"{resume}.stage_marker", return_value=None)
         patches["s3_job_ids"] = mock.patch(f"{resume}.s3_job_ids", return_value={})
         patches["submitted_emulation_attempt"] = mock.patch(f"{workflow}.submitted_emulation_attempt", return_value=0)
         patches["record_emulation_attempt"] = mock.patch(f"{workflow}.record_emulation_attempt")

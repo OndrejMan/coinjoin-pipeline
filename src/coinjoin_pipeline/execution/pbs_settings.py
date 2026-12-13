@@ -15,16 +15,16 @@ from coinjoin_pipeline.execution.pbs.validation import walltime_to_seconds
 from coinjoin_pipeline.images import with_singularity_scheme
 
 if TYPE_CHECKING:
-    from coinjoin_pipeline.configuration import PipelineConfiguration
+    from coinjoin_pipeline.configuration import Experiment
 
 
-def pbs_image(args: PipelineConfiguration, component: str) -> str:
+def pbs_image(args: Experiment, component: str) -> str:
     """The Singularity reference of one analyzer image (``images.<component>``), which RunContext resolves."""
     return with_singularity_scheme(required(getattr(args.images, component), f"images.{component}"))
 
 
 def stage_pbs_resources(
-    args: PipelineConfiguration, group: str, *, default: PBSResources | None = None
+    args: Experiment, group: str, *, default: PBSResources | None = None
 ) -> PBSResources:
     """Resolve one resource group: stage override, then the shared ``pbs.*`` value, then the default.
 

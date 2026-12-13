@@ -14,13 +14,8 @@ from pathlib import Path
 from typing import TypedDict, Union
 
 from exporters.artifact_paths import (
-    BLOCKSCI_ANALYSIS_DIR,
-    COINJOIN_ANALYSIS_DIR,
     COINJOIN_ANALYSIS_TOOLS_DIR,
-    DUMPLINGS_DIR,
     DUMPLINGS_SNAPSHOT_FILE,
-    EMULATOR_DIR,
-    MAPPINGS_DIR,
     STAGED_EXPORTERS_DIR,
     VERSION_ROWS_DIR,
 )
@@ -36,7 +31,8 @@ from coinjoin_pipeline.execution.coinjoin_tools import (
     command as coinjoin_tools_command,
     command_argv,
 )
-from coinjoin_pipeline.registry import pinned_reference
+from coinjoin_pipeline.execution.stages import Artifacts
+from coinjoin_pipeline.registry import ImagePins, pinned_reference
 from coinjoin_pipeline.run_ids import validate_run_id
 from coinjoin_pipeline.storage.s3 import (
     S3Target,
@@ -51,6 +47,7 @@ from coinjoin_pipeline.execution.pbs.defaults import BLOCKSCI_IMAGE_PYTHON_COMMA
 from coinjoin_pipeline.execution.pbs.scripts import (
     NODE,
     STAGE_RUNTIME_MODULES,
+    MAINNET_SHARED_MODULES,
     directives,
     mappings_run,
     launcher,
@@ -96,7 +93,7 @@ EXPLORER_OUTPUT = NODE / "explorer_output.py"
 DUMPLINGS_JOBS = NODE / "dumplings_jobs.py"
 VERSION_JOBS = NODE / "version_jobs.py"
 # A chain scan runs Core and Dumplings as the mainnet synchronization's worker does.
-VERSION_SCAN = tuple(NODE / f"{name}.py" for name in ("version_scan", "mainnet_worker", "mainnet_jobs"))
+VERSION_SCAN = (NODE / "version_scan.py", *MAINNET_SHARED_MODULES)
 BLOCKSCI = DEFAULT_RESOURCES["blocksci"]
 # The fields one job adds to the common StageSettings; its job function reads them.
 JobSettings = Union[
@@ -118,10 +115,12 @@ JobSettings = Union[
 
 
 def render_coinjoin_analysis_pbs(
-    target: S3Target, image: str, command: str, resources: PBSResources = DEFAULT_RESOURCES["analysis"]
+    target: S3Target, image: str, command: str, resources: PBSResources = DEFAULT_RESOURCES["analysis"],
+    *,
+    pins: ImagePins | None = None,
 ) -> str:
     """Render the baseline job that runs coinjoin-analysis over the emulator logs."""
-    return render_python_stage("coinjoin-analysis", target, resources, image, {"command": command})
+    return render_python_stage("coinjoin-analysis", target, resources, image, {"command": command}, pins=pins)
 
 
 def render_coinjoin_tools_pbs(
@@ -210,6 +209,7 @@ def render_coinjoin_analysis_dumplings_pbs(
     resources: PBSResources = DEFAULT_RESOURCES["analysis"],
     explorer_uri: str | None = None,
     explorer_source: Path | None = None,
+    pins: ImagePins | None = None,
 ) -> str:
     """Render the mainnet baseline: coinjoin-analysis over the published Dumplings copy.
 
@@ -247,6 +247,7 @@ def render_coinjoin_analysis_dumplings_pbs(
         job="dumplings-baseline",
         extra_files=(EXPLORER_OUTPUT,),
         named_files=explorer_files(explorer_source) if explorer_source is not None else None,
+        pins=pins,
     )
 
 
@@ -302,10 +303,13 @@ def render_blocksci_pbs(
     image: str,
     command: str,
     resources: PBSResources = BLOCKSCI,
+    *,
+    pins: ImagePins | None = None,
 ) -> str:
     """Parse and analyze in one job, publishing the same index archive as the split workflow."""
     return render_python_stage(
-        "blocksci", target, resources, image, {"command": command, "pbs_resources": pbs_resource_settings(resources)}
+        "blocksci", target, resources, image, {"command": command, "pbs_resources": pbs_resource_settings(resources)},
+        pins=pins,
     )
 
 
@@ -417,6 +421,7 @@ def render_blocksci_parse_pbs(
     multijob: str | None = None,
     stage: str = "blocksci-parse",
     place: JobPlace | None = None,
+    pins: ImagePins | None = None,
 ) -> str:
     """Render a parser-only job that publishes a checksummed reusable index.
 
@@ -438,6 +443,7 @@ def render_blocksci_parse_pbs(
         multijob=multijob,
         extra_files=(BLOCK_ARCHIVE,) if blocksci.bitcoin_blocks_uri else (),
         place=place,
+        pins=pins,
     )
 
 
@@ -520,6 +526,7 @@ def render_blocksci_analyze_pbs(
     mode: str = "blocksci-analyze",
     blocksci: BlockSciConfiguration = BlockSciConfiguration(),
     multijob: str | None = None,
+    pins: ImagePins | None = None,
 ) -> str:
     """Render analysis, custom-script, or notebook work over a cached index.
 
@@ -546,6 +553,7 @@ def render_blocksci_analyze_pbs(
         multijob=multijob,
         vnode=blocksci.notebook_vnode if mode == "blocksci-notebook" else None,
         extra_files=(NOTEBOOK_SERVER,) if mode == "blocksci-notebook" else (),
+        pins=pins,
     )
 
 
@@ -585,6 +593,7 @@ def render_python_stage(
     extra_files: tuple[Path, ...] = (),
     named_files: dict[str, str] | None = None,
     place: JobPlace | None = None,
+    pins: ImagePins | None = None,
 ) -> str:
     """The job script: write the worker's modules and settings.json to scratch and run ``stage_runtime``.
 
@@ -613,7 +622,7 @@ def render_python_stage(
         require_safe_image(image)
         # The job runs the digest the tag names now; index manifests keep the configured
         # name, so a rebuilt image under the same tag still reuses an existing index.
-        image_settings = {"image": pinned_reference(image), "image_name": image}
+        image_settings = {"image": (pins or ImagePins()).resolve(image), "image_name": image}
     files = {
         # One flat object: the worker reads it as StageSettings and as the job's own type.
         "settings.json": json.dumps({**common, **(place or {}), **settings, **image_settings}, indent=2),
@@ -642,16 +651,14 @@ def render_unified_report_pbs(
     command: str,
     resources: PBSResources = DEFAULT_RESOURCES["unified_report"],
     *,
-    include_mappings: bool = False,
-    include_dumplings: bool = False,
+    artifacts: Artifacts,
+    pins: ImagePins | None = None,
 ) -> str:
-    """Render the S3 report-only job that joins both analyzer outputs."""
-    downloads = [
-        STAGED_EXPORTERS_DIR,
-        EMULATOR_DIR,
-        COINJOIN_ANALYSIS_DIR,
-        BLOCKSCI_ANALYSIS_DIR,
-        *((MAPPINGS_DIR,) if include_mappings else ()),
-        *((DUMPLINGS_DIR,) if include_dumplings else ()),
-    ]
-    return render_python_stage("unified-report", target, resources, image, {"command": command, "downloads": downloads})
+    """Ship the plan's report contract verbatim to the node."""
+    settings: UnifiedReportSettings = {
+        "command": command,
+        "downloads": list(artifacts.downloads),
+        "required_files": list(artifacts.required_files),
+        "outputs": list(artifacts.outputs),
+    }
+    return render_python_stage("unified-report", target, resources, image, settings, pins=pins)

@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 from exporters.artifact_paths import (
-    ANALYSIS_ARTIFACT_FILE,
     BASELINE_FILE,
     COINJOIN_ANALYSIS_DIR,
     EMULATOR_DATA_DIR,
@@ -46,7 +45,7 @@ def unified_report(stage: Stage) -> None:
     stage.log("downloading lightweight report inputs")
     for name in settings["downloads"]:
         stage.download(name)
-    for relative in (ANALYSIS_ARTIFACT_FILE, BASELINE_FILE, f"{STAGED_EXPORTERS_DIR}/worker.py"):
+    for relative in settings["required_files"]:
         stage.require_file(relative, f"Unified S3 report requires {relative}")
     previous = stage.source(REPORT_FILE)
     if stage.storage.exists(previous):
@@ -63,7 +62,8 @@ def unified_report(stage: Stage) -> None:
         ),
         settings["command"],
     )
-    stage.require_file(REPORT_FILE, f"Unified S3 report did not produce {REPORT_FILE}")
+    for relative in settings["outputs"]:
+        stage.require_file(relative, f"Unified S3 report did not produce {relative}")
     stage.upload(stage.work / REPORT_DIR, REPORT_DIR)
     clear_completed_warning(stage)
     stage.log("report upload complete")

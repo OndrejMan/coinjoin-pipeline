@@ -53,7 +53,8 @@ from coinjoin_pipeline.execution.pbs.defaults import BLOCKSCI_IMAGE_PYTHON_COMMA
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
 from coinjoin_pipeline.execution.markers import rollback_pbs_submissions
-from coinjoin_pipeline.execution.staging import pbs_stages_need_exporters
+from coinjoin_pipeline.execution.plan import full_run_plan_from_args, report_artifacts
+from exporters.artifact_paths import STAGED_EXPORTERS_DIR
 from coinjoin_pipeline.storage.s3 import (  # noqa: E402
     ArtifactTransportError,
     S3Access,
@@ -106,7 +107,7 @@ def render_kubernetes_manifest(*, engine: str = "wasabi") -> dict:
                     "artifacts.endpoint_url": "https://s3.cl4.du.cesnet.cz",
                     "artifacts.secret_name": "coinjoin-s3",
                 }
-            ),
+            ).experiment,
             "{}",
         )
     )
@@ -148,7 +149,7 @@ def test_s3_controller_receives_distributor_startup_timeout() -> None:
                     "artifacts.secret_name": "coinjoin-s3",
                     "kubernetes.distributor_startup_timeout": 1800,
                 }
-            ),
+            ).experiment,
             "{}",
         )
     )
@@ -179,7 +180,7 @@ def test_s3_controller_can_use_an_imported_btc_node_image() -> None:
                     "kubernetes.image_pull_policy": "IfNotPresent",
                     "kubernetes.btc_node_initial_block_count": 201,
                 }
-            ),
+            ).experiment,
             "{}",
         )
     )
@@ -197,7 +198,7 @@ def test_s3_controller_can_use_an_imported_btc_node_image() -> None:
 
 def test_combined_blocksci_and_report_jobs_run_the_stage_worker() -> None:
     blocksci = render_blocksci_pbs(**COMMON, image="docker://blocksci", command="analyze")
-    report = render_unified_report_pbs(**COMMON, image="docker://pipeline", command="report")
+    report = render_unified_report_pbs(**COMMON, image="docker://pipeline", command="report", artifacts=report_artifacts())
     for script in (blocksci, report):
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         assert script.rstrip().endswith('exec python3 -s "$JOB/run.py" "$JOB/settings.json"')
@@ -232,7 +233,7 @@ def test_reusable_blocksci_templates_archive_verify_and_avoid_reparse() -> None:
                     "joinmarket.max_depth": 200000,
                 }
             )
-        )[0],
+        )[0].experiment,
     )
     analyze = settings_of(render_blocksci_analyze_pbs(**COMMON, image="docker://blocksci", command=command))
 
@@ -479,7 +480,7 @@ def test_cached_external_task_downloads_dumplings_baseline_and_uploads_report() 
                     "joinmarket.max_depth": 200000,
                 }
             )
-        )[0],
+        )[0].experiment,
     )
     settings = settings_of(
         render_blocksci_analyze_pbs(
@@ -684,7 +685,7 @@ def exporter_staging_args() -> SimpleNamespace:
 
 
 def test_standalone_s3_emulation_can_supply_frontend_credentials() -> None:
-    # stage_kubernetes_run reads args.artifacts.credentials_file/s3_profile before
+    # stage_kubernetes_run reads args.experiment.artifacts.credentials_file/s3_profile before
     # creating the Job. The emulate parser used to define neither, so a live
     # (non-dry) standalone S3 emulation died with AttributeError.
     arguments = {
@@ -700,8 +701,8 @@ def test_standalone_s3_emulation_can_supply_frontend_credentials() -> None:
     args = parser.parse_args(
         {**arguments, "artifacts.credentials_file": "/storage/user/.aws/credentials", "artifacts.profile": "coinjoin"}
     )
-    assert args.artifacts.credentials_file == "/storage/user/.aws/credentials"
-    assert args.artifacts.profile == "coinjoin"
+    assert args.experiment.artifacts.credentials_file == "/storage/user/.aws/credentials"
+    assert args.experiment.artifacts.profile == "coinjoin"
 
     # And they are mandatory, not silently defaulted: the wrapper applies the
     # shared option rules to its argv before it acts on the parsed values.
@@ -770,7 +771,7 @@ def test_unified_report_image_keeps_existing_uri_schemes(reference: str, expecte
     from coinjoin_pipeline.images import with_singularity_scheme
 
     args = configuration({"images.unified_report": reference})
-    assert with_singularity_scheme(resolve_unified_report_image(args)) == expected
+    assert with_singularity_scheme(resolve_unified_report_image(args.experiment)) == expected
 
 
 def test_frontend_rejects_an_s5cmd_without_exclude_support() -> None:
@@ -878,16 +879,14 @@ def test_rollback_confirms_success_when_every_job_is_cancelled(
     assert "Rolled back 1 submitted job(s)." in stderr
 
 
-def test_acquire_lock_is_reentrant_for_the_same_process(tmp_path: Path) -> None:
-    """full-run nests the PBS submit lock inside the general pipeline lock.
-
-    flock keys locks to the open file description, so a second handle on a path
-    this process already holds would block against our own first handle.
-    """
+def test_independent_invocations_in_one_process_cannot_share_a_lock(tmp_path: Path) -> None:
     lock_path = tmp_path / ".pbs-submit.lock"
-    first = acquire_lock(lock_path)
-    second = acquire_lock(lock_path)
-    assert first is second
+    with acquire_lock(lock_path):
+        with pytest.raises(RuntimeError, match="holds lock"):
+            with acquire_lock(lock_path):
+                pytest.fail("another invocation acquired the lock")
+    with acquire_lock(lock_path):
+        assert lock_path.read_text() == str(os.getpid())
 
 
 @pytest.mark.parametrize("engine", ["wasabi", "joinmarket"])
@@ -1107,6 +1106,9 @@ def exporter_need_args(overrides=None) -> SimpleNamespace:
 
 
 def test_only_stages_that_run_the_exporters_require_them() -> None:
+    def pbs_stages_need_exporters(args):
+        return STAGED_EXPORTERS_DIR in full_run_plan_from_args(args.experiment).stored_inputs()
+
     # A cached script or notebook needs only the index. A reusable job also runs the parser.
     assert pbs_stages_need_exporters(exporter_need_args()) is True
     assert pbs_stages_need_exporters(exporter_need_args({"blocksci.workflow": "combined"})) is True
@@ -1147,7 +1149,7 @@ def test_read_only_source_cache_feeds_an_analysis_of_another_run() -> None:
                     "joinmarket.max_depth": 200000,
                 }
             )
-        )[0],
+        )[0].experiment,
     )
     settings = settings_of(
         render_blocksci_analyze_pbs(

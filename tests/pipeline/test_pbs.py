@@ -54,14 +54,17 @@ class PBSJobProbeTest(unittest.TestCase):
         for state in ("Q", "H", "W"):
             self.assertEqual(self._probe_state(state), PROBE_QUEUED)
 
-    def test_every_recognized_state_has_a_probe_verdict(self):
-        """No recognized qstat state may fall through to the raise."""
-        for state in PBS_TERMINAL_STATES | PBS_ACTIVE_STATES:
-            with self.subTest(state=state):
-                self.assertIn(
-                    self._probe_state(state),
-                    (PROBE_TERMINAL, PROBE_RUNNING, PROBE_QUEUED),
-                )
+    def test_status_watch_and_probe_agree_on_recognized_states(self):
+        from coinjoin_pipeline import watch
+        from coinjoin_pipeline.run_records import observe_run
+
+        for raw in PBS_TERMINAL_STATES | PBS_ACTIVE_STATES:
+            fields = {"job_state": raw, "Output_Path": "node:/logs/job"}
+            with self.subTest(state=raw), mock.patch.object(watch, "job_details", return_value=fields):
+                observed = observe_run({"report": "7.server"}, {"7": raw}, None, None).stages["report"]
+                self.assertEqual(watch._pbs_job_details("report", "7.server").observed, observed)
+                self.assertEqual(observed.phase, self._probe_state(raw))
+                self.assertIn(observed.phase, (PROBE_TERMINAL, PROBE_RUNNING, PROBE_QUEUED))
 
     def test_terminal_and_active_state_sets_are_disjoint(self):
         self.assertEqual(PBS_TERMINAL_STATES & PBS_ACTIVE_STATES, set())
@@ -100,24 +103,15 @@ class PBSJobProbeTest(unittest.TestCase):
             self.assertEqual(qstat_job_state("7.server"), "MISSING")
         self.assertEqual(run.call_args_list[1].args[0], ["qstat", "-f", "7.server"])
 
-
-class PBSStateSetParityTest(unittest.TestCase):
-    """Every client of the scheduler must classify PBS job states by one function."""
-
-    def test_clients_classify_states_by_job_phase(self):
-        from coinjoin_pipeline import run_records, watch
-        from coinjoin_pipeline.execution.pbs import status, submission
-
-        for client in (watch, run_records, submission):
-            with self.subTest(client=client.__name__):
-                self.assertIs(client.job_phase, status.job_phase)
-
     def test_status_keeps_an_undocumented_state_in_the_queue(self):
-        from coinjoin_pipeline.run_records import FINISHED, QUEUED, RUNNING, job_state
+        from coinjoin_pipeline.run_records import FINISHED, QUEUED, RUNNING, observe_run
 
+        jobs = {str(number): f"{number}.server" for number in range(1, 6)}
         states = {"1": "R", "2": "Q", "3": "F", "5": "Z"}
+        run = observe_run(jobs, states, None, None)
+        self.assertEqual(run.stages["5"].phase, PROBE_UNKNOWN)
         self.assertEqual(
-            [job_state(f"{number}.server", states) for number in range(1, 6)],
+            [stage.display_phase for stage in run.stages.values()],
             [RUNNING, QUEUED, FINISHED, FINISHED, QUEUED],
         )
 
@@ -302,7 +296,7 @@ class PBSTemplateTest(unittest.TestCase):
                         "joinmarket.max_depth": 200000,
                     }
                 )
-            )[0],
+            )[0].experiment,
         )
         self.assertIn("worker.py run", command)
         self.assertNotIn("--report", command)
@@ -328,7 +322,7 @@ class PBSTemplateTest(unittest.TestCase):
                         "joinmarket.max_depth": 200000,
                     }
                 )
-            )[0],
+            )[0].experiment,
         )
 
         self.assertIn("worker.py run", command)
@@ -351,7 +345,7 @@ class PBSTemplateTest(unittest.TestCase):
                         "images.uploader": "ghcr.io/x/uploader:v1",
                     }
                 )
-            )[0],
+            )[0].experiment,
         )
 
         self.assertIn("--blocksci-image docker://ghcr.io/x/blocksci@sha256:" + "b" * 64, command)
@@ -371,7 +365,7 @@ class PBSTemplateTest(unittest.TestCase):
                     "joinmarket.percentage_fee": 4e-05,
                     "joinmarket.max_depth": 200000,
                 }
-            ),
+            ).experiment,
         )
 
         self.assertIn("--report" if "worker.py run" in command else "worker.py report", command)
@@ -390,7 +384,7 @@ class PBSTemplateTest(unittest.TestCase):
                     "joinmarket.percentage_fee": 5e-05,
                     "joinmarket.max_depth": 150000,
                 }
-            ),
+            ).experiment,
         )
 
         self.assertIn("BLOCKSCI_CONFIG=", command)
@@ -414,7 +408,7 @@ class PBSTemplateTest(unittest.TestCase):
                     "blocksci.scan_start_height": 741213,
                     "blocksci.scan_end_height": 850001,
                 }
-            ),
+            ).experiment,
         )
 
         # The scan opens Blockchain(config, 850001): heights 0..850000.
@@ -424,7 +418,7 @@ class PBSTemplateTest(unittest.TestCase):
         self.assertIn("MIN_INPUT_COUNT=15", command)
 
     def test_blocksci_script_command_leaves_the_whole_index_by_default(self):
-        command = blocksci_script_pbs_command("mainnet-scan", PipelineConfiguration.from_paths({}))
+        command = blocksci_script_pbs_command("mainnet-scan", PipelineConfiguration.from_paths({}).experiment)
 
         for name in ("BLOCKSCI_MAX_BLOCK", "SCAN_START_HEIGHT", "SCAN_END_HEIGHT"):
             self.assertNotIn(f"{name}=", command)
