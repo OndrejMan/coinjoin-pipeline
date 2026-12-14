@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from test_emulation_retry import PREFIX, Run, full_run
+from test_emulation_retry import ACCESS, ACTIVE, PREFIX, Run, full_run
 from test_quota_admission import Cluster, config, limit
 
 from coinjoin_pipeline.execution import emulation_drive as drive
@@ -63,6 +63,27 @@ def test_probe_submission_and_controller_share_the_limit_and_cleanup(tmp_path, m
     assert pause.call_count == 2 and run.started == [1]
     assert run.prepared == ["quota-" + TOKEN]
     assert cluster.gate["data"]["until"] == "0"
+
+
+def test_restored_quota_wait_after_archiving_survives_interruption(tmp_path):
+    run = Run(upload="failed", submitted=2, failures=[DENIED])
+    args = full_run(tmp_path, 1)
+    with mock.patch.object(gate.time, "sleep", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        run.drive(args)
+    assert not run.started
+    assert run.prepared == ["quota-" + TOKEN]
+    with mock.patch.object(drive, "s3_text", return_value=run.receipts[drive.emulation_attempt_uri(PREFIX)]):
+        receipt = drive.submitted_emulation_attempt(ACCESS, PREFIX)
+    assert receipt == drive.QuotaWait(2, TOKEN)
+    with mock.patch.object(gate.time, "sleep"):
+        resumed = Run(submitted=receipt, waits=[None]).drive(args)
+    assert resumed.started == [2]
+    # A conductor that died just after apply must not delete its active replacement.
+    adopted = Run(submitted=receipt, job=ACTIVE, waits=[None])
+    with mock.patch.object(adopted, "launch", wraps=adopted.launch) as launch:
+        adopted.drive(args)
+    launch.assert_not_called()
+    assert adopted.prepared == [] and adopted.submitted == 2
 
 
 @pytest.mark.parametrize("body", ["failed\n", "exceeded quota: requests.cpu", DENIED + "other", None])

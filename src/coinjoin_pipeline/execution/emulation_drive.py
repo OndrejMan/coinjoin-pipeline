@@ -56,13 +56,16 @@ class QuotaWait:
     token: str
 
 
-def submitted_emulation_attempt(access: S3Access, run_prefix: str) -> int:
-    """The attempt recorded as applied, 0 when the run never applied an emulation Job."""
+def submitted_emulation_attempt(access: S3Access, run_prefix: str) -> int | QuotaWait:
+    """The applied attempt, a pending same-number resubmission, or 0 before first submission."""
     uri = emulation_attempt_uri(run_prefix)
     recorded = s3_text(access, uri)
     if recorded is None:
         return 0
     text = recorded.strip()
+    waiting = re.fullmatch(r"quota-wait:([1-9][0-9]*):([0-9a-f]{32})", text)
+    if waiting:
+        return QuotaWait(int(waiting[1]), waiting[2])
     if not text.isdigit() or int(text) < 1:
         raise ArtifactTransportError(f"cannot read the emulation attempt of the run from {uri}: {text!r}")
     return int(text)
@@ -127,8 +130,9 @@ def _start_emulation_attempt(
 def _resubmit_after_quota(
     args: PipelineConfiguration, run_prefix: str, access: S3Access, waiting: QuotaWait, budget: QuotaBudget
 ) -> None:
-    """Repeated denials must not overwrite an earlier archive."""
+    """Persist before cleanup. Repeated denials must not overwrite an earlier archive."""
     number = waiting.attempt
+    write_s3_text(access, f"quota-wait:{number}:{waiting.token}\n", emulation_attempt_uri(run_prefix))
     print(f"[quota] Startup refused, releasing the partial allocation and keeping attempt {number}", flush=True)
     prepare_emulation_retry(args.experiment, run_prefix, access, failed_attempt=f"quota-{waiting.token}")
     budget.wait(args.experiment, number, "emulator startup exceeded quota")
@@ -157,7 +161,8 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
     attempts = args.experiment.emulation_retries + 1
     budget = QuotaBudget()
     done_uri, failed_uri = upload_marker_uri(run_prefix, "done"), upload_marker_uri(run_prefix, "failed")
-    submitted = submitted_emulation_attempt(access, run_prefix)
+    receipt = submitted_emulation_attempt(access, run_prefix)
+    submitted = receipt.attempt if isinstance(receipt, QuotaWait) else receipt
     while True:
         upload = marker_state(access, done_uri, failed_uri)
         if upload == "done":
@@ -167,6 +172,18 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
             failure = f"the emulation of run {run_id} failed ({failed_uri}); there is nothing to resume"
         else:
             job = emulation_job(args.experiment)
+            if isinstance(receipt, QuotaWait):
+                if job is None:
+                    if args.launch.dry_run:
+                        print(f"[dry-run] Would recheck quota for attempt {submitted}")
+                        return
+                    _resubmit_after_quota(args, run_prefix, access, receipt, budget)
+                    receipt = submitted
+                    continue
+                # The replacement was applied before the conductor could update its receipt.
+                if not args.launch.dry_run:
+                    record_emulation_attempt(access, run_prefix, submitted)
+                receipt = submitted
             if job is None and submitted == 0:
                 if staged_exporters_state(access, run_prefix)[0] != STAGED_EXPORTERS_COMPLETE:
                     raise RuntimeError(
@@ -200,7 +217,7 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
                 print(f"[dry-run] Would recheck quota for attempt {waiting.attempt}")
                 return
             _resubmit_after_quota(args, run_prefix, access, waiting, budget)
-            submitted = waiting.attempt
+            receipt = submitted = waiting.attempt
             continue
         # A predecessor may have applied the Job but died before recording it.
         # Preserve its number before archiving the only evidence and waiting for room.
@@ -216,6 +233,7 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
         prepare_emulation_retry(args.experiment, run_prefix, access, failed_attempt=submitted)
         _start_emulation_attempt(args, run_prefix, access, submitted + 1, budget)
         submitted += 1
+        receipt = submitted
 
 
 def wait_for_emulation_upload(args: Experiment, run_prefix: str, access: S3Access) -> None:

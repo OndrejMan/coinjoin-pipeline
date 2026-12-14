@@ -38,6 +38,7 @@ class Run:
         self.started: list[int] = []
         self.prepared: list[int | str] = []
         self.failures = iter(failures)
+        self.receipts: dict[str, str] = {}
         self.launch_error: Exception | None = None
 
     def launch(self, _args):
@@ -70,6 +71,7 @@ class Run:
             ),
             mock.patch.object(emulation_drive, "marker_state", side_effect=lambda *_: self.upload),
             mock.patch.object(emulation_drive, "s3_text", side_effect=lambda *_: next(self.failures, "failed\n")),
+            mock.patch.object(emulation_drive, "write_s3_text", side_effect=lambda _, v, k: self.receipts.update({k: v})),
             mock.patch.object(emulation_drive, "emulation_job", side_effect=lambda _args: self.job),
             mock.patch.object(emulation_drive, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),
             mock.patch.object(emulation_drive, "record_emulation_attempt", self.record),
