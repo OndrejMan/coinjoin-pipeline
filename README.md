@@ -403,7 +403,11 @@ namespace quota for the whole scenario, including wallets that start later.
 It waits in 30-second intervals for enough room. This uses PBS walltime but
 does not spend an emulation attempt or its execution timeout. Look for
 `[quota]` in the conductor log. The [admission check](docs/architecture.md#emulation-quota)
-also accounts for other launching runs. A still-running sibling analyzer job is
+also accounts for other launching runs. With a matching emulator-manager image,
+the controller reserves the actual engine pods using Kubernetes scheduling gates
+before starting Bitcoin Core. A quota denial during startup frees the partial
+allocation and rechecks the same attempt. This needs `patch pods` and a cluster
+supporting Pod Scheduling Readiness. A still-running sibling analyzer job is
 deliberately left in place on failure — its results upload to the bucket
 independently and remain usable; cancel it with `qdel` if they are not needed. `parallel`
 and a full-run `blocksci.script` are not supported in S3 mode. Optional

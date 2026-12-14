@@ -297,9 +297,12 @@ request the queue never grants. A quota that is full for now stays retryable.
    - `controller` (emulator image) runs `manager.py --driver kubernetes
      --in-cluster`, which creates the engine pods as children of this pod and
      ends by writing `.controller.done` or `.controller.failed`;
-   - `uploader` (uploader image) waits for that file, a terminated controller or
-     the emulation timeout, syncs the run directory to the run prefix and writes
-     `.k8s/upload.done` last, or `.k8s/upload.failed` first.
+   - `uploader` (uploader image) rechecks the controller markers after polling
+     pod status and never writes to those files. If the controller terminates
+     without a marker, cannot start or times out, the uploader reports failure.
+     On success it syncs the run directory and writes `.k8s/upload.done` last.
+     On failure it writes `.k8s/upload.failed` first,
+     except for a startup quota denial, where it syncs the startup log first.
 
    The Job has no retries, a deadline of scheduling timeout + emulation timeout +
    60 s, and is removed an hour after it ends.
@@ -312,7 +315,8 @@ request the queue never grants. A quota that is full for now stays retryable.
    attempt under the same run ID. The number
    of the attempt whose Job was applied is in `.pipeline/conductor/emulation-attempt`, so
    a conductor that continues the run neither repeats a live attempt nor exceeds the
-   retries. Merely waiting for capacity creates no Job or attempt receipt.
+   retries. Waiting in the initial capacity check creates no Job or receipt.
+   A [startup quota denial](#emulation-quota) keeps the same attempt number.
 5. **Submit the PBS graph** (`stage_submission.submit_pbs_graph`). Under the
    run's `.pbs-submit.lock`, a fresh submission refuses to overlap an active or
    unverifiable job. A resume keeps completed work and adopts live jobs whose
@@ -373,10 +377,37 @@ Standalone `emulate` has no conductor or retries.
   namespace, attempt, resource totals and decision. CPU is in millicores
   and memory in bytes. Invalid permissions and an impossible peak are setup
   errors. A temporary quota refusal of the Secret or Job at creation also
-  waits and rechecks. Once the Job is applied, a later pod failure belongs
-  to that attempt. Waiting uses PBS walltime but does not start the Job
-  timeout or consume a retry. The conductor records the attempt in S3 only
-  after submission.
+  waits and rechecks. Waiting uses PBS walltime but does not start the Job
+  timeout or consume a retry.
+
+The estimate can race workloads outside the Lab. For `full-run` the pipeline
+sets `COINJOIN_K8S_PREALLOCATE=1` on the controller and grants `patch pods`.
+The matching emulator manager creates all engine pods with a
+[scheduling gate](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-scheduling-readiness/).
+Their CPU and memory requests count against the namespace ResourceQuota
+while the scheduler holds them. Only after every required Pod and Service is accepted
+does the controller remove its own gate on each original Pod, in startup
+order. A component-specific refusal can leave out the optional JoinMarket
+order book watcher. A quota denial for the watcher still stops startup.
+The scheduler assigns nodes later. Each Pod is admitted separately.
+Standalone `emulate` and earlier manager images do not enable this protocol.
+
+If Kubernetes explicitly rejects an engine Pod or Service for exceeding
+quota during startup, the controller releases the partial allocation and
+writes a typed failure marker even if saving the startup log failed.
+The uploader syncs the available artifacts, then
+publishes `startup-quota-v1:<32 hex digits>` as the body of `.k8s/upload.failed`.
+The conductor persists `quota-wait:<n>:<token>` in the attempt receipt before
+cleanup, waits for resources to disappear, and archives the rejected startup
+under `.pipeline/attempts/quota-<token>/`. The top-level `.lab/` directory and
+launch record stay in place. It rechecks capacity after 30 seconds for
+attempt n, even with no retries left. An interrupted wait resumes at n. The
+applied replacement restores the numeric receipt. Ordinary failures, missing
+markers, timeouts and DNS errors follow the regular attempt budget.
+
+Roll out the emulator-manager image before the launcher and the queue bundle.
+Already staged conductors retain their code and pinned image. A log line
+`[quota] Prepared all ... gated emulator pods` confirms manager support.
 
 ### The stage graph
 
