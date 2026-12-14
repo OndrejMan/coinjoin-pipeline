@@ -228,17 +228,18 @@ def listing(*keys: str) -> list[dict[str, object]]:
     return [{"key": f"{PREFIX}/{key}"} for key in keys]
 
 
-def test_archiving_moves_everything_but_the_staged_exporters_and_the_launch_record() -> None:
+def test_archiving_keeps_the_staged_exporters_launch_record_and_lab_metadata() -> None:
     before = listing(
         ".pipeline/exporters/worker.py",
         ".pipeline/attempts/1/.k8s/upload.failed",
         "research_manifest.json",
+        ".lab/run.json",
         ".k8s/upload.failed",
         "coinjoin_emulator_data/data/wallet.log",
         "stray.txt",
     )
     with (
-        mock.patch.object(emulation_retry, "s3_listing", side_effect=[before, before[:3]]),
+        mock.patch.object(emulation_retry, "s3_listing", side_effect=[before, before[:4]]),
         mock.patch.object(emulation_retry, "run_s5cmd", return_value=OK) as s5cmd,
     ):
         emulation_retry.archive_failed_attempt(ACCESS, PREFIX, 2)

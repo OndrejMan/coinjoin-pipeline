@@ -4,7 +4,7 @@ A failed attempt leaves its Job, which the wait deletes after collecting diagnos
 pods and services Kubernetes collects after it, and in the run prefix whatever the uploader
 synced together with ``.k8s/upload.failed``. The next attempt runs under the same run ID, so
 it needs what a new run needs: no object in the namespace carrying the run ID, and a prefix
-holding nothing but ``.pipeline/`` and the launch record. The failed attempt's artifacts are
+holding nothing but ``.pipeline/``, Lab metadata and the launch record. The failed attempt's artifacts are
 evidence, so they move to ``.pipeline/attempts/<attempt>/`` instead of being deleted; the
 in-cluster prefix preflight ignores everything below ``.pipeline``.
 """
@@ -23,7 +23,7 @@ from coinjoin_pipeline.execution.kubernetes import (
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access, run_s5cmd, s3_listing
 
 #: The top-level entries of a run prefix that belong to the run and not to one attempt.
-_KEPT_ENTRIES = frozenset({".pipeline", RUN_MANIFEST})
+_KEPT_ENTRIES = frozenset({".pipeline", ".lab", RUN_MANIFEST})
 
 
 def attempt_prefix(run_prefix: str, attempt: int) -> str:
