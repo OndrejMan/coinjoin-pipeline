@@ -602,6 +602,7 @@ def render_emulation_resources(config: Experiment, scenario_json: str) -> str:
     ]
     rules = list(EMULATION_ROLE_RULES)
     if config.action == "full-run":
+        env.append(_env("COINJOIN_K8S_PREALLOCATE", "1"))
         rules.append(_gate_rule(run_id, config.engine, scenario_json))
     # The controller runs in a separate container, so overrides set on the
     # frontend reach it only explicitly; the emulator validates each one.

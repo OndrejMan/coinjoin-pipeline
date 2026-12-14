@@ -138,6 +138,19 @@ def test_only_quota_is_free_in_a_mix_of_failures(tmp_path):
     assert run.prepared == [1, "quota-" + TOKEN]
 
 
+@pytest.mark.parametrize("action", ["full-run", "emulate"])
+def test_controller_contract(tmp_path, action):
+    args = emulation_args(tmp_path, {"action": action})
+    manifest = json.loads(kubernetes.render_emulation_resources(args.experiment, "{}"))
+    items = {obj["kind"]: obj for obj in manifest["items"]}
+    controller = items["Job"]["spec"]["template"]["spec"]["containers"][0]
+    env = {r["name"]: r.get("value") for r in controller["env"]}
+    assert env.get("COINJOIN_K8S_PREALLOCATE") == ("1" if action == "full-run" else None)
+    patch = [r for r in items["Role"]["rules"] if "patch" in r["verbs"]]
+    assert bool(patch) == (action == "full-run")
+    assert all(r["resources"] == ["pods"] for r in patch)
+
+
 @pytest.mark.parametrize("engine,client", [("joinmarket", "jcs"), ("wasabi", "wasabi-client")])
 def test_gate_patch_only_applies_to_this_runs_pods(tmp_path, engine, client):
     args = emulation_args(tmp_path, {"action": "full-run", "engine": engine})
