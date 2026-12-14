@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,7 +12,12 @@ from pathlib import Path
 
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
 from coinjoin_pipeline.execution import emulation_quota as quota
-from coinjoin_pipeline.execution.kubernetes import kubectl, resolve_kubeconfig
+from coinjoin_pipeline.execution.kubernetes import (
+    EMULATION_JOB_START_TIMEOUT_SECONDS,
+    RUN_RESOURCES_GONE_TIMEOUT_SECONDS,
+    kubectl,
+    resolve_kubeconfig,
+)
 from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, S3_POLL_INTERVAL_SECONDS, is_setup_error
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
 from coinjoin_pipeline.paths import scenarios_dir
@@ -30,10 +36,23 @@ class QuotaBudget:
 
     rechecks: int = 0
 
+    def check_time(self, experiment: Experiment, delay: int = 0) -> None:
+        deadline = os.environ.get("COINJOIN_CONDUCTOR_DEADLINE")
+        if not deadline:
+            return
+        remaining = int(deadline) - int(time.time())
+        reserve = EMULATION_JOB_START_TIMEOUT_SECONDS + experiment.emulation_timeout + RUN_RESOURCES_GONE_TIMEOUT_SECONDS
+        if remaining <= reserve + delay:
+            raise RunFailedError(
+                f"[quota] run={experiment.run_id} stopping quota rechecks with {remaining}s of PBS walltime left, "
+                f"need {reserve}s for Job startup, emulation and cleanup plus {delay}s for the next wait"
+            )
+
     def wait(self, experiment: Experiment, attempt: int, reason: str) -> None:
         label = f"[quota] namespace={experiment.kubernetes.namespace} run={experiment.run_id} attempt={attempt}"
         if self.rechecks >= MAX_QUOTA_RECHECKS:
             raise RunFailedError(f"{label} exhausted {self.rechecks} quota rechecks: {reason}")
+        self.check_time(experiment, S3_POLL_INTERVAL_SECONDS)
         self.rechecks += 1
         print(
             f"{label} waiting {S3_POLL_INTERVAL_SECONDS}s for quota recheck {self.rechecks}/{MAX_QUOTA_RECHECKS}: {reason}",
@@ -170,6 +189,8 @@ def admission(settings: PipelineConfiguration, attempt: int, budget: QuotaBudget
         except (_Wait, OSError, KeyError, ValueError, TypeError) as error:
             budget.wait(experiment, attempt, f"{error} (CPU in m, memory in bytes)")
     try:
+        if budget.rechecks:
+            budget.check_time(experiment)
         yield settings
     finally:
         if claim is not None:

@@ -65,6 +65,36 @@ def test_probe_submission_and_controller_share_the_limit_and_cleanup(tmp_path, m
     assert cluster.gate["data"]["until"] == "0"
 
 
+def test_short_walltime_stops_before_sleep_even_after_a_rejected_start(tmp_path, monkeypatch):
+    run = Run(upload="failed", submitted=1, failures=[DENIED])
+    monkeypatch.setenv("COINJOIN_CONDUCTOR_DEADLINE", str(int(gate.time.time()) + 25))
+    with mock.patch.object(gate.time, "sleep") as pause, pytest.raises(RunFailedError, match="PBS walltime"):
+        run.drive(full_run(tmp_path, 0))
+    pause.assert_not_called()
+    assert run.prepared == ["quota-" + TOKEN] and not run.started
+
+
+def test_slow_recheck_cannot_launch_when_the_time_reserve_is_gone(tmp_path, monkeypatch):
+    settings = config(tmp_path)
+    cluster = Cluster()
+    cluster.quotas = [limit(used="70")]
+    run = Run()
+    reserve = (
+        gate.EMULATION_JOB_START_TIMEOUT_SECONDS + settings.experiment.emulation_timeout + gate.RUN_RESOURCES_GONE_TIMEOUT_SECONDS
+    )
+    monkeypatch.setenv("COINJOIN_CONDUCTOR_DEADLINE", str(1000 + reserve + 31))
+    clock = mock.Mock(return_value=1000)
+    monkeypatch.setattr(gate.time, "time", clock)
+
+    def clear(_seconds):
+        clock.return_value += 32
+        cluster.quotas = [limit()]
+
+    with mock.patch.object(gate.time, "sleep", side_effect=clear), pytest.raises(RunFailedError, match="PBS walltime"):
+        run.drive(settings, cluster=cluster)
+    assert not run.started and cluster.gate["data"]["until"] == "0"
+
+
 def test_restored_quota_wait_after_archiving_survives_interruption(tmp_path):
     run = Run(upload="failed", submitted=2, failures=[DENIED])
     args = full_run(tmp_path, 1)
