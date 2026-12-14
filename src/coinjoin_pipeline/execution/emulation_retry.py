@@ -26,7 +26,7 @@ from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access, run_s
 _KEPT_ENTRIES = frozenset({".pipeline", ".lab", RUN_MANIFEST})
 
 
-def attempt_prefix(run_prefix: str, attempt: int) -> str:
+def attempt_prefix(run_prefix: str, attempt: int | str) -> str:
     """``<run-prefix>/.pipeline/attempts/<attempt>``: where a failed attempt's artifacts go."""
     return f"{run_prefix}/{EMULATION_ATTEMPTS_DIR}/{attempt}"
 
@@ -46,7 +46,7 @@ def _attempt_entries(access: S3Access, run_prefix: str) -> dict[str, bool]:
     return entries
 
 
-def archive_failed_attempt(access: S3Access, run_prefix: str, attempt: int) -> None:
+def archive_failed_attempt(access: S3Access, run_prefix: str, attempt: int | str) -> None:
     """Move everything a failed attempt wrote below ``.pipeline/attempts/<attempt>/``."""
     destination = attempt_prefix(run_prefix, attempt)
     entries = _attempt_entries(access, run_prefix)
@@ -67,7 +67,7 @@ def archive_failed_attempt(access: S3Access, run_prefix: str, attempt: int) -> N
     print(f"[full-run] Moved the artifacts of emulation attempt {attempt} to {destination}/")
 
 
-def prepare_emulation_retry(args: Experiment, run_prefix: str, access: S3Access, failed_attempt: int) -> None:
+def prepare_emulation_retry(args: Experiment, run_prefix: str, access: S3Access, failed_attempt: int | str) -> None:
     """Clear the failed attempt's Kubernetes objects and archive its artifacts for the next one."""
     kubeconfig_path = resolve_kubeconfig(args.kubernetes.kubeconfig)
     run_id = required(args.run_id, "run_id")

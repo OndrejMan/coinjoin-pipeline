@@ -32,11 +32,12 @@ ACTIVE = {"status": {"active": 1}}
 class Run:
     """The records drive_emulation reads and the effects of what it calls, in place of S3 and Kubernetes."""
 
-    def __init__(self, *, upload=None, job=None, submitted=0, waits=(), staged=True):
+    def __init__(self, *, upload=None, job=None, submitted=0, waits=(), staged=True, failures=()):
         self.upload, self.job, self.submitted, self.staged = upload, job, submitted, staged
         self.waits = list(waits)
         self.started: list[int] = []
-        self.prepared: list[int] = []
+        self.prepared: list[int | str] = []
+        self.failures = iter(failures)
         self.launch_error: Exception | None = None
 
     def launch(self, _args):
@@ -68,6 +69,7 @@ class Run:
                 return_value=subprocess.CompletedProcess([], 0, '{"items":[]}', ""),
             ),
             mock.patch.object(emulation_drive, "marker_state", side_effect=lambda *_: self.upload),
+            mock.patch.object(emulation_drive, "s3_text", side_effect=lambda *_: next(self.failures, "failed\n")),
             mock.patch.object(emulation_drive, "emulation_job", side_effect=lambda _args: self.job),
             mock.patch.object(emulation_drive, "submitted_emulation_attempt", side_effect=lambda *_: self.submitted),
             mock.patch.object(emulation_drive, "record_emulation_attempt", self.record),

@@ -9,7 +9,9 @@ prefix, so a second driving process continues where the first one stopped.
 from __future__ import annotations
 
 import json
+import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
@@ -46,6 +48,14 @@ def emulation_attempt_uri(run_prefix: str) -> str:
     return conductor_uri(run_prefix, "emulation-attempt")
 
 
+@dataclass(frozen=True)
+class QuotaWait:
+    """Keep the same attempt across a restart, even after its rejection marker was archived."""
+
+    attempt: int
+    token: str
+
+
 def submitted_emulation_attempt(access: S3Access, run_prefix: str) -> int:
     """The attempt recorded as applied, 0 when the run never applied an emulation Job."""
     uri = emulation_attempt_uri(run_prefix)
@@ -61,6 +71,13 @@ def submitted_emulation_attempt(access: S3Access, run_prefix: str) -> int:
 def record_emulation_attempt(access: S3Access, run_prefix: str, attempt: int) -> None:
     """Record that this attempt's Job was applied, for whoever drives the run after this process."""
     write_s3_text(access, f"{attempt}\n", emulation_attempt_uri(run_prefix))
+
+
+def _quota_wait(access: S3Access, run_prefix: str, attempt: int) -> QuotaWait | None:
+    """Only the manager's explicit startup outcome exempts a submitted Job."""
+    marker = s3_text(access, upload_marker_uri(run_prefix, "failed"))
+    match = re.fullmatch(r"startup-quota-v1:([0-9a-f]{32})\n?", marker or "")
+    return QuotaWait(max(attempt, 1), match[1]) if match else None
 
 
 def emulation_job(args: Experiment) -> dict | None:
@@ -105,6 +122,17 @@ def _start_emulation_attempt(
                 secrets=experiment.artifacts.secret_name is None,
             )
     record_emulation_attempt(access, run_prefix, attempt)
+
+
+def _resubmit_after_quota(
+    args: PipelineConfiguration, run_prefix: str, access: S3Access, waiting: QuotaWait, budget: QuotaBudget
+) -> None:
+    """Repeated denials must not overwrite an earlier archive."""
+    number = waiting.attempt
+    print(f"[quota] Startup refused, releasing the partial allocation and keeping attempt {number}", flush=True)
+    prepare_emulation_retry(args.experiment, run_prefix, access, failed_attempt=f"quota-{waiting.token}")
+    budget.wait(args.experiment, number, "emulator startup exceeded quota")
+    _start_emulation_attempt(args, run_prefix, access, number, budget)
 
 
 def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Access) -> None:
@@ -166,6 +194,14 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
                 # The uploader writes a marker before the Job ends, so an ended Job without one lost its data.
                 ended = "is gone" if job is None else f"ended ({state})"
                 failure = f"the emulation Job of run {run_id} {ended} without an upload marker; its artifacts are lost"
+        waiting = _quota_wait(access, run_prefix, submitted)
+        if waiting:
+            if args.launch.dry_run:
+                print(f"[dry-run] Would recheck quota for attempt {waiting.attempt}")
+                return
+            _resubmit_after_quota(args, run_prefix, access, waiting, budget)
+            submitted = waiting.attempt
+            continue
         # A predecessor may have applied the Job but died before recording it.
         # Preserve its number before archiving the only evidence and waiting for room.
         if max(submitted, 1) >= attempts:

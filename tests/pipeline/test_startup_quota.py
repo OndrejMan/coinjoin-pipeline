@@ -5,15 +5,32 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from test_emulation_retry import PREFIX, Run
+from test_emulation_retry import PREFIX, Run, full_run
 from test_quota_admission import Cluster, config, limit
 
 from coinjoin_pipeline.execution import emulation_drive as drive
 from coinjoin_pipeline.execution import quota_admission as gate
 from coinjoin_pipeline.execution.markers import RunFailedError
+from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
 TOKEN = "a" * 32
 DENIED = "startup-quota-v1:" + TOKEN + "\n"
+
+
+def test_denied_twice_without_a_retry_budget(tmp_path):
+    cluster = Cluster()
+    run = Run(
+        failures=[DENIED, DENIED.replace(TOKEN, "b" * 32)],
+        waits=[ArtifactTransportError("refused"), ArtifactTransportError("refused"), None],
+    )
+    args = full_run(tmp_path, 0)
+    (tmp_path / "scenario.json").write_text('{"default_version":"2.6.0","wallets":[]}')
+    with mock.patch.object(gate.time, "sleep") as pause:
+        run.drive(args, cluster=cluster)
+    assert run.started == [1, 1, 1]
+    assert run.prepared == ["quota-" + TOKEN, "quota-" + "b" * 32]
+    assert pause.call_count == 2
+    assert cluster.calls.count(("get", "resourcequotas")) == 3
 
 
 def test_permanent_shortage_stops_after_ten_rechecks(tmp_path):
@@ -25,6 +42,14 @@ def test_permanent_shortage_stops_after_ten_rechecks(tmp_path):
     assert pause.call_args_list == [mock.call(30)] * 10
     assert cluster.calls.count(("get", "resourcequotas")) == 11
     assert not run.started and cluster.gate is None
+
+
+@pytest.mark.parametrize("body", ["failed\n", "exceeded quota: requests.cpu", DENIED + "other", None])
+def test_no_exemption_without_a_structured_startup_marker(tmp_path, body):
+    run = Run(upload="failed", submitted=1, failures=[body])
+    with pytest.raises(RunFailedError):
+        run.drive(full_run(tmp_path, 0))
+    assert run.started == run.prepared == []
 
 
 def test_uploader_keeps_the_quota_receipt_and_sends_it_last(tmp_path):
