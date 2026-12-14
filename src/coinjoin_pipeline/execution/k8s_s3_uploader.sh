@@ -37,6 +37,14 @@ while [ ! -f /artifacts/.controller.done ] && [ ! -f /artifacts/.controller.fail
   sleep 2
 done
 if [ ! -f /artifacts/.controller.done ] || [ -f /artifacts/.controller.failed ]; then
+  # A gated startup refused by ResourceQuota never ran the simulation.
+  # Preserve its unique receipt. Publish it last so the next admission cannot
+  # race an earlier uploader writing into the same attempt prefix.
+  if [ -f /artifacts/.controller.failed ] && grep -Eq '^startup-quota-v1:[0-9a-f]{32}$' /artifacts/.controller.failed; then
+    sync_run
+    s5 cp /artifacts/.controller.failed "$ARTIFACT_URI/$RUN_ID/.k8s/upload.failed"
+    exit 1
+  fi
   printf 'failed\n' > "/artifacts/$RUN_ID/.k8s/upload.failed"
   s5 cp "/artifacts/$RUN_ID/.k8s/upload.failed" "$ARTIFACT_URI/$RUN_ID/.k8s/upload.failed" || true
   sync_run || true
