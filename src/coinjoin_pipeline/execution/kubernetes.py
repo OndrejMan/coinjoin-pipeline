@@ -147,7 +147,7 @@ def kubernetes_auth_preflight(
             ("delete", "jobs.batch"),
             ("list", "jobs.batch"),
             ("list", "pods"),
-            *((("list", "resourcequotas"), ("get", "configmaps")) if full_run else ()),
+            *((("list", "resourcequotas"), ("get", "configmaps"), ("patch", "pods")) if full_run else ()),
             *(
                 (("create", "secrets"), ("list", "secrets"), ("patch", "secrets"), ("delete", "secrets"))
                 if secret_name is None
@@ -539,6 +539,25 @@ def _text(value: int | None) -> str | None:
     return None if value is None else str(value)
 
 
+def _gate_rule(run_id: str, engine: str, scenario_json: str) -> dict:
+    """Limit patch permission to this run's pod names (KubernetesDriver.resource_name)."""
+    suffix = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:16]
+    names = ["btc-node"]
+    if engine == "joinmarket":
+        names.extend(["irc-server", "joinmarket-obwatch", "joinmarket-distributor"])
+        client = "jcs"
+    else:
+        names.extend(["wasabi-backend", "wasabi-coordinator", "wasabi-client-distributor"])
+        client = "wasabi-client"
+    names.extend(f"{client}-{i:03}" for i, _ in enumerate(json.loads(scenario_json).get("wallets", [])))
+    return {
+        "apiGroups": [""],
+        "resources": ["pods"],
+        "verbs": ["patch"],
+        "resourceNames": [f"{name}-{suffix}" for name in names],
+    }
+
+
 def render_emulation_resources(config: Experiment, scenario_json: str) -> str:
     """Render a kubectl-compatible JSON resource list for the in-cluster emulation of one run.
 
@@ -581,6 +600,9 @@ def render_emulation_resources(config: Experiment, scenario_json: str) -> str:
         _field_env("COINJOIN_OWNER_POD_UID", "metadata.uid"),
         _field_env("COINJOIN_OWNER_POD_NAMESPACE", "metadata.namespace"),
     ]
+    rules = list(EMULATION_ROLE_RULES)
+    if config.action == "full-run":
+        rules.append(_gate_rule(run_id, config.engine, scenario_json))
     # The controller runs in a separate container, so overrides set on the
     # frontend reach it only explicitly; the emulator validates each one.
     for variable, value in (
@@ -621,7 +643,7 @@ def render_emulation_resources(config: Experiment, scenario_json: str) -> str:
             "apiVersion": "rbac.authorization.k8s.io/v1",
             "kind": "Role",
             "metadata": metadata,
-            "rules": list(EMULATION_ROLE_RULES),
+            "rules": rules,
         },
         {
             "apiVersion": "rbac.authorization.k8s.io/v1",

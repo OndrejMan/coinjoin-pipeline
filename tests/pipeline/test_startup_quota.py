@@ -1,12 +1,15 @@
 """Quota races after submission must not consume even the last emulation attempt."""
 
+import json
 import subprocess
+from hashlib import sha256
 from pathlib import Path
 from unittest import mock
 
 import pytest
 from test_emulation_retry import ACCESS, ACTIVE, PREFIX, Run, full_run
 from test_quota_admission import Cluster, config, limit
+from test_s3_temporary_secret import emulation_args
 
 from coinjoin_pipeline.execution import emulation_drive as drive
 from coinjoin_pipeline.execution import kubernetes, quota_admission as gate
@@ -133,6 +136,18 @@ def test_only_quota_is_free_in_a_mix_of_failures(tmp_path):
         run.drive(full_run(tmp_path, 1))
     assert run.started == [2, 2]
     assert run.prepared == [1, "quota-" + TOKEN]
+
+
+@pytest.mark.parametrize("engine,client", [("joinmarket", "jcs"), ("wasabi", "wasabi-client")])
+def test_gate_patch_only_applies_to_this_runs_pods(tmp_path, engine, client):
+    args = emulation_args(tmp_path, {"action": "full-run", "engine": engine})
+    manifest = json.loads(kubernetes.render_emulation_resources(args.experiment, '{"wallets":[{},{}]}'))
+    role = next(obj for obj in manifest["items"] if obj["kind"] == "Role")
+    rule, = [r for r in role["rules"] if "patch" in r["verbs"]]
+    suffix = sha256(b"run-1").hexdigest()[:16]
+    assert all(name.endswith("-" + suffix) for name in rule["resourceNames"])
+    assert f"{client}-001-{suffix}" in rule["resourceNames"]
+    assert f"{client}-002-{suffix}" not in rule["resourceNames"]
 
 
 def test_uploader_keeps_the_quota_receipt_and_sends_it_last(tmp_path):
