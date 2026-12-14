@@ -9,7 +9,7 @@ from test_emulation_retry import PREFIX, Run, full_run
 from test_quota_admission import Cluster, config, limit
 
 from coinjoin_pipeline.execution import emulation_drive as drive
-from coinjoin_pipeline.execution import quota_admission as gate
+from coinjoin_pipeline.execution import kubernetes, quota_admission as gate
 from coinjoin_pipeline.execution.markers import RunFailedError
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
@@ -44,12 +44,44 @@ def test_permanent_shortage_stops_after_ten_rechecks(tmp_path):
     assert not run.started and cluster.gate is None
 
 
+def test_probe_submission_and_controller_share_the_limit_and_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, "MAX_QUOTA_RECHECKS", 2)
+    cluster = Cluster()
+    cluster.quotas = [limit(used="70")]
+    run = Run(failures=[DENIED], waits=[ArtifactTransportError("quota")])
+    run.launch = mock.Mock(wraps=run.launch, side_effect=[kubernetes.SubmissionQuotaError("quota"), mock.DEFAULT])
+
+    def clear(_seconds):
+        cluster.quotas = [limit()]
+
+    with (
+        mock.patch.object(gate.time, "sleep", side_effect=clear) as pause,
+        mock.patch.object(drive, "wait_until_run_id_unused"),
+        pytest.raises(RunFailedError, match="exhausted 2 quota rechecks"),
+    ):
+        run.drive(config(tmp_path), cluster=cluster)
+    assert pause.call_count == 2 and run.started == [1]
+    assert run.prepared == ["quota-" + TOKEN]
+    assert cluster.gate["data"]["until"] == "0"
+
+
 @pytest.mark.parametrize("body", ["failed\n", "exceeded quota: requests.cpu", DENIED + "other", None])
 def test_no_exemption_without_a_structured_startup_marker(tmp_path, body):
     run = Run(upload="failed", submitted=1, failures=[body])
     with pytest.raises(RunFailedError):
         run.drive(full_run(tmp_path, 0))
     assert run.started == run.prepared == []
+
+
+def test_only_quota_is_free_in_a_mix_of_failures(tmp_path):
+    run = Run(
+        upload="failed", submitted=1, failures=["failed", DENIED, "failed"],
+        waits=[ArtifactTransportError("quota"), ArtifactTransportError("DNS")],
+    )
+    with mock.patch.object(gate.time, "sleep"), pytest.raises(RunFailedError, match="DNS"):
+        run.drive(full_run(tmp_path, 1))
+    assert run.started == [2, 2]
+    assert run.prepared == [1, "quota-" + TOKEN]
 
 
 def test_uploader_keeps_the_quota_receipt_and_sends_it_last(tmp_path):
