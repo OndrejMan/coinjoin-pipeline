@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
@@ -21,6 +21,22 @@ from coinjoin_pipeline.paths import scenarios_dir
 GATE = "coinjoin-emulation-admission-v1"
 GATE_LABEL = "coinjoin.io/emulation-admission"
 CLAIM_SECONDS = 300
+
+
+@dataclass
+class QuotaBudget:
+    """Count quota rechecks across probes and submission refusals."""
+
+    rechecks: int = 0
+
+    def wait(self, experiment: Experiment, attempt: int, reason: str) -> None:
+        label = f"[quota] namespace={experiment.kubernetes.namespace} run={experiment.run_id} attempt={attempt}"
+        self.rechecks += 1
+        print(
+            f"{label} waiting {S3_POLL_INTERVAL_SECONDS}s for quota recheck {self.rechecks}: {reason}",
+            flush=True,
+        )
+        time.sleep(S3_POLL_INTERVAL_SECONDS)
 
 
 class _Wait(RuntimeError):
@@ -116,7 +132,7 @@ class _Namespace:
 
 
 @contextmanager
-def admission(settings: PipelineConfiguration, attempt: int) -> Iterator[PipelineConfiguration]:
+def admission(settings: PipelineConfiguration, attempt: int, budget: QuotaBudget) -> Iterator[PipelineConfiguration]:
     """Hold only the short submission window, never a pod or Secret while waiting.
 
     Every probe precedes the attempt counter and the Job's own timeouts. Read the
@@ -149,8 +165,7 @@ def admission(settings: PipelineConfiguration, attempt: int) -> Iterator[Pipelin
             print(f"{label} admitted (CPU in m, memory in bytes): {decision.detail}", flush=True)
             break
         except (_Wait, OSError, KeyError, ValueError, TypeError) as error:
-            print(f"{label} waiting {S3_POLL_INTERVAL_SECONDS}s (CPU in m, memory in bytes): {error}", flush=True)
-            time.sleep(S3_POLL_INTERVAL_SECONDS)
+            budget.wait(experiment, attempt, f"{error} (CPU in m, memory in bytes)")
     try:
         yield settings
     finally:

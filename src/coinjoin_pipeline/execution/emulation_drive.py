@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import sys
-import time
 from pathlib import Path
 
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
@@ -28,8 +27,8 @@ from coinjoin_pipeline.execution.kubernetes import (
 )
 from coinjoin_pipeline.execution.emulation import run_kubernetes_emulation
 from coinjoin_pipeline.execution.emulation_retry import prepare_emulation_retry
-from coinjoin_pipeline.execution.markers import S3_POLL_INTERVAL_SECONDS, RunFailedError, RunSetupError, wait_for_s3_marker
-from coinjoin_pipeline.execution.quota_admission import admission
+from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, wait_for_s3_marker
+from coinjoin_pipeline.execution.quota_admission import QuotaBudget, admission
 from coinjoin_pipeline.execution.staging import STAGED_EXPORTERS_COMPLETE, staged_exporters_state
 from coinjoin_pipeline.run_records import emulation_job_state, marker_state
 from coinjoin_pipeline.storage.s3 import (
@@ -83,12 +82,14 @@ def emulation_job(args: Experiment) -> dict | None:
     return json.loads(result.stdout)
 
 
-def _start_emulation_attempt(args: PipelineConfiguration, run_prefix: str, access: S3Access, attempt: int) -> None:
+def _start_emulation_attempt(
+    args: PipelineConfiguration, run_prefix: str, access: S3Access, attempt: int, budget: QuotaBudget
+) -> None:
     experiment = args.experiment
     cluster = experiment.kubernetes
     while True:
         try:
-            with admission(args, attempt) as admitted:
+            with admission(args, attempt, budget) as admitted:
                 if attempt > 1:
                     print(f"[full-run] Starting emulation attempt {attempt} of {experiment.emulation_retries + 1}", flush=True)
                 run_kubernetes_emulation(admitted)
@@ -96,8 +97,7 @@ def _start_emulation_attempt(args: PipelineConfiguration, run_prefix: str, acces
         except SubmissionQuotaError as error:
             # A different workload may have filled the namespace since the last read.
             # No Job was admitted. Let partial support resources disappear, then resample.
-            print(f"[quota] {error}, waiting {S3_POLL_INTERVAL_SECONDS}s before rechecking attempt {attempt}", flush=True)
-            time.sleep(S3_POLL_INTERVAL_SECONDS)
+            budget.wait(experiment, attempt, str(error))
             wait_until_run_id_unused(
                 resolve_kubeconfig(cluster.kubeconfig),
                 cluster.namespace,
@@ -127,6 +127,7 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
     """
     run_id = required(args.experiment.run_id, "run_id")
     attempts = args.experiment.emulation_retries + 1
+    budget = QuotaBudget()
     done_uri, failed_uri = upload_marker_uri(run_prefix, "done"), upload_marker_uri(run_prefix, "failed")
     submitted = submitted_emulation_attempt(access, run_prefix)
     while True:
@@ -147,7 +148,7 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
                 if args.launch.dry_run:
                     print(f"[dry-run] Would start the emulation and wait for {done_uri}")
                     return
-                _start_emulation_attempt(args, run_prefix, access, 1)
+                _start_emulation_attempt(args, run_prefix, access, 1, budget)
                 submitted = 1
                 job = emulation_job(args.experiment)
             state = None if job is None else emulation_job_state(job)
@@ -177,7 +178,7 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
             record_emulation_attempt(access, run_prefix, submitted)
         print(f"[full-run] Emulation attempt {submitted} of {attempts} failed: {failure}", file=sys.stderr)
         prepare_emulation_retry(args.experiment, run_prefix, access, failed_attempt=submitted)
-        _start_emulation_attempt(args, run_prefix, access, submitted + 1)
+        _start_emulation_attempt(args, run_prefix, access, submitted + 1, budget)
         submitted += 1
 
 

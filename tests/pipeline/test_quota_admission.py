@@ -241,7 +241,7 @@ def test_stale_snapshot_cannot_submit_after_another_conductor_won(tmp_path, monk
     other = gate._Namespace(tmp_path / "kubeconfig", "shared-ns")
     monkeypatch.setattr(gate, "kubectl", cluster)
     stale = other.revision()
-    with gate.admission(settings, 1):
+    with gate.admission(settings, 1, gate.QuotaBudget()):
         with pytest.raises(RuntimeError, match="another conductor"):
             other.revision()
         cluster.jobs.append(job("18.45"))
@@ -249,10 +249,10 @@ def test_stale_snapshot_cannot_submit_after_another_conductor_won(tmp_path, monk
         other.exchange(stale, 100)
     revision = other.revision()
     with mock.patch.object(gate.time, "sleep", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
-        with gate.admission(settings, 2):
+        with gate.admission(settings, 2, gate.QuotaBudget()):
             pytest.fail("the existing Job has a plan even without visible pods")
     cluster.jobs.clear()
-    with gate.admission(settings, 2):
+    with gate.admission(settings, 2, gate.QuotaBudget()):
         with pytest.raises(RuntimeError, match="Conflict"):
             other.exchange(revision, 100)
 
