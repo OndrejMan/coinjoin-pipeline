@@ -400,8 +400,11 @@ failed or timed-out emulation runs again under the same run ID, at most N times;
 each failed attempt's artifacts move to `.pipeline/attempts/<attempt>/` of the
 run prefix. Before the first Job and every retry, the conductor checks the
 namespace quota for the whole scenario, including wallets that start later.
-It waits in 30-second intervals for enough room. This uses PBS walltime but
-does not spend an emulation attempt or its execution timeout. Look for
+Each `--drive` allows up to 10 quota rechecks, 30 seconds apart, shared
+across capacity checks, submission refusals and startup quota denials.
+The conductor stops sooner if another wait or submission would leave too
+little PBS walltime for Job startup, emulation and cleanup. Waiting does
+not spend an emulation attempt or its execution timeout. Look for
 `[quota]` in the conductor log. The [admission check](docs/architecture.md#emulation-quota)
 also accounts for other launching runs. With a matching emulator-manager image,
 the controller reserves the actual engine pods using Kubernetes scheduling gates

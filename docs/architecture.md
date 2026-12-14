@@ -379,6 +379,15 @@ Standalone `emulate` has no conductor or retries.
   errors. A temporary quota refusal of the Secret or Job at creation also
   waits and rechecks. Waiting uses PBS walltime but does not start the Job
   timeout or consume a retry.
+- Each `--drive` shares 10 additional checks across all attempts, including
+  rejected submissions and startup quota denials. That allows five minutes
+  of sleep in total. Kubernetes calls, startup and cleanup take extra time.
+  The PBS script sets `COINJOIN_CONDUCTOR_DEADLINE` when it starts on the node.
+  Before a quota wait and again before resubmission, the conductor reserves
+  30 minutes for Job startup, `emulation_timeout` for the emulation and
+  15 minutes for cleanup. If either limit is reached, the run fails with a
+  `[quota]` diagnostic. An infrastructure restart of `--drive` gets a new
+  counter and retains the same PBS deadline.
 
 The estimate can race workloads outside the Lab. For `full-run` the pipeline
 sets `COINJOIN_K8S_PREALLOCATE=1` on the controller and grants `patch pods`.
@@ -400,7 +409,7 @@ publishes `startup-quota-v1:<32 hex digits>` as the body of `.k8s/upload.failed`
 The conductor persists `quota-wait:<n>:<token>` in the attempt receipt before
 cleanup, waits for resources to disappear, and archives the rejected startup
 under `.pipeline/attempts/quota-<token>/`. The top-level `.lab/` directory and
-launch record stay in place. It rechecks capacity after 30 seconds for
+launch record stay in place. Within those limits it rechecks capacity after 30 seconds for
 attempt n, even with no retries left. An interrupted wait resumes at n. The
 applied replacement restores the numeric receipt. Ordinary failures, missing
 markers, timeouts and DNS errors follow the regular attempt budget.
