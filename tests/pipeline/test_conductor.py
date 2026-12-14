@@ -578,6 +578,15 @@ def run_job(
     return process.wait(timeout=60), remote
 
 
+def test_walltime_deadline_starts_on_the_node_and_survives_drive_retries(tmp_path: Path) -> None:
+    before = int(time.time())
+    code, remote = run_job(tmp_path, 'echo "deadline=$COINJOIN_CONDUCTOR_DEADLINE"; exit 75', retries=1)
+    assert code == 75
+    deadlines = [int(line.split("=")[1]) for line in (remote / "log").read_text().splitlines() if line.startswith("deadline=")]
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert before + 36000 <= deadlines[0] <= int(time.time()) + 36000
+
+
 def test_the_job_runs_the_bundle_and_marks_the_run_done(tmp_path: Path) -> None:
     code, remote = run_job(tmp_path, 'echo "pipeline ran: $* in $(pwd) with $COINJOIN_PIPELINE_SOURCE"')
 

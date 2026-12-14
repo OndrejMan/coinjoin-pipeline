@@ -203,7 +203,7 @@ def render_conductor_script(
             raise PBSError(f"Unsupported pbs.conductor.modules entry: {module}")
     if not SAFE_PBS_SIZE_RE.fullmatch(mem):
         raise PBSError(f"Unsupported pbs.conductor.mem: {mem}")
-    walltime_to_seconds(walltime)
+    walltime_seconds = walltime_to_seconds(walltime)
     access = target.access
     header = [
         "#!/bin/bash",
@@ -216,6 +216,8 @@ def render_conductor_script(
         "#PBS -o localhost:/dev/null",
     ]
     settings = [
+        # Set once on the PBS node so a restarted --drive sees the same deadline.
+        f"export COINJOIN_CONDUCTOR_DEADLINE=$(( $(date +%s) + {walltime_seconds} ))",
         shell_assignment("RUN_ID", target.run_id),
         shell_assignment("CONDUCTOR_PREFIX", f"{target.run_prefix}/{CONDUCTOR_DIR}"),
         shell_assignment("S3_ENDPOINT_URL", access.endpoint_url),
