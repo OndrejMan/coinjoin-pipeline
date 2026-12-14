@@ -12,7 +12,7 @@ from pathlib import Path
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
 from coinjoin_pipeline.execution import emulation_quota as quota
 from coinjoin_pipeline.execution.kubernetes import kubectl, resolve_kubeconfig
-from coinjoin_pipeline.execution.markers import RunSetupError, S3_POLL_INTERVAL_SECONDS, is_setup_error
+from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, S3_POLL_INTERVAL_SECONDS, is_setup_error
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
 from coinjoin_pipeline.paths import scenarios_dir
 
@@ -21,19 +21,22 @@ from coinjoin_pipeline.paths import scenarios_dir
 GATE = "coinjoin-emulation-admission-v1"
 GATE_LABEL = "coinjoin.io/emulation-admission"
 CLAIM_SECONDS = 300
+MAX_QUOTA_RECHECKS = 10
 
 
 @dataclass
 class QuotaBudget:
-    """Count quota rechecks across probes and submission refusals."""
+    """Share one limit across capacity probes, refused submissions and rejected engine pods."""
 
     rechecks: int = 0
 
     def wait(self, experiment: Experiment, attempt: int, reason: str) -> None:
         label = f"[quota] namespace={experiment.kubernetes.namespace} run={experiment.run_id} attempt={attempt}"
+        if self.rechecks >= MAX_QUOTA_RECHECKS:
+            raise RunFailedError(f"{label} exhausted {self.rechecks} quota rechecks: {reason}")
         self.rechecks += 1
         print(
-            f"{label} waiting {S3_POLL_INTERVAL_SECONDS}s for quota recheck {self.rechecks}: {reason}",
+            f"{label} waiting {S3_POLL_INTERVAL_SECONDS}s for quota recheck {self.rechecks}/{MAX_QUOTA_RECHECKS}: {reason}",
             flush=True,
         )
         time.sleep(S3_POLL_INTERVAL_SECONDS)

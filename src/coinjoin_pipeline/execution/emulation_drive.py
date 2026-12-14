@@ -113,7 +113,7 @@ def drive_emulation(args: PipelineConfiguration, run_prefix: str, access: S3Acce
     The one entry for a new run and for a run whose driving process died: it starts an
     emulation that was never applied, waits for one that is active and runs a failed one
     again, at most ``emulation_retries`` times more, each attempt with the whole
-    ``emulation_timeout``. Nothing here lives in the process: the upload marker, the Job
+    ``emulation_timeout``. Quota rechecks are bounded per drive. The upload marker, the Job
     and the number of the last applied attempt (``emulation_attempt_uri``) tell the state,
     so a second process continues where the first stopped.
 

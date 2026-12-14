@@ -2,14 +2,29 @@
 
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 import pytest
-from test_emulation_retry import PREFIX
+from test_emulation_retry import PREFIX, Run
+from test_quota_admission import Cluster, config, limit
 
 from coinjoin_pipeline.execution import emulation_drive as drive
+from coinjoin_pipeline.execution import quota_admission as gate
+from coinjoin_pipeline.execution.markers import RunFailedError
 
 TOKEN = "a" * 32
 DENIED = "startup-quota-v1:" + TOKEN + "\n"
+
+
+def test_permanent_shortage_stops_after_ten_rechecks(tmp_path):
+    cluster = Cluster()
+    cluster.quotas = [limit(used="70")]
+    run = Run()
+    with mock.patch.object(gate.time, "sleep") as pause, pytest.raises(RunFailedError, match="exhausted 10 quota rechecks"):
+        run.drive(config(tmp_path), cluster=cluster)
+    assert pause.call_args_list == [mock.call(30)] * 10
+    assert cluster.calls.count(("get", "resourcequotas")) == 11
+    assert not run.started and cluster.gate is None
 
 
 def test_uploader_keeps_the_quota_receipt_and_sends_it_last(tmp_path):
