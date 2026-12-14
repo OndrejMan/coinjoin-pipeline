@@ -12,7 +12,6 @@ deadline=$(($(date +%s) + EMULATION_TIMEOUT_SECONDS))
 while [ ! -f /artifacts/.controller.done ] && [ ! -f /artifacts/.controller.failed ]; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
     printf 'controller exceeded emulation timeout (%ss)\n' "$EMULATION_TIMEOUT_SECONDS" >&2
-    printf 'failed\n' > /artifacts/.controller.failed
     break
   fi
   terminated_exit="$(kubectl --namespace "$NAMESPACE" get pod "$POD_NAME" \
@@ -21,21 +20,23 @@ while [ ! -f /artifacts/.controller.done ] && [ ! -f /artifacts/.controller.fail
   waiting_reason="$(kubectl --namespace "$NAMESPACE" get pod "$POD_NAME" \
     -o 'jsonpath={.status.containerStatuses[?(@.name=="controller")].state.waiting.reason}' \
     2>/dev/null || true)"
+  # The controller can publish its result while kubectl is running.
+  if [ -f /artifacts/.controller.done ] || [ -f /artifacts/.controller.failed ]; then
+    break
+  fi
   if [ -n "$terminated_exit" ]; then
     printf 'controller terminated without completion marker (exit %s)\n' "$terminated_exit" >&2
-    printf 'failed\n' > /artifacts/.controller.failed
     break
   fi
   case "$waiting_reason" in
     ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError)
       printf 'controller failed to start: %s\n' "$waiting_reason" >&2
-      printf 'failed\n' > /artifacts/.controller.failed
       break
       ;;
   esac
   sleep 2
 done
-if [ -f /artifacts/.controller.failed ]; then
+if [ ! -f /artifacts/.controller.done ] || [ -f /artifacts/.controller.failed ]; then
   printf 'failed\n' > "/artifacts/$RUN_ID/.k8s/upload.failed"
   s5 cp "/artifacts/$RUN_ID/.k8s/upload.failed" "$ARTIFACT_URI/$RUN_ID/.k8s/upload.failed" || true
   sync_run || true
