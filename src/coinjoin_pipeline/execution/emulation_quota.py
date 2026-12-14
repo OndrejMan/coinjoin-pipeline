@@ -1,4 +1,4 @@
-"""Peak and available emulation resources, in millicores, bytes and pods.
+"""Peak and available emulation resources, in millicores, bytes and object counts.
 
 Use the Lab's planned-quota contract, including the not-yet-started part of other
 Jobs. A namespace's ResourceQuota and pod lists are different snapshots.
@@ -21,11 +21,11 @@ from coinjoin_pipeline.execution.kubernetes import (
     UPLOADER_RESOURCE_REQUESTS,
 )
 from coinjoin_pipeline.execution.markers import RunSetupError
-from coinjoin_pipeline.execution.planned_quota import PLANNED_QUOTA_ANNOTATION, PLANNED_QUOTA_RESOURCES
+from coinjoin_pipeline.execution.planned_quota import PLANNED_QUOTA_ANNOTATION, PLANNED_QUOTA_RESOURCES, SERVICE_RESOURCES
 
 Usage = Counter[str]
 MIB = 1024**2
-_ALIASES = {"cpu": "requests.cpu", "memory": "requests.memory"}
+_ALIASES = {"cpu": "requests.cpu", "memory": "requests.memory", "count/services": "services"}
 _FACTORS = {unit: Decimal(1000) ** i for i, unit in enumerate(("", "k", "M", "G", "T", "P", "E"))}
 _FACTORS.update({unit: Decimal(1024) ** i for i, unit in enumerate(("Ki", "Mi", "Gi", "Ti", "Pi", "Ei"), 1)})
 _FACTORS.update({"m": Decimal("1e-3"), "u": Decimal("1e-6"), "n": Decimal("1e-9")})
@@ -48,8 +48,19 @@ def quantity(key: str, value: str) -> int:
     return int(amount.to_integral_value(rounding=ROUND_CEILING))
 
 
+def _include_services(peak: Usage) -> Usage:
+    # The Lab counts the controller Job pod. Only engine pods get a Service,
+    # each with one NodePort except Bitcoin Core, which exposes two.
+    engine_pods = peak["pods"] - 1
+    if engine_pods > 0:
+        peak["services"] = max(peak["services"], engine_pods)
+        peak["services.nodeports"] = max(peak["services.nodeports"], engine_pods + 1)
+    return peak
+
+
 def plan_usage(plan: dict) -> Usage:
-    return Usage({key: quantity(key, plan[key]) for key in PLANNED_QUOTA_RESOURCES if key in plan})
+    peak = Usage({key: quantity(key, plan[key]) for key in PLANNED_QUOTA_RESOURCES if key in plan})
+    return _include_services(peak)
 
 
 def annotation(usage: Usage) -> str:
@@ -108,7 +119,7 @@ def scenario_peak(engine: str, scenario: dict) -> Usage:
         peak += _engine_pod(0.25, 256) + _engine_pod(0.25, 256) + _engine_pod(1, 1024)
         for _ in wallets:
             peak += _engine_pod(0.05, 64)
-        return peak
+        return _include_services(peak)
     default = scenario["default_version"]
     clients = [wallet.get("version") or default for wallet in wallets]
     versions = {default, scenario.get("distributor_version") or default, *clients}
@@ -120,7 +131,7 @@ def scenario_peak(engine: str, scenario: dict) -> Usage:
     for version in clients:
         legacy = version != "latest" and tuple(map(int, version.split("."))) < (2, 0, 4)
         peak += _engine_pod(0.3, 1024) if legacy else _engine_pod(0.1, 768)
-    return peak
+    return _include_services(peak)
 
 
 def _finished(job: dict) -> bool:
@@ -130,20 +141,44 @@ def _finished(job: dict) -> bool:
     )
 
 
-def _committed(pods: list[dict], jobs: list[dict]) -> tuple[Usage, Usage]:
-    """Group plans and live pods by run and owner. Never subtract an unrelated pod."""
+def has_service_quota(quotas: list[dict]) -> bool:
+    """Only request a Service listing in namespaces that limit Services or their ports."""
+    for quota in quotas:
+        hard = quota.get("spec", {}).get("hard") or (quota.get("status") or {}).get("hard", {})
+        if any(_ALIASES.get(key, key) in SERVICE_RESOURCES for key in hard):
+            return True
+    return False
+
+
+def _service(spec: dict) -> Usage:
+    ports = spec.get("ports") or []
+    if spec.get("type") == "NodePort" or (
+        spec.get("type") == "LoadBalancer" and spec.get("allocateLoadBalancerNodePorts", True)
+    ):
+        count = len(ports)
+    else:
+        count = sum(1 for port in ports if port.get("nodePort"))
+    return Usage({"services": 1, "services.nodeports": count})
+
+
+def _committed(pods: list[dict], jobs: list[dict], services: list[dict]) -> tuple[Usage, Usage]:
+    """Match the live part of each Job's reservation by run and owner."""
     observed, pending = Usage(), Usage()
     actual: dict[tuple[str, str], Usage] = {}
     plans: dict[tuple[str, str], Usage] = {}
-    for pod in pods:
-        if pod.get("status", {}).get("phase") in ("Failed", "Succeeded"):
-            continue
-        labels = pod["metadata"].get("labels") or {}
-        usage = _pod(pod["spec"])
-        observed += usage
+
+    def account(item: dict, usage: Usage) -> None:
+        labels = item["metadata"].get("labels") or {}
+        observed.update(usage)
         if RUN_ID_LABEL in labels:
             key = (labels[RUN_ID_LABEL], labels.get(OWNER_LABEL, ""))
             actual.setdefault(key, Usage()).update(usage)
+
+    for pod in pods:
+        if pod.get("status", {}).get("phase") not in ("Failed", "Succeeded"):
+            account(pod, _pod(pod["spec"]))
+    for service in services:
+        account(service, _service(service["spec"]))
     for job in jobs:
         meta = job["metadata"]
         labels = meta.get("labels") or {}
@@ -163,8 +198,11 @@ class Decision:
     detail: str
 
 
-def decide(quotas: list[dict], pods: list[dict], jobs: list[dict], need: Usage, owner: str | None) -> Decision:
-    observed, pending = _committed(pods, jobs)
+def decide(
+    quotas: list[dict], pods: list[dict], jobs: list[dict], need: Usage, owner: str | None,
+    *, services: list[dict] | None = None,
+) -> Decision:
+    observed, pending = _committed(pods, jobs, services or [])
     shared = not owner or any((item["metadata"].get("labels") or {}).get(OWNER_LABEL) != owner for item in pods + jobs)
     margin = {
         "requests.cpu": 2000 if shared else 250,

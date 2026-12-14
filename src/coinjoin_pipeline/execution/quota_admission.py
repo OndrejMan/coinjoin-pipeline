@@ -180,7 +180,8 @@ def admission(settings: PipelineConfiguration, attempt: int, budget: QuotaBudget
             revision = namespace.revision()
             jobs = namespace.items("jobs.batch")
             pods = namespace.items("pods")
-            decision = quota.decide(quotas, pods, jobs, need, cluster.owner)
+            services = namespace.items("services") if quota.has_service_quota(quotas) else []
+            decision = quota.decide(quotas, pods, jobs, need, cluster.owner, services=services)
             if not decision.fits:
                 raise _Wait(decision.detail)
             claim = namespace.exchange(revision, int(time.time()) + CLAIM_SECONDS)

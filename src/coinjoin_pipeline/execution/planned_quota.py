@@ -14,7 +14,8 @@ import json
 import re
 
 PLANNED_QUOTA_ANNOTATION = "coinjoin.io/planned-quota"
-PLANNED_QUOTA_RESOURCES = ("requests.cpu", "limits.cpu", "requests.memory", "limits.memory", "pods")
+SERVICE_RESOURCES = ("services", "services.nodeports")
+PLANNED_QUOTA_RESOURCES = ("requests.cpu", "limits.cpu", "requests.memory", "limits.memory", "pods", *SERVICE_RESOURCES)
 _QUANTITY = re.compile(r"(?:\d+(?:\.\d*)?|\.\d+)(?:m|k|M|G|T|Ki|Mi|Gi|Ti)?")
 
 

@@ -400,6 +400,8 @@ failed or timed-out emulation runs again under the same run ID, at most N times;
 each failed attempt's artifacts move to `.pipeline/attempts/<attempt>/` of the
 run prefix. Before the first Job and every retry, the conductor checks the
 namespace quota for the whole scenario, including wallets that start later.
+In namespaces with Service or NodePort quotas the conductor also lists
+Services to check those limits. It needs `list services` in that namespace.
 Each `--drive` allows up to 10 quota rechecks, 30 seconds apart, shared
 across capacity checks, submission refusals and startup quota denials.
 The conductor stops sooner if another wait or submission would leave too

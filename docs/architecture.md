@@ -357,6 +357,15 @@ Standalone `emulate` has no conductor or retries.
   with an incomplete plan, fill it from the bundled scenario and keep the
   larger value per resource. Keep `execution/emulation_quota.py` in sync
   with the emulator's pod sizes and the Lab's `src/domain/quota.ts`.
+- Each engine pod needs one Service. Bitcoin Core uses two NodePorts and
+  every other engine pod uses one. The controller Job pod has no Service.
+  The conductor includes both counts in the Job plan, deriving them from
+  the pod count when the Lab supplies only CPU, memory and pods.
+- If ResourceQuota limits `services`, `count/services` or `services.nodeports`,
+  the conductor also needs `list services`. It compares reported usage with
+  live Services and adds only the remaining share of each active plan.
+  An impossible peak fails before submission. A temporary shortage waits
+  under the same budget as a shortage of CPU.
 - At every check, read the namespace ResourceQuotas, Jobs and pods. For CPU
   and memory requests and limits, and pod count, start with the higher of
   quota usage and live pods. Add only the unallocated part of each unfinished
@@ -394,10 +403,10 @@ sets `COINJOIN_K8S_PREALLOCATE=1` on the controller and grants `patch pods`.
 The matching emulator manager creates all engine pods with a
 [scheduling gate](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-scheduling-readiness/).
 Their CPU and memory requests count against the namespace ResourceQuota
-while the scheduler holds them. Only after every required Pod and Service is accepted
+while the scheduler holds them. Only after every Pod and Service is accepted
 does the controller remove its own gate on each original Pod, in startup
-order. A component-specific refusal can leave out the optional JoinMarket
-order book watcher. A quota denial for the watcher still stops startup.
+order. This includes the JoinMarket order book watcher. The wallets can
+continue if the watcher fails after its gate opens.
 The scheduler assigns nodes later. Each Pod is admitted separately.
 Standalone `emulate` and earlier manager images do not enable this protocol.
 

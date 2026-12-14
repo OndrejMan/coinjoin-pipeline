@@ -55,6 +55,7 @@ class Cluster:
     def __init__(self):
         self.quotas = [limit()]
         self.pods = []
+        self.services = []
         self.jobs = []
         self.gate = None
         self.calls = []
@@ -67,7 +68,7 @@ class Cluster:
             if resource == "configmap":
                 assert args[0] == gate.GATE and "--ignore-not-found" in args
                 return self.reply(self.gate)
-            items = {"resourcequotas": self.quotas, "pods": self.pods, "jobs.batch": self.jobs}
+            items = {"resourcequotas": self.quotas, "pods": self.pods, "jobs.batch": self.jobs, "services": self.services}
             return self.reply({"items": items[resource]})
         if verb == "create":
             if self.gate:
@@ -102,7 +103,67 @@ class Cluster:
 def test_peak_includes_all_wallets_and_the_job(engine, version, size, requests, limits, pods):
     need = quota.scenario_peak(engine, scenario(size, version))
     assert (need["requests.cpu"], need["limits.cpu"], need["pods"]) == (requests, limits, pods)
+    assert (need["services"], need["services.nodeports"]) == (pods - 1, pods)
     assert quota.plan_usage(json.loads(quota.annotation(need))) == need
+
+
+@pytest.mark.parametrize(("resource", "hard"), [("services", "4"), ("count/services", "4"), ("services.nodeports", "5")])
+def test_impossible_service_peak_fails_before_the_first_job(tmp_path, resource, hard):
+    settings = full_run(tmp_path, 0)
+    (tmp_path / "scenario.json").write_text(json.dumps(scenario(1)))
+    cluster = Cluster()
+    cluster.quotas = [limit(hard, key=resource)]
+    run = Run(waits=[None])
+    with mock.patch.object(gate.time, "sleep") as pause, pytest.raises(RunSetupError, match="empty namespace"):
+        run.drive(settings, cluster=cluster)
+    assert not run.started and cluster.gate is None
+    pause.assert_not_called()
+
+
+@pytest.mark.parametrize(("resource", "hard"), [("services", "5"), ("services.nodeports", "6")])
+def test_temporary_service_shortage_waits_with_a_lab_plan(tmp_path, resource, hard):
+    settings = full_run(tmp_path, 0)
+    (tmp_path / "scenario.json").write_text(json.dumps(scenario(1)))
+    plan = json.loads(quota.annotation(quota.scenario_peak("wasabi", scenario(1))))
+    lab = {k: v for k, v in plan.items() if not k.startswith("services")}
+    config_with_plan = replace(settings.experiment.kubernetes, planned_quota=json.dumps(lab))
+    settings = replace(settings, experiment=replace(settings.experiment, kubernetes=config_with_plan))
+    cluster = Cluster()
+    cluster.quotas = [limit(hard, "1", resource)]
+    run = Run(waits=[None])
+
+    def clear(_seconds):
+        assert not run.started and cluster.gate is None
+        cluster.quotas = [limit(hard, key=resource)]
+
+    with mock.patch.object(gate.time, "sleep", side_effect=clear) as wait:
+        run.drive(settings, cluster=cluster)
+    wait.assert_called_once_with(30)
+    assert run.started == [1] and cluster.calls.count(("get", "services")) == 2
+
+
+def test_service_reservations_only_count_the_unallocated_share_per_owner():
+    pending = job("2")
+    pending["metadata"]["annotations"]["coinjoin.io/planned-quota"] = json.dumps({"pods": "6"})
+    service = {
+        "metadata": {"labels": labels("other", "alice")},
+        "spec": {"type": "NodePort", "ports": [{"nodePort": 30001}, {"nodePort": 30002}]},
+    }
+    need = quota.scenario_peak("wasabi", scenario(1))
+    limits = [limit("10", "1", "services"), limit("12", "2", "services.nodeports")]
+    assert quota.decide(limits, [], [pending], need, "alice", services=[service]).fits
+    service["metadata"]["labels"] = labels("other", "bob")
+    for constraint in limits:
+        assert not quota.decide([constraint], [], [pending], need, "alice", services=[service]).fits
+
+
+def test_service_usage_can_lead_the_quota_snapshot():
+    service = {"metadata": {}, "spec": {"type": "NodePort", "ports": [{"nodePort": 30001}]}}
+    need = quota.scenario_peak("wasabi", scenario(1))
+    for constraint in [limit("5", key="services"), limit("6", key="services.nodeports")]:
+        assert not quota.decide([constraint], [], [], need, None, services=[service]).fits
+    service["spec"] = {"type": "ClusterIP", "ports": [{"port": 80}]}
+    assert quota.decide([limit("6", key="services.nodeports")], [], [], need, None, services=[service]).fits
 
 
 def test_unallocated_peaks_live_pods_and_namespace_usage_are_not_double_counted():
@@ -162,9 +223,11 @@ def test_every_attempt_takes_a_fresh_snapshot_and_keeps_the_plan(tmp_path):
     assert run.started == [1, 2, 3]
     for resource in ("resourcequotas", "jobs.batch", "pods"):
         assert cluster.calls.count(("get", resource)) == 3
+    assert ("get", "services") not in cluster.calls
     for call in launch.call_args_list:
         plan = json.loads(call.args[0].experiment.kubernetes.planned_quota)
         assert plan["requests.cpu"] == "18.45"
+        assert plan["services"] == "35" and plan["services.nodeports"] == "36"
 
 
 def test_interrupted_wait_is_resumable_and_never_charges_a_retry(tmp_path, monkeypatch):
