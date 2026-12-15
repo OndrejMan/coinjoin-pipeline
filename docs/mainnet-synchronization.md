@@ -102,7 +102,9 @@ size, SHA-256 and mtime. The restore job downloads each pruned file, raw or as t
 the pack job left, checks size and SHA-256 and gives it back its mtime, so the archiver
 recognises it and uploads nothing again; the archiver's pruning check accepts the packed
 object as the archived copy. Each file takes its place once it checks out, so a killed job
-loses only the files in flight. The multijob must have room for the files and Core's undo
+loses only the files in flight. If the final rename returns `EBUSY`, restore retries the
+rename after successive waits of 1, 2, 4, 8 and 16 seconds without downloading the file
+again. Other rename errors fail immediately. The multijob must have room for the files and Core's undo
 data (a sixth more). Before the first file it writes `<root>/core-reindex.json`.
 
 With that marker the `mainnet-reindex` job (8 CPU, 32 GB, 48 h; `pbs.reindex`) runs Core

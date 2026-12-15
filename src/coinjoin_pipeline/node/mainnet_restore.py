@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -201,6 +202,19 @@ def archive_objects(worker: Worker, names: list[str]) -> set[str]:
     return objects
 
 
+def install_block_file(source: Path, destination: Path) -> None:
+    """Retry a busy rename on multijob storage without downloading the verified file again."""
+    for delay in (1, 2, 4, 8, 16):
+        try:
+            source.rename(destination)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EBUSY:
+                raise
+            time.sleep(delay)
+    source.rename(destination)
+
+
 def fetch_block_file(worker: Worker, marker: JsonObject, objects: set[str], staging: Path) -> int:
     """Download one archived block file, raw or packed, check it and give it back its mtime.
 
@@ -226,7 +240,7 @@ def fetch_block_file(worker: Worker, marker: JsonObject, objects: set[str], stag
     if digest.hexdigest() != marker["sha256"] or target.stat().st_size != marker["size"]:
         raise ValueError("Archived " + name + " does not match its marker")
     os.utime(target, ns=(int(marker["mtime_ns"]), int(marker["mtime_ns"])))
-    target.rename(worker.core_dir / "blocks" / name)
+    install_block_file(target, worker.core_dir / "blocks" / name)
     return int(marker["size"])
 
 

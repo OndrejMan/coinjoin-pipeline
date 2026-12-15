@@ -1,12 +1,14 @@
 """Dumplings and the BlockSci index built again from the block archive after their backups were deleted."""
 # ruff: noqa: F811  (tests take the imported fixtures as arguments)
 
+import errno
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 from collections import namedtuple
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,6 +21,32 @@ from test_mainnet_sync import fake_components, synchronize, wipe_working_dataset
 pytestmark = pytest.mark.skipif(shutil.which("zstd") is None, reason="requires zstd")
 PAYLOAD = b"archived block " * 300
 MTIME = 1_700_000_000_123_456_789
+
+
+@pytest.mark.parametrize("failures", [0, 2, 5])
+def test_install_block_retries_busy_rename(monkeypatch, tmp_path, failures):
+    delays = []
+    monkeypatch.setattr(mainnet_restore.time, "sleep", delays.append)
+    source = Mock()
+    destination = tmp_path / "blk00002.dat"
+    source.rename.side_effect = [OSError(errno.EBUSY, "busy")] * failures + [None]
+    mainnet_restore.install_block_file(source, destination)
+    assert delays == [1, 2, 4, 8, 16][:failures]
+    assert source.rename.call_count == failures + 1
+    source.rename.assert_called_with(destination)
+
+
+@pytest.mark.parametrize(("code", "attempts"), [(errno.EBUSY, 6), (errno.EACCES, 1)])
+def test_install_block_propagates_rename_error(monkeypatch, tmp_path, code, attempts):
+    delays = []
+    monkeypatch.setattr(mainnet_restore.time, "sleep", delays.append)
+    source = Mock()
+    source.rename.side_effect = OSError(code, os.strerror(code))
+    with pytest.raises(OSError) as error:
+        mainnet_restore.install_block_file(source, tmp_path / "blk00002.dat")
+    assert error.value.errno == code
+    assert source.rename.call_count == attempts
+    assert len(delays) == attempts - 1
 
 
 def archive_directory(worker, tmp_path):
