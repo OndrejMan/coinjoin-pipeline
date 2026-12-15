@@ -272,6 +272,7 @@ def test_report_contract_reaches_the_worker(job, mappings, dumplings):
 
     config = configuration({
         "action": "full-run", "run_id": "run-1", "stages.analysis": True, "stages.blocksci": True,
+        "scenario": Path(__file__).resolve().parents[2] / "scenarios/overactive-local.json",
         "stages.mappings": mappings, "stages.dumplings": dumplings,
         "artifacts.uri": "s3://bucket/runs", "artifacts.endpoint_url": "https://s3.example.org",
         "artifacts.credentials_file": str(job["credentials"]), "artifacts.profile": "coinjoin",
