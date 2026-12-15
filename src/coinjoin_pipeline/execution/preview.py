@@ -10,6 +10,7 @@ from coinjoin_pipeline.images import resolve_uploader_image
 from coinjoin_pipeline.storage.s3 import S3Target
 
 from .conductor import conductor_walltime
+from .emulation_quota import annotation, experiment_peak
 from .mainnet_sync import sync_plan
 from .plan import full_run_plan_from_args
 from .stage_submission import print_job
@@ -54,7 +55,7 @@ def _details(config: Experiment, plan: ExecutionPlan) -> dict[str, object]:
         document["emulation"] = {
             "engine": config.engine,
             "namespace": cluster.namespace,
-            "quota": json.loads(cluster.planned_quota or "{}"),
+            "quota": json.loads(annotation(experiment_peak(config, preview=True))),
             "timeout_seconds": config.emulation_timeout,
             "retries": config.emulation_retries,
             "images": [

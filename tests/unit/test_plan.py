@@ -89,6 +89,19 @@ def test_other_plans_do_not_contact_services(action, monkeypatch, capsys):
         assert "blocksci-analysis_data/blocksci_analysis.json" in doc["stored_inputs"]
 
 
+def test_preview_computes_the_local_scenario_quota_including_services(tmp_path, capsys):
+    scenario = tmp_path / "example.json"
+    scenario.write_text(json.dumps({"default_version": "2.6.0", "wallets": [{}]}))
+    args = ["plan", str(EXAMPLES / "metacentrum-regtest-s3.yaml"), "--json", "--set", f"scenario={scenario}"]
+    assert cli.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["emulation"]["quota"] == {
+        "requests.cpu": "15.45", "limits.cpu": "24.151",
+        "requests.memory": str((640 + 2048 + 8192 + 4096 + 2048 + 768) * 2**20),
+        "limits.memory": str((1536 + (2048 + 8192 + 4096 + 2048 + 768) * 3 // 2) * 2**20),
+        "pods": "6", "services": "5", "services.nodeports": "6",
+    }
+
+
 def test_mainnet_explorer_joins_only_checkpoint_and_has_its_own_run(capsys):
     assert (
         cli.main(

@@ -209,8 +209,11 @@ prefixed stream. Pipeline actions are `full-run`, `emulate`, `pbs-from-s3`,
 Use `cjp plan CONFIG.yaml --json` to inspect the effective plan without a launch.
 Use `-` as the file name to read YAML on stdin, or omit `--json` for text.
 The planner accepts the same setting and image overrides as `run`. It validates
-the configuration locally. It does not check the scenario file, the registry,
-GitHub, S3, Kubernetes or PBS. Tags and source refs are shown as requested.
+the configuration locally. For emulations with an incomplete quota estimate it
+calculates the peak from the scenario JSON if present. Drafts without a file
+show the supplied estimate, or an empty quota when none is available. The
+planner never contacts the registry, GitHub, S3, Kubernetes or PBS. Tags and
+source refs are shown as requested.
 A generated run ID belongs to this preview only. Pass `--run-id` for a stable ID.
 Resuming depends on the saved conductor bundle and is outside this offline view.
 

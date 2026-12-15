@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
+from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration
 from coinjoin_pipeline.execution import emulation_quota as quota
 from coinjoin_pipeline.execution.kubernetes import (
     EMULATION_JOB_START_TIMEOUT_SECONDS,
@@ -19,8 +19,6 @@ from coinjoin_pipeline.execution.kubernetes import (
     resolve_kubeconfig,
 )
 from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, S3_POLL_INTERVAL_SECONDS, is_setup_error
-from coinjoin_pipeline.execution.scenarios import scenario_source_path
-from coinjoin_pipeline.paths import scenarios_dir
 
 # A single, namespaced compare-and-swap point. It is not owned by an individual Job.
 # The resourceVersion changes on both claim and release, invalidating stale snapshots.
@@ -66,14 +64,10 @@ class _Wait(RuntimeError):
 
 
 def _peak(experiment: Experiment) -> quota.Usage:
-    plan = quota.plan_usage(json.loads(experiment.kubernetes.planned_quota or "{}"))
-    if not all(plan[key] for key in quota.PLANNED_QUOTA_RESOURCES):
-        source = scenario_source_path(required(experiment.scenario, "scenario"), scenarios_dir())
-        try:
-            plan |= quota.scenario_peak(experiment.engine, json.loads(source.read_text(encoding="utf-8")))
-        except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
-            raise RunSetupError(f"Cannot determine the emulation peak from {source}: {error}") from error
-    return plan
+    try:
+        return quota.experiment_peak(experiment)
+    except ValueError as error:
+        raise RunSetupError(str(error)) from error
 
 
 class _Namespace:

@@ -353,14 +353,21 @@ launch and every retry (`execution/quota_admission.py`). A dry run, an
 already uploaded emulation and adoption of a live Job skip this check.
 Standalone `emulate` has no conductor or retries.
 
-- Use the Lab's `kubernetes.planned_quota` for the whole run. For CLI calls
-  with an incomplete plan, fill it from the bundled scenario and keep the
-  larger value per resource. Keep `execution/emulation_quota.py` in sync
-  with the emulator's pod sizes and the Lab's `src/domain/quota.ts`.
+- The emulator owns `manager/resources.json` (schema 1). The pipeline ships
+  its snapshot in `execution/emulator_resources.json`, including in the wheel,
+  the conductor bundle and the Lab queue bundle. The Kubernetes integration
+  job in CI compares the snapshot with the emulator source it checks out.
+  `execution/emulation_quota.py` applies Kubernetes rounding per pod, adds
+  the controller and uploader from `execution/kubernetes.py` and exports the
+  resulting profiles for the browser and queue. A standalone checkout needs
+  no other source tree to run.
+- In a namespace with quotas, compute the peak from the bundled scenario
+  even if the Lab supplied a complete `kubernetes.planned_quota`. Keep the
+  larger value per resource so an older estimate cannot shrink a reservation.
 - Each engine pod needs one Service. Bitcoin Core uses two NodePorts and
   every other engine pod uses one. The controller Job pod has no Service.
   The conductor includes both counts in the Job plan, deriving them from
-  the pod count when the Lab supplies only CPU, memory and pods.
+  the pod count for partial plans that omit those values.
 - If ResourceQuota limits `services`, `count/services` or `services.nodeports`,
   the conductor also needs `list services`. It compares reported usage with
   live Services and adds only the remaining share of each active plan.
@@ -424,6 +431,15 @@ applied replacement restores the numeric receipt. Ordinary failures, missing
 markers, timeouts and DNS errors follow the regular attempt budget.
 
 Roll out the emulator-manager image before the launcher and the queue bundle.
+To refresh the model with the three checkouts side by side, run these commands
+from `coinjoin-pipeline` and review the two generated files together.
+
+```sh
+cp ../coinjoin-emulator/manager/resources.json src/coinjoin_pipeline/execution/emulator_resources.json
+npm --prefix ../scenario-lab run resources:sync
+npm --prefix ../scenario-lab test -- server/emulation-resources.test.ts
+```
+
 Already staged conductors retain their code and pinned image. A log line
 `[quota] Prepared all ... gated emulator pods` confirms manager support.
 

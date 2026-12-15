@@ -346,8 +346,8 @@ def test_preflight_for_conductors_checks_namespace_permissions():
         check.assert_any_call(mock.sentinel.path, "auth", "can-i", verb, kind, namespace="ns")
 
 
-def test_real_lab_plan_takes_precedence_and_no_job_starts_while_waiting(tmp_path, monkeypatch):
-    settings = full_run(tmp_path, 1)
+def test_larger_lab_plan_takes_precedence_and_no_job_starts_while_waiting(tmp_path, monkeypatch):
+    settings = config(tmp_path)
     peak = quota.scenario_peak("wasabi", scenario(62))
     plan = quota.annotation(peak)
     cluster = Cluster()
@@ -365,6 +365,13 @@ def test_real_lab_plan_takes_precedence_and_no_job_starts_while_waiting(tmp_path
         run.drive(settings, cluster=cluster)
     assert run.started == [2] and cluster.calls.count(("get", "resourcequotas")) == 2
     assert launch.call_args.args[0].experiment.kubernetes.planned_quota == plan
+
+
+def test_full_but_smaller_lab_plan_cannot_reduce_the_bundled_scenario_peak(tmp_path):
+    experiment = config(tmp_path).experiment
+    low = quota.annotation(quota.scenario_peak("wasabi", scenario(1)))
+    cluster = replace(experiment.kubernetes, planned_quota=low)
+    assert gate._peak(replace(experiment, kubernetes=cluster)) == quota.scenario_peak("wasabi", scenario())
 
 
 def test_job_refusal_during_apply_rechecks_without_spending_an_attempt(tmp_path, monkeypatch):

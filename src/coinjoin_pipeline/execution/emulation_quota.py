@@ -1,7 +1,7 @@
 """Peak and available emulation resources, in millicores, bytes and object counts.
 
-Use the Lab's planned-quota contract, including the not-yet-started part of other
-Jobs. A namespace's ResourceQuota and pod lists are different snapshots.
+The emulator owns the engine profiles. This module adds the pipeline Job, computes
+the whole scenario and exports the same per-pod costs for the Lab's offline UI.
 """
 
 from __future__ import annotations
@@ -11,7 +11,9 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING
+from pathlib import Path
 
+from coinjoin_pipeline.configuration import Experiment, required
 from coinjoin_pipeline.execution.kubernetes import (
     CONTROLLER_RESOURCE_LIMITS,
     CONTROLLER_RESOURCE_REQUESTS,
@@ -22,9 +24,14 @@ from coinjoin_pipeline.execution.kubernetes import (
 )
 from coinjoin_pipeline.execution.markers import RunSetupError
 from coinjoin_pipeline.execution.planned_quota import PLANNED_QUOTA_ANNOTATION, PLANNED_QUOTA_RESOURCES, SERVICE_RESOURCES
+from coinjoin_pipeline.execution.scenarios import scenario_source_path
+from coinjoin_pipeline.paths import scenarios_dir
 
 Usage = Counter[str]
 MIB = 1024**2
+MODEL = json.loads(Path(__file__).with_name("emulator_resources.json").read_text(encoding="utf-8"))
+if MODEL["schema_version"] != 1:
+    raise ValueError("Unsupported emulator resource model version")
 _ALIASES = {"cpu": "requests.cpu", "memory": "requests.memory", "count/services": "services"}
 _FACTORS = {unit: Decimal(1000) ** i for i, unit in enumerate(("", "k", "M", "G", "T", "P", "E"))}
 _FACTORS.update({unit: Decimal(1024) ** i for i, unit in enumerate(("Ki", "Mi", "Gi", "Ti", "Pi", "Ei"), 1)})
@@ -95,43 +102,79 @@ def _pod(spec: dict) -> Usage:
     return peak
 
 
-def _engine_pod(cpu: float, memory_mib: int) -> Usage:
-    # The driver serializes cpu * 1.5 as a float: a 0.1 CPU wallet has a 151m limit.
+def _engine_pod(role: str) -> Usage:
+    profile = MODEL["containers"][role]
+    cpu, memory = profile["cpu"], profile["memory_mib"]
+    multiplier = MODEL["kubernetes_limit_multiplier"]
+    # Match the driver's serialized floats. A 0.1 CPU wallet has a 151m limit.
     return Usage(
         {
             "requests.cpu": quantity("requests.cpu", str(cpu)),
-            "limits.cpu": quantity("limits.cpu", str(cpu * 1.5)),
-            "requests.memory": memory_mib * MIB,
-            "limits.memory": memory_mib * MIB * 3 // 2,
+            "limits.cpu": quantity("limits.cpu", str(cpu * multiplier)),
+            "requests.memory": memory * MIB,
+            "limits.memory": quantity("limits.memory", f"{memory * multiplier}Mi"),
             "pods": 1,
+            "services": 1,
+            "services.nodeports": profile["node_ports"],
         }
     )
 
 
-def scenario_peak(engine: str, scenario: dict) -> Usage:
-    """Fallback for CLI launches without a complete Lab plan. Mirror runNeed in quota.ts."""
+def _job_pod() -> Usage:
     peak = _container({"requests": CONTROLLER_RESOURCE_REQUESTS, "limits": CONTROLLER_RESOURCE_LIMITS})
     peak += _container({"requests": UPLOADER_RESOURCE_REQUESTS, "limits": UPLOADER_RESOURCE_LIMITS})
     peak["pods"] = 1
-    peak += _engine_pod(2, 2048)
+    return peak
+
+
+def lab_profiles() -> dict[str, object]:
+    """CPU in cores, memory in bytes and object counts, including the Job with no Service."""
+    profiles = {"Job": _job_pod(), **{role: _engine_pod(role) for role in MODEL["containers"]}}
+    return {
+        "schema_version": 1,
+        "pods": {
+            role: {key: cost[key] / 1000 if key.endswith(".cpu") else cost[key] for key in PLANNED_QUOTA_RESOURCES}
+            for role, cost in profiles.items()
+        },
+    }
+
+
+def scenario_peak(engine: str, scenario: dict) -> Usage:
+    """All wallets can hold resources at once, even those scheduled to start later."""
+    peak = _job_pod() + _engine_pod("btc-node")
     wallets = scenario["wallets"]
     if engine == "joinmarket":
-        peak += _engine_pod(0.25, 256) + _engine_pod(0.25, 256) + _engine_pod(1, 1024)
+        peak += _engine_pod("irc-server") + _engine_pod("joinmarket-obwatch") + _engine_pod("joinmarket-distributor")
         for _ in wallets:
-            peak += _engine_pod(0.05, 64)
-        return _include_services(peak)
+            peak += _engine_pod("joinmarket-client")
+        return peak
     default = scenario["default_version"]
     clients = [wallet.get("version") or default for wallet in wallets]
     versions = {default, scenario.get("distributor_version") or default, *clients}
     if versions != {"latest"}:
-        peak += _engine_pod(8, 8192)
+        peak += _engine_pod("wasabi-backend")
     if any(v == "latest" or tuple(map(int, v.split("."))) >= (2, 6, 0) for v in versions):
-        peak += _engine_pod(4, 4096)
-    peak += _engine_pod(1, 2048)
+        peak += _engine_pod("wasabi-coordinator")
+    peak += _engine_pod("wasabi-client-distributor")
     for version in clients:
         legacy = version != "latest" and tuple(map(int, version.split("."))) < (2, 0, 4)
-        peak += _engine_pod(0.3, 1024) if legacy else _engine_pod(0.1, 768)
-    return _include_services(peak)
+        peak += _engine_pod("wasabi-client-legacy" if legacy else "wasabi-client")
+    return peak
+
+
+def experiment_peak(experiment: Experiment, *, preview: bool = False) -> Usage:
+    """The launcher may reserve more, never less than the bundled scenario needs."""
+    plan = plan_usage(json.loads(experiment.kubernetes.planned_quota or "{}"))
+    # The Lab previews drafts before their scenario file exists on the frontend.
+    if preview and all(plan[key] for key in PLANNED_QUOTA_RESOURCES):
+        return plan
+    source = scenario_source_path(required(experiment.scenario, "scenario"), scenarios_dir())
+    if preview and not source.is_file():
+        return plan
+    try:
+        return plan | scenario_peak(experiment.engine, json.loads(source.read_text(encoding="utf-8")))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        raise ValueError(f"Cannot determine the emulation peak from {source}: {error}") from error
 
 
 def _finished(job: dict) -> bool:
@@ -232,3 +275,7 @@ def decide(
                 f"{key} need={need[key]} free={free} hard={limit} used={used} pending={pending[key]} margin={buffer}"
             )
     return Decision(fits, "; ".join(details))
+
+
+if __name__ == "__main__":
+    print(json.dumps(lab_profiles(), indent=2))
