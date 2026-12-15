@@ -37,6 +37,8 @@ def field_type(path: str):
 # Host commands that need no experiment; DELEGATING_UTILITIES parse their own arguments.
 UTILITIES = (
     "version",
+    "layout",
+    "resources",
     "doctor",
     "verify",
     "watch",
@@ -48,6 +50,8 @@ UTILITIES = (
 DELEGATING_UTILITIES = frozenset({"verify", "watch", "status", "stop", "download-report", "clean-s3"})
 UTILITY_SUMMARIES = {
     "version": "print the CLI version and the default component images",
+    "layout": "export run IDs, markers and artifact paths as JSON",
+    "resources": "export Kubernetes resource profiles for emulation pods as JSON",
     "doctor": "check the runs root and the kubectl, PBS and s5cmd commands",
     "verify": "check local inputs against the unified report manifest",
     "watch": "stream Kubernetes and PBS logs of one run",
@@ -407,6 +411,8 @@ def _epilog() -> str:
     lines += [
         "",
         "examples:",
+        "  cjp layout --json",
+        "  cjp resources --json",
         "  cjp run examples/metacentrum-regtest-s3.yaml --dry-run",
         "  cjp run examples/metacentrum-regtest-s3.yaml --set pbs.ncpus=4 --set stages.mappings=false --dry-run",
         "  cjp watch --run-id <run-id> --pbs-only",

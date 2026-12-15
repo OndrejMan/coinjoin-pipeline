@@ -189,7 +189,15 @@ between raw and linked detector results are documented in
 and scheduler contract is documented in
 [PBS stage contract](docs/pbs-stage-contract.md).
 
-Host commands are `doctor`, `verify`, `version`, `watch`, `status`, `stop`, `clean-s3`, and
+Two offline commands print a single JSON document without an experiment file or
+access to Kubernetes, PBS, S3 or a registry. Both require `--json`.
+
+- `cjp layout --json` exports the run ID rules, marker directories, file paths and artifact groups.
+- `cjp resources --json` exports the Kubernetes costs of each emulation pod, including
+  the controller and uploader together as `Job`. CPU is in cores, memory in bytes.
+  Use `cjp plan CONFIG.yaml --json` for the total of one scenario.
+
+Other host commands are `doctor`, `verify`, `version`, `watch`, `status`, `stop`, `clean-s3`, and
 `download-report`. `watch` discovers the outer Kubernetes pod from `--run-id`
 and streams prefixed controller output without starting a container. Pass
 `--all` to multiplex the controller, S3 uploader, and the selected engine

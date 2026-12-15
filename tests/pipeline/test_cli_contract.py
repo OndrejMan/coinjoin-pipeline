@@ -1,9 +1,13 @@
+import json
+
 import pytest
 
 from coinjoin_pipeline.arguments import load_configuration
 from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfiguration
 from coinjoin_pipeline.cli import main
 from coinjoin_pipeline.context import resolve_configuration
+from coinjoin_pipeline.execution.emulation_quota import lab_profiles
+from coinjoin_pipeline.run_layout import run_layout
 
 
 # What every full-run and emulate needs besides its scenario.
@@ -31,7 +35,35 @@ def test_top_level_help_exposes_actions_yaml_keys_and_overrides(capsys, monkeypa
     assert "mainnet-sync" in output
     assert "pbs-from-s3" in output
     assert "download-report" in output
+    assert "cjp layout --json" in output
+    assert "cjp resources --json" in output
     assert "--dry-run" in output
+
+
+@pytest.mark.parametrize(("command", "generate"), [("layout", run_layout), ("resources", lab_profiles)])
+def test_offline_json_exports(command, generate, capsys, monkeypatch, tmp_path):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("JSON exports must not prepare a run or check host tools")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("coinjoin_pipeline.cli.RunContext.prepare", forbidden)
+    monkeypatch.setattr("coinjoin_pipeline.cli.doctor_check", forbidden)
+    assert main([command, "--json"]) == 0
+    output = capsys.readouterr()
+    assert not output.err
+    assert json.loads(output.out) == generate()
+    assert not list(tmp_path.iterdir())
+    assert main([command, "--help"]) == 0
+    assert f"cjp {command} --json" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["layout", "resources"])
+@pytest.mark.parametrize("extra", [[], ["--typo"], ["--json", "experiment.yaml"], ["--json", "--runs-root", "."]])
+def test_json_exports_reject_invalid_arguments(command, extra, capsys):
+    assert main([command, *extra]) == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert f"cjp {command} --json" in output.err
 
 
 def test_only_launch_values_are_command_line_options(tmp_path):

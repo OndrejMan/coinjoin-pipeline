@@ -19,8 +19,8 @@ Contents: [input and host layer](#input-and-host-layer) ·
 
 ```text
 cjp run FILE.yaml [options]   |   cjp <utility> ...
-  → PipelineConfiguration (experiment + launch)                         └─ version, doctor, verify, watch, status, stop,
-  → RunContext.prepare (defaults, validation, identity, images)   download-report, clean-s3
+  → PipelineConfiguration (experiment + launch)                    └─ version, layout, resources, doctor, verify,
+  → RunContext.prepare (defaults, validation, identity, images)        watch, status, stop, download-report, clean-s3
   → host preflight (option errors, then host tools)               (no experiment; cli._utility)
   → command lock, research_manifest.json
   → execution.orchestrator (same process)
@@ -177,7 +177,8 @@ Storage and layout:
 | Responsibility | Owner |
 |---|---|
 | Run-directory layout (every run-relative path, marker sets, report inputs), imported by the host, the exporters and the PBS jobs | `pipeline/exporters/artifact_paths.py` (stdlib only; the jobs ship it) |
-| The same layout as JSON for clients that are not Python (scenario-lab's `shared/run-layout.json`) | `run_layout.py` (`python -m coinjoin_pipeline.run_layout`) |
+| Run IDs, markers and artifact paths for clients (`cjp layout --json`) | `run_layout.py` |
+| Per-pod Kubernetes resource profiles for clients (`cjp resources --json`) | `execution/emulation_quota.py` |
 | S3 targets, validation, listing and exact-key existence for run, watch/download/cleanup consumers | `storage/s3.py` |
 | s5cmd calls shared by the frontend, the mainnet worker and the Python PBS stages | `node/s5client.py` |
 | Format of a single backup (a run's index, the persistent index, Core checkpoint): archive, `.sha256`, manifest written last | `node/s5client.py` (`replace_backup`, `restore_backup`) |
@@ -431,14 +432,16 @@ applied replacement restores the numeric receipt. Ordinary failures, missing
 markers, timeouts and DNS errors follow the regular attempt budget.
 
 Roll out the emulator-manager image before the launcher and the queue bundle.
-To refresh the model with the three checkouts side by side, run these commands
-from `coinjoin-pipeline` and review the two generated files together.
+When the emulator's model changes, update the packaged copy from `coinjoin-pipeline`:
 
 ```sh
 cp ../coinjoin-emulator/manager/resources.json src/coinjoin_pipeline/execution/emulator_resources.json
-npm --prefix ../scenario-lab run resources:sync
-npm --prefix ../scenario-lab test -- server/emulation-resources.test.ts
 ```
+
+The Lab refreshes its two snapshots through `cjp layout --json` and
+`cjp resources --json`. Its `npm run layout:sync` and `npm run resources:sync`
+commands use `cjp` on PATH or the executable selected by `LAB_PIPELINE_CLI`.
+Use an installation that includes the updated profiles.
 
 Already staged conductors retain their code and pinned image. A log line
 `[quota] Prepared all ... gated emulator pods` confirms manager support.

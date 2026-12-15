@@ -70,6 +70,8 @@ def use_line_buffered_output() -> None:
 
 
 def utility_usage(action: str) -> str:
+    if action in ("layout", "resources"):
+        return f"usage: cjp {action} --json\n\n{UTILITY_SUMMARIES[action]}. No experiment or network access required."
     if action == "version":
         return (
             f"usage: cjp version [--json]\n\n{UTILITY_SUMMARIES[action].capitalize()}.\n"
@@ -86,6 +88,19 @@ def _utility(argv: list[str]) -> int | None:
         return None
     if action not in DELEGATING_UTILITIES and remaining[:1] in (["-h"], ["--help"]):
         print(utility_usage(action))
+        return EXIT_OK
+    if action in ("layout", "resources"):
+        if argv != [action, "--json"]:
+            return fail(f"expected cjp {action} --json; see cjp {action} --help")
+        if action == "layout":
+            from .run_layout import run_layout
+
+            document = run_layout()
+        else:
+            from .execution.emulation_quota import lab_profiles
+
+            document = lab_profiles()
+        print(json.dumps(document, indent=2))
         return EXIT_OK
     if action == "version":
         if remaining and remaining != ["--json"]:

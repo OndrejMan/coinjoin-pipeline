@@ -2,7 +2,7 @@
 
 Every name comes from the module that defines it (``exporters.artifact_paths``,
 ``storage.s3``, ``execution.stages``, the mainnet synchronization), so a client generated
-from this output cannot drift from what the pipeline writes. Run ``python -m coinjoin_pipeline.run_layout``
+from this output cannot drift from what the pipeline writes. Run ``cjp layout --json``
 to print it; scenario-lab stores the output as ``shared/run-layout.json``.
 """
 
