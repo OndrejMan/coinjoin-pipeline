@@ -33,6 +33,10 @@ dependencies, so development needs no rebuild until `pyproject.toml` gains a dep
 A checkout git cannot read (another owner, a worktree whose `.git` points outside the
 container) records a null commit, never the image's.
 
+`cjp version --json` exposes the same `pipeline_source` record without starting a run.
+The Scenario Lab exports this record as `COINJOIN_PIPELINE_SOURCE` in the queue job
+so the bundled pipeline retains its origin after leaving the frontend.
+
 ## Local build
 
 ```bash

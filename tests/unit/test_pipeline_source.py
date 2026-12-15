@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from unittest import mock
 
 from coinjoin_pipeline import manifest
+from coinjoin_pipeline.cli import main
 
 
 def git(root: Path, *arguments: str) -> str:
@@ -51,3 +53,37 @@ def test_the_initial_manifest_carries_the_source(tmp_path, monkeypatch):
     monkeypatch.setattr(manifest, "PROJECT_ROOT", tmp_path)
     monkeypatch.delenv("COINJOIN_PIPELINE_GIT_COMMIT", raising=False)
     assert manifest.initial_manifest()["pipeline_source"]["origin"] == "unknown"
+
+
+def test_version_json_preserves_the_image_revision_through_a_queue_bundle(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(manifest, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv(manifest.PIPELINE_SOURCE_ENVIRONMENT, raising=False)
+    monkeypatch.setenv("COINJOIN_PIPELINE_GIT_COMMIT", "a" * 40)
+    assert main(["version", "--json"]) == 0
+    version = json.loads(capsys.readouterr().out)
+    source = version["pipeline_source"]
+    assert source == {"origin": "image", "commit": "a" * 40, "dirty": False}
+    monkeypatch.delenv("COINJOIN_PIPELINE_GIT_COMMIT")
+    monkeypatch.setenv(manifest.PIPELINE_SOURCE_ENVIRONMENT, json.dumps(source))
+    assert manifest.initial_manifest()["pipeline_source"] == source
+
+
+def test_version_json_prefers_a_mounted_checkout_to_the_image(tmp_path, monkeypatch, capsys):
+    root = checkout(tmp_path)
+    monkeypatch.setattr(manifest, "PROJECT_ROOT", root)
+    monkeypatch.setenv("COINJOIN_PIPELINE_GIT_COMMIT", "f" * 40)
+    (root / "file").write_text("changed\n")
+    assert main(["version", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["pipeline_source"] == {
+        "origin": "checkout",
+        "commit": git(root, "rev-parse", "HEAD").strip(),
+        "dirty": True,
+    }
+
+
+def test_version_text_and_options(capsys):
+    assert main(["version"]) == 0
+    assert capsys.readouterr().out.startswith("coinjoin-pipeline ")
+    assert main(["version", "--help"]) == 0
+    assert "--json" in capsys.readouterr().out
+    assert main(["version", "--typo"]) == 2

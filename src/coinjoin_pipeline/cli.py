@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -29,7 +30,7 @@ from .doctor import check as doctor_check
 from .doctor import required_capabilities, validate_arguments
 from .execution.run_manifest import record_run_outcome
 from .images import DEFAULT_VERSION, image_names
-from .manifest import environment_snapshot, initial_manifest, mark_finished
+from .manifest import environment_snapshot, initial_manifest, mark_finished, pipeline_source
 from .paths import PROJECT_ROOT
 from .runs import read_host_manifest, store_host_manifest
 
@@ -43,7 +44,17 @@ def reproduction_command(argv: list[str]) -> str:
     return shlex.join([launcher, *argv])
 
 
-def print_version() -> None:
+def print_version(*, as_json: bool = False) -> None:
+    if as_json:
+        version = {
+            "cli_version": __version__,
+            "manifest_schema": MANIFEST_SCHEMA_VERSION,
+            "default_image_version": DEFAULT_VERSION,
+            "images": image_names(),
+            "pipeline_source": pipeline_source(),
+        }
+        print(json.dumps(version, sort_keys=True))
+        return
     print(f"coinjoin-pipeline {__version__}")
     print(f"manifest schema: {MANIFEST_SCHEMA_VERSION}")
     print(f"default image version: {DEFAULT_VERSION}")
@@ -59,10 +70,12 @@ def use_line_buffered_output() -> None:
 
 
 def utility_usage(action: str) -> str:
-    return (
-        f"usage: cjp {action} [--runs-root DIR]\n\n"
-        f"{UTILITY_SUMMARIES[action].capitalize()}."
-    )
+    if action == "version":
+        return (
+            f"usage: cjp version [--json]\n\n{UTILITY_SUMMARIES[action].capitalize()}.\n"
+            "  --json  include the manifest's pipeline_source in machine-readable output"
+        )
+    return f"usage: cjp {action} [--runs-root DIR]\n\n{UTILITY_SUMMARIES[action].capitalize()}."
 
 
 def _utility(argv: list[str]) -> int | None:
@@ -75,7 +88,9 @@ def _utility(argv: list[str]) -> int | None:
         print(utility_usage(action))
         return EXIT_OK
     if action == "version":
-        print_version()
+        if remaining and remaining != ["--json"]:
+            return fail(f"unexpected arguments for version: {' '.join(remaining)}; see cjp version --help")
+        print_version(as_json=bool(remaining))
         return EXIT_OK
     config = PipelineConfiguration.from_paths(supplied)
     root = runs_root(config.launch)
