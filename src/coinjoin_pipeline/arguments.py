@@ -316,7 +316,7 @@ HELP = {
     "mainnet.dumplings_image": "image running the Dumplings scanner",
     "mainnet.dbcache_mb": "Core -dbcache in MB; at most a quarter of the producer job's memory, Dumplings needs the rest",
     "mainnet.reorg_reserve": "blocks below the frozen tip that pruning keeps, so a reorganization can be undone",
-    "mainnet.poll_seconds": "seconds between progress checks of the running jobs",
+    "mainnet.poll_seconds": "seconds between local process checks, with periodic S3 progress uploads about every five minutes",
     "mainnet.clear_after_sync": "empty the dataset after the last job; the next restore job refills it from S3",
     "mainnet.explorer_run_id": (
         "run ID of a Dumplings baseline after the checkpoint that updates the CoinJoin Explorer data at explorer_uri"

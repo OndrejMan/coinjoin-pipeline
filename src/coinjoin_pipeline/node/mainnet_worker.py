@@ -34,6 +34,7 @@ from coinjoin_pipeline.node.index_store import MEMBERS as INDEX_MEMBERS
 from coinjoin_pipeline.node.index_store import PBS_JOB_ID, pbs_job_ended
 from coinjoin_pipeline.node.index_store import inventory as index_inventory
 from coinjoin_pipeline.node.index_store import multijob_home, usage_report, utc_now
+from coinjoin_pipeline.node.polling import poll_delay
 from coinjoin_pipeline.node.s5client import SHA256, S5Client, S5Error
 
 # Core spans methods; cleanup below owns its lifetime rather than a single local with block.
@@ -45,6 +46,9 @@ JsonObject = dict
 
 # How long an offline Core must keep the same tip before Dumplings pins its height.
 CORE_SETTLE_SECONDS = 10
+PROGRESS_UPLOAD_SECONDS = 5 * 60
+
+
 class PbsResources(TypedDict):
     ncpus: int
     mem: str
@@ -215,6 +219,7 @@ class Worker:
         self.container = find_runtime()
         # What the last progress report said, for the resource samples.
         self.phase = ""
+        self._next_progress_upload = 0.0
         self.last_height: object = None
         self.sampler: ResourceSampler | None = None
 
@@ -232,6 +237,7 @@ class Worker:
         **extra: object,
     ) -> None:
         percent = None if total is None or current is None or total <= 0 else round(min(100, 100 * current / total), 2)
+        phase_changed = phase != self.phase
         self.phase = phase
         self.last_height = extra.get("height", self.last_height)
         if self.sampler is not None:
@@ -250,7 +256,12 @@ class Worker:
             **extra,
         }
         atomic_json(self.run / f"{self.stage}.json", value)
-        self.publish_json(f"{self.remote}/{self.stage}.json", value)
+        # Local process checks, logs and samples keep their own cadence. Publish
+        # transitions immediately and limit only repeated updates of the same phase.
+        now = time.monotonic()
+        if phase_changed or state != "running" or now >= self._next_progress_upload:
+            self.publish_json(f"{self.remote}/{self.stage}.json", value)
+            self._next_progress_upload = now + poll_delay(PROGRESS_UPLOAD_SECONDS)
         print(json.dumps(value), flush=True)
 
     def owns_dataset(self) -> bool:

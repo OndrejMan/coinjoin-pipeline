@@ -490,6 +490,36 @@ def worker(config, tmp_path, monkeypatch):
     return Worker(settings, work)
 
 
+@pytest.mark.parametrize("terminal", ["done", "failed"])
+def test_progress_limits_only_repeated_s3_updates(worker, monkeypatch, terminal):
+    worker.stage = "producer"
+    uploads = []
+    now = 0
+    offsets = iter([30, -30, 0, 0, 0])
+    monkeypatch.setattr(mainnet_worker.time, "monotonic", lambda: now)
+    monkeypatch.setattr(mainnet_worker, "poll_delay", lambda interval: interval + next(offsets))
+    monkeypatch.setattr(worker, "publish_json", lambda uri, value: uploads.append(value))
+
+    worker.progress("core-sync", 0, 100)
+    now = 329
+    worker.progress("core-sync", 10, 100)
+    assert json.loads((worker.run / "producer.json").read_text())["current"] == 10
+    assert [item["current"] for item in uploads] == [0]
+    now = 330
+    worker.progress("core-sync", 20, 100)
+    now = 599
+    worker.progress("core-sync", 30, 100)
+    now = 600
+    worker.progress("core-sync", 40, 100)
+    assert [item["current"] for item in uploads] == [0, 20, 40]
+
+    worker.progress("block-archive")
+    worker.progress("block-archive", state=terminal)
+    assert [(item["phase"], item["state"]) for item in uploads[-2:]] == [
+        ("block-archive", "running"), ("block-archive", terminal)
+    ]
+
+
 def test_component_output_is_visible_to_frontend_before_command_exits(worker):
     worker.stage = "producer"
     worker.c["poll_seconds"] = 0.01
