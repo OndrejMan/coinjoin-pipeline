@@ -41,7 +41,7 @@ pbs:
     multijob: brno
   reindex:
     ncpus: 8
-    mem: 32gb
+    mem: 48gb
     scratch: 20gb
     walltime: '48:00:00'
     multijob: brno
@@ -52,10 +52,9 @@ pbs:
     walltime: '24:00:00'
     multijob: brno
   blocksci:
-    ncpus: 2
-    mem: 96gb
+    # Leave CPU, RAM and time unset to select the budget by mode.
+    # Incremental: 2 CPUs, 96 GiB, 24 h. Full index rebuild: 4 CPUs, 128 GiB, 72 h.
     scratch: 20gb
-    walltime: '24:00:00'
     multijob: brno
   checkpoint:
     ncpus: 4

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from coinjoin_pipeline.run_ids import validate_run_id
 from coinjoin_pipeline.storage.s3 import validate_artifact_uri
-from .pbs.defaults import MAINNET_SYNC_RESOURCES, PBSResources
+from .pbs.defaults import DEFAULT_RESOURCES, MAINNET_SYNC_RESOURCES, PBSResources
 from .pbs.validation import PBSError, require_safe_image, require_safe_pbs_resources
 from .pbs_settings import stage_pbs_resources
 
@@ -157,4 +158,8 @@ def _working_directory_errors(config: Experiment) -> list[str]:
 
 
 def resources(config: Experiment, stage: str) -> PBSResources:
-    return stage_pbs_resources(config, stage, default=MAINNET_SYNC_RESOURCES[stage])
+    default = MAINNET_SYNC_RESOURCES[stage]
+    if stage == "blocksci" and "index" in config.mainnet.rebuild:
+        # A full parse reads the restored blocks on multijob storage, so it needs no local archive copy.
+        default = replace(DEFAULT_RESOURCES["blocksci_parse"], scratch=default.scratch)
+    return stage_pbs_resources(config, stage, default=default)

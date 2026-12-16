@@ -107,9 +107,11 @@ rename after successive waits of 1, 2, 4, 8 and 16 seconds without downloading t
 again. Other rename errors fail immediately. The multijob must have room for the files and Core's undo
 data (a sixth more). Before the first file it writes `<root>/core-reindex.json`.
 
-With that marker the `mainnet-reindex` job (8 CPU, 32 GB, 48 h; `pbs.reindex`) runs Core
-offline with `-reindex -stopafterblockimport` and three quarters of its memory as
-`-dbcache`: Core rebuilds its block index, chainstate and undo data from the files and exits
+With that marker the `mainnet-reindex` job (8 CPU, 48 GiB, 48 h, `pbs.reindex`) runs Core
+offline with `-reindex -stopafterblockimport`. The worker sets `-dbcache` to three quarters
+of the job's memory, with a 450 MiB minimum and a 16 GiB maximum. The default 48 GiB job
+therefore uses `-dbcache=16384`. The producer's `mainnet.dbcache_mb` is independent.
+Core rebuilds its block index, chainstate and undo data from the files and exits
 by itself. The job then starts Core offline once more, checks that the chain holds the last
 generation's block (the height and hash of `current-ready.json`, else of the Core
 checkpoint), removes the marker and reports the duration, CPU time and memory in
@@ -143,9 +145,12 @@ archived blocks:
 
 A whole-chain rebuild needs more than an incremental synchronization: the archive (570 GB
 packed, 790 GB unpacked) took 45–62 min with 4 CPUs, BlockSci parsed the chain from scratch
-in 28.6 h with 4 CPUs and 128 GiB (96 GiB died at the end). The Lab therefore raises the
-restore job to 8 CPUs, the reindex job to 8 CPUs, 32 GiB and 48 h, the producer to 32 GiB and
-96 h for Dumplings and the BlockSci job to 4 CPUs, 160 GiB and 72 h for the index. The
+in 28.6 h with 4 CPUs and 128 GiB (96 GiB died at the end). When `mainnet.rebuild`
+includes `index`, the pipeline defaults to 4 CPUs, 128 GiB and 72 h for BlockSci.
+Incremental updates use 2 CPUs, 96 GiB and 24 h. Explicit YAML settings override
+these defaults. The Lab enforces the full parse budget as a minimum for index rebuilds.
+It allows Core reindexing at 32 GiB or more, defaulting to 48 GiB. It also raises the
+restore job to 8 CPUs and the producer to 32 GiB and 96 h for Dumplings. The
 multijob holds about 920 GB more (blocks and undo data) until the checkpoint prunes again.
 
 ### Memory of every job

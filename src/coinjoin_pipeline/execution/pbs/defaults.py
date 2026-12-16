@@ -35,7 +35,7 @@ DEFAULT_RESOURCES = {
     "unified_report": PBSResources(2, "8gb", "10gb", "01:00:00"),
     # A whole mainnet index parsed from the archive (28.6 h, at least 128 GiB); the blocks are
     # unpacked on scratch and the index goes to the multijob.
-    "blocksci_parse": PBSResources(4, "160gb", "900gb", "72:00:00"),
+    "blocksci_parse": PBSResources(4, "128gb", "900gb", "72:00:00"),
     # The whole chain in Core on scratch (790 GB of blocks, undo data, chainstate): its reindex,
     # then one Dumplings scan per version at once. Neither was measured on mainnet from block 0.
     "chain_scan": PBSResources(8, "64gb", "1100gb", "168:00:00"),
@@ -48,8 +48,8 @@ MAINNET_SYNC_RESOURCES = {
     # A real restore peaked at 0.5 GB (job 25654654); download and unpack share the CPUs.
     "restore": PBSResources(2, "2gb", "20gb", "12:00:00"),
     # Submitted only with mainnet.rebuild (a reanalysis): Core reindexes the block files the
-    # restore job brought back from the archive, with three quarters of the memory as cache.
-    "reindex": PBSResources(8, "32gb", "20gb", "48:00:00"),
+    # restore job brought back from the archive. The worker caps Core's cache at 16 GiB.
+    "reindex": PBSResources(8, "48gb", "20gb", "48:00:00"),
     # Core and Dumplings share it: job 25654655 exceeded 8 GB with mainnet.dbcache_mb 4096,
     # so the cache stays at 4096 MB and the rest is Dumplings' headroom.
     "producer": PBSResources(2, "16gb", "20gb", "24:00:00"),

@@ -134,4 +134,23 @@ def test_only_a_reanalysis_submits_the_reindex_job(config, monkeypatch):
 
 def test_the_reindex_job_takes_its_own_budget(config):
     script = mainnet_sync.render_sync(config, "reindex")
-    assert "select=1:ncpus=8:mem=32gb" in script and "walltime=48:00:00" in script
+    assert "select=1:ncpus=8:mem=48gb" in script and "walltime=48:00:00" in script
+
+
+@pytest.mark.parametrize("parts", [(), ("dumplings",), ("index",), ("dumplings", "index")])
+def test_only_a_full_index_parse_uses_the_larger_blocksci_budget(config, parts):
+    mainnet = replace(config.experiment.mainnet, rebuild=parts)
+    experiment = replace(config.experiment, mainnet=mainnet)
+    script = mainnet_sync.render_sync(replace(config, experiment=experiment), "blocksci")
+    cpus, memory, hours = (4, 128, 72) if "index" in parts else (2, 96, 24)
+    assert f"select=1:ncpus={cpus}:mem={memory}gb:scratch_ssd=20gb" in script
+    assert f"walltime={hours}:00:00" in script
+
+
+def test_full_index_parse_keeps_an_explicit_memory_setting(config):
+    mainnet = replace(config.experiment.mainnet, rebuild=("index",))
+    pbs = config.experiment.pbs
+    pbs = replace(pbs, blocksci=replace(pbs.blocksci, mem="192gb"))
+    experiment = replace(config.experiment, mainnet=mainnet, pbs=pbs)
+    script = mainnet_sync.render_sync(replace(config, experiment=experiment), "blocksci")
+    assert "select=1:ncpus=4:mem=192gb" in script

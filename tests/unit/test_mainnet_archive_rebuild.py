@@ -97,7 +97,10 @@ def delete_derived_backups(tmp_path):
     shutil.rmtree(tmp_path / "s3/local/index")
 
 
-def test_an_empty_dataset_is_rebuilt_from_the_checkpoint_and_the_block_archive(worker, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("memory", "cache_mib"), [("1gb", 768), ("32gb", 16384), ("48gb", 16384), ("128gb", 16384)])
+def test_an_empty_dataset_is_rebuilt_from_the_checkpoint_and_the_block_archive(
+    worker, tmp_path, monkeypatch, memory, cache_mib
+):
     events = []
     synchronized_and_pruned(worker, tmp_path, monkeypatch, events)
     delete_derived_backups(tmp_path)
@@ -119,17 +122,18 @@ def test_an_empty_dataset_is_rebuilt_from_the_checkpoint_and_the_block_archive(w
     assert worker.reindex_marker.is_file()
     assert not [*worker.root.glob(".restore-*"), *worker.index.glob(".restore-*")]
 
-    # The producer refuses Core before its reindex; the reindex job does it once, offline,
-    # with three quarters of its memory as cache, and the producer then goes online.
+    # The producer refuses Core before its reindex. Only the offline reindex gets the capped cache.
     worker.stage = "producer"
     with pytest.raises(ValueError, match="again as a reanalysis"):
         mainnet_jobs.producer(worker)
     worker.release_dataset()
     events.clear()
+    monkeypatch.setitem(worker.c["pbs_resources"], "mem", memory)
     synchronize(worker, "reindex")
-    assert events[0] == ("reindex", 768) and not worker.reindex_marker.exists()
+    assert events[0] == ("reindex", cache_mib) and not worker.reindex_marker.exists()
+    assert ("offline-core", min(1024, worker.c["dbcache_mb"])) in events
     reindexed = json.loads((worker.run / "reindex.json").read_text())
-    assert (reindexed["action"], reindexed["files"], reindexed["dbcache_mb"]) == ("reindexed", 1, 768)
+    assert (reindexed["action"], reindexed["files"], reindexed["dbcache_mb"]) == ("reindexed", 1, cache_mib)
     events.clear()
     synchronize(worker, "producer")
     assert "online-core" in events and not any(isinstance(event, tuple) and event[0] == "reindex" for event in events)
@@ -251,10 +255,10 @@ def test_reindex_runs_offline_until_core_exits_and_fails_on_an_unclean_exit(work
     monkeypatch.setattr(worker, "container_command", lambda *args, **kwargs: [str(arg) for arg in args])
     monkeypatch.setattr(worker, "launch_core", launch)
     monkeypatch.setattr(worker, "rpc_info", no_rpc)
-    worker.stage = "producer"
+    worker.stage = "reindex"
     with pytest.raises(RuntimeError, match="Core reindex failed"):
-        worker.reindex_core()
-    assert {"-reindex", "-stopafterblockimport", "-networkactive=0", "-prune=1"} <= set(commands[0])
+        worker.reindex_core(mainnet_jobs.REINDEX_DBCACHE_LIMIT_MIB)
+    assert {"-reindex", "-stopafterblockimport", "-networkactive=0", "-prune=1", "-dbcache=16384"} <= set(commands[0])
     assert worker.core is None
 
 

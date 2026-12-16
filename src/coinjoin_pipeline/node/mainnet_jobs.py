@@ -44,6 +44,8 @@ from coinjoin_pipeline.node.s5client import S5Error, stream_sha256
 
 
 BLOCK_FILE = re.compile(r"blk[0-9]{5}\.dat")
+# Reindex job 26528517 hit its 32 GiB cgroup limit with a 24 GiB Core cache.
+REINDEX_DBCACHE_LIMIT_MIB = 16 * 1024
 # The archive is read rarely and packed once, so the level favours size over time.
 PACK_LEVEL = 19
 PACK_RESERVE_SECONDS = 1800  # at most a quarter of the walltime, for short test budgets
@@ -93,8 +95,8 @@ def reindex(worker: Worker) -> None:
         worker.complete({"run_id": worker.run_id, "action": "skipped"})
         return
     restored = read_json(worker.reindex_marker)
-    # Core is the job's only process; the rest of the memory is its cache.
-    dbcache = max(450, memory_mb(worker.c["pbs_resources"]["mem"]) * 3 // 4)
+    budget_mib = memory_mb(worker.c["pbs_resources"]["mem"])
+    dbcache = min(REINDEX_DBCACHE_LIMIT_MIB, max(450, budget_mib * 3 // 4))
     started, cpu = time.monotonic(), sum(os.times()[:4])
     worker.progress("core-reindex", dbcache_mb=dbcache)
     worker.reindex_core(dbcache)
