@@ -9,8 +9,8 @@ from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROB
 
 from .defaults import PBS_ACTIVE_STATES, PBS_QUEUED_STATES, PBS_TERMINAL_STATES
 
-#: How long one qstat or qdel may take before the scheduler counts as unavailable.
-PBS_COMMAND_TIMEOUT_SECONDS = 30
+#: cj-frontend allows 5 s for admission and 40 s for qstat. Include 5 s for process overhead.
+QSTAT_TIMEOUT_SECONDS = 50
 #: The state of a job qstat no longer knows: it finished or was purged.
 LEFT_SCHEDULER = "MISSING"
 
@@ -59,7 +59,9 @@ def parse_qstat(payload: str) -> dict[str, str]:
 
 def job_details(job_id: str) -> dict[str, str] | None:
     """Return fields, None for an explicitly missing job, or raise on transport errors."""
-    errors = []
+    # A second query only helps when the server does not support history.
+    # In particular, do not double a timeout, local overload or transport error.
+    detail = ""
     for command in (["qstat", "-x", "-f", job_id], ["qstat", "-f", job_id]):
         try:
             result = subprocess.run(
@@ -68,16 +70,16 @@ def job_details(job_id: str) -> dict[str, str] | None:
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=PBS_COMMAND_TIMEOUT_SECONDS,
+                timeout=QSTAT_TIMEOUT_SECONDS,
             )
-        except subprocess.TimeoutExpired:
-            errors.append(f"{' '.join(command)} timed out after {PBS_COMMAND_TIMEOUT_SECONDS} s")
-            continue
+        except subprocess.TimeoutExpired as error:
+            raise PBSQueryError(f"{' '.join(command)} timed out after {QSTAT_TIMEOUT_SECONDS} s") from error
         if result.returncode == 0:
             return parse_qstat(result.stdout)
         detail = (result.stderr or result.stdout or "").strip()
         if job_left_scheduler(detail):
             return None
-        errors.append(detail)
-    detail = next((error for error in errors if error), "scheduler query failed")
-    raise PBSQueryError(f"cannot inspect PBS job {job_id}: {detail}")
+        if not re.search(r"not configured to maintain job history|history (?:is )?(?:disabled|not enabled)"
+                         r"|(?:invalid|illegal|unknown|unrecognized) option.*\bx\b", detail, re.I):
+            break
+    raise PBSQueryError(f"cannot inspect PBS job {job_id}: {detail or 'scheduler query failed'}")

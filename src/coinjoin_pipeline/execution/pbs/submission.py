@@ -16,7 +16,6 @@ from coinjoin_pipeline.execution.probes import PROBE_UNKNOWN
 
 from .status import (
     LEFT_SCHEDULER,
-    PBS_COMMAND_TIMEOUT_SECONDS,
     PBSQueryError,
     job_details,
     job_left_scheduler,
@@ -28,6 +27,7 @@ from .validation import (
     require_safe_pbs_token,
 )
 
+QDEL_TIMEOUT_SECONDS = 30
 # Longer than qstat/qdel: MetaCentrum's qsub can take a while when the server is busy.
 QSUB_TIMEOUT_SECONDS = 120
 
@@ -154,10 +154,10 @@ def qdel_error(job_id: str) -> str | None:
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=PBS_COMMAND_TIMEOUT_SECONDS,
+            timeout=QDEL_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
-        return f"qdel {job_id} timed out after {PBS_COMMAND_TIMEOUT_SECONDS} s"
+        return f"qdel {job_id} timed out after {QDEL_TIMEOUT_SECONDS} s"
     if result.returncode != 0:
         stderr = (result.stderr or "").strip()
         if job_left_scheduler(stderr):

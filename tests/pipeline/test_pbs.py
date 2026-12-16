@@ -103,6 +103,31 @@ class PBSJobProbeTest(unittest.TestCase):
             self.assertEqual(qstat_job_state("7.server"), "MISSING")
         self.assertEqual(run.call_args_list[1].args[0], ["qstat", "-f", "7.server"])
 
+    def test_query_errors_do_not_start_a_second_connection(self):
+        for error in (
+            subprocess.TimeoutExpired(["qstat"], 50),
+            "qstat: local PBS client busy after 5 s, no connection opened",
+            "qstat: cannot connect to server",
+            "qstat: PBS request deferred before connecting: high io pressure",
+            "GSSAPI authentication failed",
+        ):
+            with self.subTest(error=error), mock.patch("subprocess.run") as run:
+                if isinstance(error, str):
+                    run.return_value = subprocess.CompletedProcess(["qstat"], 1, stdout="", stderr=error)
+                else:
+                    run.side_effect = error
+                self.assertIsNone(qstat_job_state("7.server"))
+                run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs["timeout"], 50)
+
+    def test_listing_allows_the_same_queue_and_communication_time_as_details(self):
+        from coinjoin_pipeline.run_records import scheduler_states
+
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("qstat", 50)) as run:
+            self.assertIsNone(scheduler_states("user"))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["timeout"], 50)
+
     def test_status_keeps_an_undocumented_state_in_the_queue(self):
         from coinjoin_pipeline.run_records import FINISHED, QUEUED, RUNNING, observe_run
 

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .execution.kubernetes import RUN_ID_LABEL, EMULATION_APP_LABEL, kubectl
-from .execution.pbs.status import LEFT_SCHEDULER, PBS_COMMAND_TIMEOUT_SECONDS, job_phase
+from .execution.pbs.status import LEFT_SCHEDULER, QSTAT_TIMEOUT_SECONDS, job_phase
 from .execution.pbs.submission import persist_pbs_job_id, recorded_pbs_job_ids
 from .execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL, PROBE_UNKNOWN
 from .execution.pbs.validation import PBSError, require_safe_pbs_token
@@ -155,7 +155,7 @@ def scheduler_states(user: str | None = None) -> dict[str, str] | None:
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=PBS_COMMAND_TIMEOUT_SECONDS,
+            timeout=QSTAT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

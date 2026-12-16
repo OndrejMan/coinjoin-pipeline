@@ -399,8 +399,12 @@ for every client:
 - A non-zero `qstat` exit only counts as job death when stderr explicitly says
   the job is unknown/finished; any other failure (PBS server restart, network
   hiccup) is inconclusive and polling continues.
-- `qstat` and `qdel` get 30 s (`PBS_COMMAND_TIMEOUT_SECONDS`); a hung command is
-  inconclusive like any other failure. Every client (marker waits, `status`,
+- The pipeline allows `qstat` 50 s (`QSTAT_TIMEOUT_SECONDS`). In `cj-frontend`,
+  up to 5 s are for the read lock, 40 s for communication and 5 s for process
+  overhead. The `qdel` limit remains 30 s (`QDEL_TIMEOUT_SECONDS`). A timeout, connection
+  failure or authentication error leaves the result unknown. Only an explicit
+  rejection of job history or the `-x` option warrants another query without
+  history. Every client (marker waits, `status`,
   `watch`, overlap checks) maps a qstat state to queued, running or terminal through
   `pbs/status.job_phase`; only what an undocumented state means is left to each.
 - A job can be reported finished (`F`) a moment before its `done` marker is
