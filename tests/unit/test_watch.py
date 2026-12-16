@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import queue
+import signal
+import subprocess
+import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 
+from coinjoin_pipeline import watch
 from coinjoin_pipeline.execution.pbs.status import parse_qstat as _parse_qstat
 from coinjoin_pipeline.run_records import StageState
 from coinjoin_pipeline.watch import (
@@ -47,6 +52,57 @@ def test_default_namespace_matches_pipeline_default() -> None:
     args = build_parser().parse_args(["--run-id", "run-1"])
 
     assert args.namespace == "coinjoin"
+
+
+def test_watch_deadline_includes_pod_discovery_and_reaps_a_silent_reader(tmp_path: Path, capsys) -> None:
+    assert watch.LIVE_WATCH_SECONDS == 120
+    before = signal.getsignal(signal.SIGALRM)
+    real_popen = subprocess.Popen
+    children = []
+
+    def launch(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        children.append(process)
+        return process
+
+    def discover(*_args):
+        time.sleep(0.1)
+        return "mock", {"controller": [sys.executable, "-c", "import time; time.sleep(5)"]}
+
+    with (
+        mock.patch.object(watch, "LIVE_WATCH_SECONDS", 0.3),
+        mock.patch.object(watch, "_kubernetes_sources", side_effect=discover),
+        mock.patch.object(watch.subprocess, "Popen", side_effect=launch),
+    ):
+        assert main(["--run-id", "r1", "--save", str(tmp_path / "log")]) == 0
+    assert "Two-minute limit" in capsys.readouterr().out
+    assert len(children) == 1 and children[0].poll() is not None
+    assert signal.getsignal(signal.SIGALRM) == before
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
+
+
+def test_watch_can_time_out_before_pod_discovery_finishes(capsys) -> None:
+    with (
+        mock.patch.object(watch, "LIVE_WATCH_SECONDS", 0.05),
+        mock.patch.object(watch, "_kubernetes_sources", side_effect=lambda *_: time.sleep(2)),
+        mock.patch.object(watch, "stream_sources") as stream,
+    ):
+        assert main(["--run-id", "r1"]) == 0
+    stream.assert_not_called()
+    assert "Two-minute limit" in capsys.readouterr().out
+
+
+def test_watch_limits_remote_polling() -> None:
+    assert watch.CONDUCTOR_LOG_POLL_SECONDS == 60
+    assert watch.PBS_STATUS_POLL_SECONDS == 60
+    missing = subprocess.CompletedProcess([], 0, '{"items":[]}', "")
+    found = subprocess.CompletedProcess([], 0, '{"items":[{"metadata":{"name":"pod"}}]}', "")
+    with (
+        mock.patch.object(watch.subprocess, "run", side_effect=[missing, found]),
+        mock.patch.object(watch.time, "sleep") as pause,
+    ):
+        assert watch._discover_pod(["kubectl"], "selector", wait_seconds=120, description="test") == "pod"
+    pause.assert_called_once_with(10)
 
 
 def test_kubernetes_log_command_supports_follow_and_timestamps() -> None:
@@ -423,10 +479,6 @@ def test_pbs_reader_drains_final_component_lines_after_job_finishes(tmp_path: Pa
 
 def _conductor_lines(uploads: list[str], markers: list[str | None], *, follow: bool = True) -> list[str | None]:
     """Run the conductor-log reader over successive states of the log in S3 and of the job's marker."""
-    import subprocess
-
-    from coinjoin_pipeline import watch
-
     states = iter(uploads)
     messages: queue.Queue[tuple[str, str | None]] = queue.Queue()
     stop = threading.Event()
@@ -460,7 +512,6 @@ def test_conductor_log_without_follow_prints_what_is_there() -> None:
 
 
 def test_conductor_log_that_s3_cannot_serve_ends_the_source_with_the_reason() -> None:
-    from coinjoin_pipeline import watch
     from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
     messages: queue.Queue[tuple[str, str | None]] = queue.Queue()

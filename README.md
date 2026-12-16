@@ -32,7 +32,8 @@ cjp run examples/metacentrum-regtest-s3.yaml --dry-run
 cjp run examples/metacentrum-regtest-s3.yaml
 cjp run examples/metacentrum-regtest-s3.yaml --set min_input_count=15
 
-# CI-style live output for a Kubernetes run.
+# Live output for up to two minutes per invocation, including discovery.
+# Repeat watch to continue viewing. The run continues when the viewer closes.
 RUN_ID='<run-id>'
 coinjoin-pipeline watch --run-id "$RUN_ID"
 # Multiplex controller, uploader, selected engine service, and a frontend log.

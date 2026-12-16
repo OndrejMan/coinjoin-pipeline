@@ -6,6 +6,7 @@ import argparse
 import json
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -41,11 +42,13 @@ from .storage.s3 import (
 )
 
 DEFAULT_WAIT_SECONDS = 120
+LIVE_WATCH_SECONDS = 120
+POD_DISCOVERY_POLL_SECONDS = 10
 #: Discovery already obtained the job state. Local log reads need no scheduler call.
 PBS_STATUS_POLL_SECONDS = 60
 PBS_LOG_POLL_SECONDS = 2
-#: The driving job uploads its log every 30 s; asking more often shows nothing sooner.
-CONDUCTOR_LOG_POLL_SECONDS = 15
+#: Explicit live viewing also picks up the immediate uploads on retry and exit.
+CONDUCTOR_LOG_POLL_SECONDS = 60
 #: A source whose lines come from a thread of this process, not from a command.
 Reader = Callable[[str, "queue.Queue[tuple[str, str | None]]", threading.Event], None]
 ALL_COMPONENTS = {"controller", "uploader", "engine"}
@@ -88,7 +91,7 @@ class PbsJob:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="coinjoin-pipeline watch",
-        description="Discover Kubernetes/PBS sources and stream CI-style prefixed logs.",
+        description="Discover Kubernetes/PBS sources and stream logs for up to two minutes, including discovery.",
     )
     parser.add_argument(
         "--run-id",
@@ -185,7 +188,7 @@ def _discover_pod(kubectl: list[str], selector: str, *, wait_seconds: int, descr
         last_error = (result.stderr or result.stdout or "no matching pod").strip()
         if time.monotonic() >= deadline:
             raise RuntimeError(f"Timed out waiting for {description}: {last_error}")
-        time.sleep(2)
+        time.sleep(min(POD_DISCOVERY_POLL_SECONDS, max(0, deadline - time.monotonic())))
 
 
 def _discover_engine(kubectl: list[str], outer_pod: str) -> str:
@@ -563,6 +566,14 @@ def _pbs_sources(
     return pbs_jobs
 
 
+class _WatchExpired(Exception):
+    """The viewer's time is up, independently of the remote job's state."""
+
+
+def _expire_watch(_signum: int, _frame: object) -> None:
+    raise _WatchExpired
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -572,6 +583,23 @@ def main(
     if args.tail < 0 or args.wait_seconds < 0:
         return fail("--tail and --wait-seconds must be non-negative")
 
+    if args.no_follow:
+        return _watch(args, runs_root)
+    # One deadline from discovery through the last line. It also interrupts a
+    # blocking kubectl or a silent messages.get(), unwinding stream_sources' cleanup.
+    previous = signal.signal(signal.SIGALRM, _expire_watch)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, LIVE_WATCH_SECONDS)
+        return _watch(args, runs_root)
+    except _WatchExpired:
+        print("[watch] Two-minute limit reached. Run watch again to continue viewing.", flush=True)
+        return EXIT_OK
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _watch(args: argparse.Namespace, runs_root: Path | None) -> int:
     watch_kubernetes = not args.pbs_only
     watch_pbs = args.pbs or args.pbs_only or bool(args.pbs_job)
     components = ALL_COMPONENTS if args.all else {item.strip() for item in args.components.split(",") if item.strip()}
