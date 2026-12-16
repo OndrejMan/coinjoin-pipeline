@@ -92,6 +92,7 @@ def test_every_script_is_self_contained_and_syntactically_valid(config):
         assert "def scanner_complete" in script
         settings = json.loads(embedded_file(script, "settings.json"))
         assert settings["index_lock"] == locks[stage]
+        assert settings["poll_seconds"] == 300
         assert "rm -rf" not in script
         assert script.rstrip().endswith(f'"$WORK/settings.json" {stage}')
         assert "clean_scratch" not in script
@@ -488,6 +489,19 @@ def worker(config, tmp_path, monkeypatch):
     work = tmp_path / "work"
     work.mkdir()
     return Worker(settings, work)
+
+
+def test_default_process_checks_publish_progress_every_five_minutes(config, worker, monkeypatch):
+    worker.stage = "producer"
+    worker.c["poll_seconds"] = config.experiment.mainnet.poll_seconds
+    uploads = []
+    monkeypatch.setattr(mainnet_worker, "poll_delay", lambda interval: interval + 30)
+    monkeypatch.setattr(mainnet_worker.time, "monotonic", lambda: now)
+    monkeypatch.setattr(worker, "publish_json", lambda uri, value: uploads.append(now))
+
+    for now in (0, 299, 300, 600):
+        worker.progress("core-sync")
+    assert uploads == [0, 300, 600]
 
 
 @pytest.mark.parametrize("terminal", ["done", "failed"])

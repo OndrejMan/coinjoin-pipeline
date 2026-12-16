@@ -261,7 +261,11 @@ class Worker:
         now = time.monotonic()
         if phase_changed or state != "running" or now >= self._next_progress_upload:
             self.publish_json(f"{self.remote}/{self.stage}.json", value)
-            self._next_progress_upload = now + poll_delay(PROGRESS_UPLOAD_SECONDS)
+            # A positive offset would skip the five-minute poll and leave S3 stale for ten minutes.
+            delay = PROGRESS_UPLOAD_SECONDS
+            if self.c["poll_seconds"] < delay:
+                delay = poll_delay(delay)
+            self._next_progress_upload = now + delay
         print(json.dumps(value), flush=True)
 
     def owns_dataset(self) -> bool:

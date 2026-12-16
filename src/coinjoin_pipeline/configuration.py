@@ -298,7 +298,7 @@ class MainnetSyncConfiguration(ConfigurationModel):
     dumplings_image: str = option("ghcr.io/ondrejman/dumplings:latest")
     dbcache_mb: int = option(4096, minimum=1)
     reorg_reserve: int = option(2016, minimum=288)
-    poll_seconds: int = option(30, minimum=1)
+    poll_seconds: int = option(300, minimum=1)
     # Empty the working dataset after the last job; the next restore job refills it from S3.
     clear_after_sync: bool = option(False)
     # Run ID of a Dumplings baseline that brings the CoinJoin Explorer data up to this
