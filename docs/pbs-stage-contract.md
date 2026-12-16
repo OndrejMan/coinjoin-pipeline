@@ -399,8 +399,8 @@ for every client:
 - A non-zero `qstat` exit only counts as job death when stderr explicitly says
   the job is unknown/finished; any other failure (PBS server restart, network
   hiccup) is inconclusive and polling continues.
-- The pipeline allows `qstat` 50 s (`QSTAT_TIMEOUT_SECONDS`). In `cj-frontend`,
-  up to 5 s are for the read lock, 40 s for communication and 5 s for process
+- The pipeline allows `qstat` 20 s (`QSTAT_TIMEOUT_SECONDS`). In `cj-frontend`,
+  up to 5 s are for the read lock, 10 s for communication and 5 s for process
   overhead. The `qdel` limit remains 30 s (`QDEL_TIMEOUT_SECONDS`). A timeout, connection
   failure or authentication error leaves the result unknown. Only an explicit
   rejection of job history or the `-x` option warrants another query without

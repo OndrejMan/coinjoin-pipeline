@@ -9,8 +9,8 @@ from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROB
 
 from .defaults import PBS_ACTIVE_STATES, PBS_QUEUED_STATES, PBS_TERMINAL_STATES
 
-#: cj-frontend allows 5 s for admission and 40 s for qstat. Include 5 s for process overhead.
-QSTAT_TIMEOUT_SECONDS = 50
+#: cj-frontend allows 5 s for admission and 10 s for qstat. Include 5 s for process overhead.
+QSTAT_TIMEOUT_SECONDS = 20
 #: The state of a job qstat no longer knows: it finished or was purged.
 LEFT_SCHEDULER = "MISSING"
 
