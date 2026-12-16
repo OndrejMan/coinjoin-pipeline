@@ -312,6 +312,19 @@ def test_the_wait_lists_services_and_returns_once_nothing_carries_the_run_id(tmp
     sleep.assert_called_once()
 
 
+def test_cleanup_rechecks_back_off_and_respect_the_remaining_time(tmp_path: Path) -> None:
+    busy = subprocess.CompletedProcess([], 0, "pod/old\n", "")
+    with (
+        mock.patch.object(kubernetes.subprocess, "run", side_effect=[busy] * 6 + [OK]),
+        mock.patch.object(kubernetes.time, "monotonic", side_effect=[0, 0, 5, 15, 35, 75, 135]),
+        mock.patch.object(kubernetes.time, "sleep") as pause,
+    ):
+        kubernetes.wait_until_run_id_unused(
+            tmp_path / "kubeconfig", "shared-ns", "run-1", secrets=True, timeout_seconds=142
+        )
+    assert [call.args[0] for call in pause.call_args_list] == [5, 10, 20, 40, 60, 7]
+
+
 def test_the_wait_gives_up_at_its_deadline(tmp_path: Path) -> None:
     busy = subprocess.CompletedProcess([], 0, "pod/btc-node-run-1\n", "")
     with (

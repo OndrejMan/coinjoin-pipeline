@@ -203,6 +203,7 @@ def wait_until_run_id_unused(
     """
     query = _run_id_objects_query(run_id, secrets=secrets, services=True)
     deadline = time.monotonic() + timeout_seconds
+    delay = poll_seconds
     while True:
         try:
             result = kubectl(kubeconfig_path, *query, namespace=namespace)
@@ -213,12 +214,14 @@ def wait_until_run_id_unused(
             return
         if result.returncode and "forbidden" in _output(result).lower():
             raise RuntimeError(f"cannot list the objects of run {run_id} in namespace {namespace}: {_output(result)}")
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             details = ", ".join(left) if result.returncode == 0 else _output(result)
             raise RuntimeError(
                 f"objects of run {run_id} are still in namespace {namespace} after {timeout_seconds:g} s: {details}"
             )
-        time.sleep(poll_seconds)
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 60)
 
 
 def run_labels(run_id: str, owner: str | None = None) -> dict[str, str]:
