@@ -12,9 +12,10 @@ from coinjoin_pipeline.execution.pbs.submission import pbs_job_probe, qdel_pbs_j
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.pbs_settings import pbs_wait_timeout
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL
+from coinjoin_pipeline.node.polling import poll_delay
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access, s3_object_exists, stage_marker_uri
 
-S3_POLL_INTERVAL_SECONDS = 30
+S3_POLL_INTERVAL_SECONDS = 5 * 60
 # A frontend at its per-user task limit (MetaCentrum caps user cgroups at pids.max)
 # briefly cannot spawn s5cmd or kubectl; that says nothing about the remote stage.
 TRANSIENT_SPAWN_ERRNOS = frozenset({errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
@@ -83,6 +84,7 @@ def wait_for_s3_marker(
     terminal_seen = False
     outage_since: float | None = None
     while True:
+        deadline = execution_deadline if execution_deadline is not None else start_deadline
         try:
             failed = s3_object_exists(access, failed_uri)
             done = not failed and s3_object_exists(access, done_uri)
@@ -91,18 +93,22 @@ def wait_for_s3_marker(
         except OSError as error:
             if error.errno not in TRANSIENT_SPAWN_ERRNOS:
                 raise
-            if time.monotonic() >= (execution_deadline if execution_deadline is not None else start_deadline):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise ArtifactTransportError(f"Timed out waiting for S3 stage marker: {stage} ({done_uri})") from error
-            print(f"[WARN] {stage} poll could not run ({error}); retrying in {poll_interval}s", file=sys.stderr)
-            time.sleep(poll_interval)
+            delay = min(poll_delay(poll_interval), remaining)
+            print(f"[WARN] {stage} poll could not run ({error}); retrying in {delay:g}s", file=sys.stderr)
+            time.sleep(delay)
             continue
         except ArtifactTransportError as error:
             now = time.monotonic()
             outage_since = now if outage_since is None else outage_since
-            if now - outage_since >= S3_OUTAGE_TOLERANCE_SECONDS:
+            remaining = S3_OUTAGE_TOLERANCE_SECONDS - (now - outage_since)
+            if remaining <= 0:
                 raise
-            print(f"[WARN] {stage}: S3 did not answer ({error}); retrying in {poll_interval}s", file=sys.stderr)
-            time.sleep(poll_interval)
+            delay = min(poll_delay(poll_interval), remaining)
+            print(f"[WARN] {stage}: S3 did not answer ({error}); retrying in {delay:g}s", file=sys.stderr)
+            time.sleep(delay)
             continue
         outage_since = None
         if failed:
@@ -111,13 +117,12 @@ def wait_for_s3_marker(
             return
         now = time.monotonic()
         if probe_state == PROBE_RUNNING and execution_deadline is None:
-            execution_deadline = now + timeout_seconds
-        deadline = execution_deadline if execution_deadline is not None else start_deadline
+            deadline = execution_deadline = now + timeout_seconds
         if now >= deadline:
             if execution_deadline is not None or probe_state != PROBE_QUEUED or start_timeout_seconds is not None:
                 raise ArtifactTransportError(f"Timed out waiting for S3 stage marker: {stage} ({done_uri})")
             # Shared-cluster queue time must not consume the execution budget.
-            start_deadline = now + timeout_seconds
+            deadline = start_deadline = now + timeout_seconds
             print(
                 f"[WARN] {stage} exceeded its {timeout_seconds}s start budget but the job "
                 f"is still queued; extending the start deadline.",
@@ -127,7 +132,7 @@ def wait_for_s3_marker(
             raise ArtifactTransportError(f"S3-compatible stage ended without marker: {stage}")
         if probe_state == PROBE_TERMINAL:
             terminal_seen = True
-        time.sleep(poll_interval)
+        time.sleep(min(poll_delay(poll_interval), deadline - now))
 
 
 def wait_for_pbs_stage(*, stage: str, job_id: str, run_prefix: str, access: S3Access, walltime: str) -> None:

@@ -413,7 +413,7 @@ run prefix. Before the first Job and every retry, the conductor checks the
 namespace quota for the whole scenario, including wallets that start later.
 In namespaces with Service or NodePort quotas the conductor also lists
 Services to check those limits. It needs `list services` in that namespace.
-Each `--drive` allows up to 10 quota rechecks, 30 seconds apart, shared
+Each `--drive` allows up to 10 quota rechecks, 270–330 seconds apart, shared
 across capacity checks, submission refusals and startup quota denials.
 The conductor stops sooner if another wait or submission would leave too
 little PBS walltime for Job startup, emulation and cleanup. Waiting does

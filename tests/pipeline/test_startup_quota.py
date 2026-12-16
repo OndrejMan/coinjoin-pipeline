@@ -42,7 +42,8 @@ def test_permanent_shortage_stops_after_ten_rechecks(tmp_path):
     run = Run()
     with mock.patch.object(gate.time, "sleep") as pause, pytest.raises(RunFailedError, match="exhausted 10 quota rechecks"):
         run.drive(config(tmp_path), cluster=cluster)
-    assert pause.call_args_list == [mock.call(30)] * 10
+    assert pause.call_count == 10
+    assert all(270 <= call.args[0] <= 330 for call in pause.call_args_list)
     assert cluster.calls.count(("get", "resourcequotas")) == 11
     assert not run.started and cluster.gate is None
 
@@ -85,12 +86,14 @@ def test_slow_recheck_cannot_launch_when_the_time_reserve_is_gone(tmp_path, monk
     reserve = (
         gate.EMULATION_JOB_START_TIMEOUT_SECONDS + settings.experiment.emulation_timeout + gate.RUN_RESOURCES_GONE_TIMEOUT_SECONDS
     )
-    monkeypatch.setenv("COINJOIN_CONDUCTOR_DEADLINE", str(1000 + reserve + 31))
+    monkeypatch.setattr(gate, "poll_delay", lambda _: 330)
+    monkeypatch.setenv("COINJOIN_CONDUCTOR_DEADLINE", str(1000 + reserve + 331))
     clock = mock.Mock(return_value=1000)
     monkeypatch.setattr(gate.time, "time", clock)
 
-    def clear(_seconds):
-        clock.return_value += 32
+    def clear(seconds):
+        assert seconds == 330
+        clock.return_value += seconds + 2
         cluster.quotas = [limit()]
 
     with mock.patch.object(gate.time, "sleep", side_effect=clear), pytest.raises(RunFailedError, match="PBS walltime"):

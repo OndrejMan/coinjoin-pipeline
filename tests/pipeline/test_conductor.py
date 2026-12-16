@@ -141,6 +141,7 @@ def test_the_script_names_the_queue_the_run_and_the_launchers_source(tmp_path: P
     assert "export COINJOIN_PIPELINE_SOURCE='" + json.dumps(SOURCE, sort_keys=True) + "'\n" in text
     assert "export COINJOIN_LAUNCH_ID=0a1b2c\n" in text
     assert "DRIVE_RETRIES=0\n" in text
+    assert 'sleep "$((300 + RANDOM % 61 - 30))" &' in text
     assert "run experiment.yaml --drive" in text
     assert subprocess.run(["bash", "-n"], input=text, text=True, check=False).returncode == 0
     assert "#PBS -q" not in script(tmp_path, queue=None)
@@ -571,12 +572,14 @@ def run_job(
             f'export PATH="{tmp_path}/modules/$2/bin:$PATH" LOADEDMODULES="${{LOADEDMODULES:+$LOADEDMODULES:}}$2"; }}'
         ),
     }
-    process = subprocess.Popen(["bash", str(job)], env=environment, start_new_session=True)
+    # A timer left running after the final upload would keep this pipe open for five minutes.
+    process = subprocess.Popen(["bash", str(job)], env=environment, start_new_session=True, stdout=subprocess.PIPE)
     if terminate_after is not None:
         time.sleep(terminate_after)
         # PBS signals the whole job, the shell and the pipeline alike.
         os.killpg(process.pid, signal.SIGTERM)
-    return process.wait(timeout=60), remote
+    process.communicate(timeout=60)
+    return process.returncode, remote
 
 
 def test_walltime_deadline_starts_on_the_node_and_survives_drive_retries(tmp_path: Path) -> None:

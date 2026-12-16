@@ -5,7 +5,8 @@
 # --drive, with the node's own Python, s5cmd and qsub after loading CONDUCTOR_MODULES for
 # what the node lacks (MetaCentrum's oven: kubectl). The site names its modules without a
 # version, so a job takes the newest one installed; tools-<job>.json in S3 records which. Its
-# log goes to S3 every 30 s, after the log of the jobs that drove the run before it. A terminal marker is written only when the pipeline itself
+# log goes to S3 every five minutes (±30 s) and at exit, continuing the previous conductor's log.
+# A terminal marker is written only when the pipeline itself
 # ended: a job that was cancelled, hit its walltime or lost its node leaves none, so the
 # run stays resumable with --resume-run.
 #
@@ -37,6 +38,18 @@ upload_log() {
   s5 cp "$LOG" "$CONDUCTOR_PREFIX/log" >/dev/null 2>&1
 }
 
+# Interrupt the timer on exit and let any in-flight upload finish before the final copy.
+upload_periodically() {
+  local timer
+  while true; do
+    sleep "$((300 + RANDOM % 61 - 30))" &
+    timer=$!
+    trap 'kill "$timer" 2>/dev/null; exit 0' TERM
+    wait "$timer" || return
+    trap 'exit 0' TERM
+    upload_log
+  done
+}
 
 load_modules() {
   # The site's environment modules (pbs.conductor.modules), MetaCentrum's kubectl among them. A
@@ -92,7 +105,7 @@ drive() {
 
 KILLED=0
 trap 'KILLED=1' TERM INT
-(while sleep 30; do upload_log; done) &
+upload_periodically &
 UPLOADER=$!
 
 load_modules >>"$LOG" 2>&1
@@ -115,6 +128,7 @@ while [ "$code" -eq "$RETRYABLE_EXIT" ] && [ "$KILLED" = 0 ] && [ "$DRIVE_ATTEMP
   code=$?
 done
 kill "$UPLOADER" 2>/dev/null
+wait "$UPLOADER" 2>/dev/null || true
 
 if [ "$KILLED" = 1 ]; then
   echo "[conductor] Terminated before the run ended; continue it with --resume-run" >>"$LOG"

@@ -138,7 +138,8 @@ def test_temporary_service_shortage_waits_with_a_lab_plan(tmp_path, resource, ha
 
     with mock.patch.object(gate.time, "sleep", side_effect=clear) as wait:
         run.drive(settings, cluster=cluster)
-    wait.assert_called_once_with(30)
+    wait.assert_called_once()
+    assert 270 <= wait.call_args.args[0] <= 330
     assert run.started == [1] and cluster.calls.count(("get", "services")) == 2
 
 
@@ -199,6 +200,8 @@ def test_waits_with_no_new_attempt_until_the_entire_scenario_fits(tmp_path, monk
     # First even the node cannot fit. Then the base fits but the wallets cannot.
     # The third observation is sufficient for the entire peak and the margin.
     polls = iter(["51", "49.55"])
+    delays = iter([270, 330])
+    monkeypatch.setattr(gate, "poll_delay", lambda _: next(delays))
 
     def advance(seconds):
         assert seconds > 0 and run.prepared == [1] and run.started == []
@@ -212,7 +215,8 @@ def test_waits_with_no_new_attempt_until_the_entire_scenario_fits(tmp_path, monk
     assert cluster.gate["data"]["until"] == "0"
     text = capsys.readouterr().out
     assert text.count("Starting emulation attempt 2") == 1
-    assert text.count("waiting 30s") == 2 and "used=69970" in text and "need=18450" in text
+    assert "waiting 270s" in text and "waiting 330s" in text
+    assert "used=69970" in text and "need=18450" in text
 
 
 def test_every_attempt_takes_a_fresh_snapshot_and_keeps_the_plan(tmp_path):

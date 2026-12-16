@@ -250,8 +250,9 @@ to `.pipeline/conductor/tools-<PBS job>.json`. Nothing is downloaded and no imag
 node without `kubectl` on `PATH` after its modules fails the run's preflight, which names
 it. `--drive` brings the
 run from whatever its records say to its report: steps 3 to 6 for a new run. The job
-uploads its log to `.pipeline/conductor/log` every 30 s, continuing the log of the
-conductors before it, and writes `.pipeline/conductor/done` or `failed` only when the
+continues the log of previous conductors at `.pipeline/conductor/log`. It uploads
+the log about every five minutes (±30 seconds), before a retry and on exit. It writes
+`.pipeline/conductor/done` or `failed` only when the
 pipeline itself ended. A conductor that PBS cancelled, that hit its walltime or lost its
 node leaves no marker, so the run stays resumable. `--drive` exits with 75 when S3,
 Kubernetes or PBS failed the run rather than the run itself (a stage's `failed` marker, or an
@@ -308,8 +309,10 @@ request the queue never grants. A quota that is full for now stays retryable.
    The Job has no retries, a deadline of scheduling timeout + emulation timeout +
    60 s, and is removed an hour after it ends.
 4. **Wait for the upload** (`emulation_drive.drive_emulation`,
-   `wait_for_emulation_upload`). The conductor polls the two markers every 30 s and
-   probes the Job with `kubectl` (`kubernetes_job_probe`). On a failure it prints the
+   `wait_for_emulation_upload`). The conductor checks the two markers immediately,
+   then about every five minutes. Each wait varies randomly by up to 30 seconds
+   to spread requests across runs. While both markers are absent, it probes the Job with
+   `kubectl` (`kubernetes_job_probe`). On a failure it prints the
    collected Kubernetes diagnostics and deletes the Job. With `emulation_retries` it then
    clears the run's Kubernetes objects, moves the attempt's artifacts to
    `.pipeline/attempts/<n>/` and waits for capacity before starting the next
@@ -331,7 +334,8 @@ request the queue never grants. A quota that is full for now stays retryable.
    A submission error rolls back only newly submitted jobs and names those it
    could not cancel.
 6. **Wait for the stages** (`wait_for_pbs_graph`), in graph order, each for its
-   `.pbs/<stage>.done` or `.failed` marker with a `qstat` probe. A failed stage
+   `.pbs/<stage>.done` or `.failed` marker with a `qstat` probe. The same
+   five-minute interval applies. A failed stage
    cancels exactly its transitive dependents; independent jobs keep running and
    still upload their results.
 
@@ -389,7 +393,7 @@ Standalone `emulate` has no conductor or retries.
   failure. A crashed process leaves a claim that expires after five minutes.
   The empty coordination object remains for the next submission. It has no
   run labels or credentials. Other launchers can still consume capacity.
-- On a shortage or an inconclusive read, wait 30 seconds and take a new
+- On a shortage or an inconclusive read, wait 270–330 seconds and take a new
   snapshot without holding the claim. The conductor log records the run,
   namespace, attempt, resource totals and decision. CPU is in millicores
   and memory in bytes. Invalid permissions and an impossible peak are setup
@@ -397,8 +401,8 @@ Standalone `emulate` has no conductor or retries.
   waits and rechecks. Waiting uses PBS walltime but does not start the Job
   timeout or consume a retry.
 - Each `--drive` shares 10 additional checks across all attempts, including
-  rejected submissions and startup quota denials. That allows five minutes
-  of sleep in total. Kubernetes calls, startup and cleanup take extra time.
+  rejected submissions and startup quota denials. Ten waits take 45–55 minutes
+  in total. Kubernetes calls, startup and cleanup take extra time.
   The PBS script sets `COINJOIN_CONDUCTOR_DEADLINE` when it starts on the node.
   Before a quota wait and again before resubmission, the conductor reserves
   30 minutes for Job startup, `emulation_timeout` for the emulation and
@@ -426,7 +430,7 @@ publishes `startup-quota-v1:<32 hex digits>` as the body of `.k8s/upload.failed`
 The conductor persists `quota-wait:<n>:<token>` in the attempt receipt before
 cleanup, waits for resources to disappear, and archives the rejected startup
 under `.pipeline/attempts/quota-<token>/`. The top-level `.lab/` directory and
-launch record stay in place. Within those limits it rechecks capacity after 30 seconds for
+launch record stay in place. Within those limits it rechecks capacity after 270–330 seconds for
 attempt n, even with no retries left. An interrupted wait resumes at n. The
 applied replacement restores the numeric receipt. Ordinary failures, missing
 markers, timeouts and DNS errors follow the regular attempt budget.

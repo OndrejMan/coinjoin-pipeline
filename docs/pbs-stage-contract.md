@@ -413,11 +413,12 @@ for every client:
 
 ## S3 marker wait contract (`wait_for_s3_marker`)
 
-A `full-run` is the only frontend-side consumer of the
-markers uploaded to the bucket. It polls these exact keys every 30 s with
-`s5cmd --json ls` (credentials file + profile + endpoint from the CLI, AWS_* env
-vars scrubbed first) and matches the listed key exactly, since `ls` of a key also
-lists every longer key it starts:
+The `full-run` conductor checks for completion immediately. It draws a new
+delay of 270–330 seconds between checks and shortens it at the deadline. The launcher's
+optional wait for the conductor uses the same interval. Both use `s5cmd --json ls`
+with the configured credentials file, profile and endpoint after clearing AWS_*
+environment variables. They require an exact key match because `ls` also returns
+longer keys with the same prefix.
 
 - `<artifact-uri>/<run-id>/.k8s/upload.done` | `.k8s/upload.failed`
   — written by the Kubernetes uploader container.
@@ -493,7 +494,7 @@ Extra rules for the S3 chain:
   same run ID, at most N times. Each attempt gets the whole `emulation_timeout`.
   The conductor checks CPU, memory and pod capacity before every submission.
   Insufficient room, transient read failures and competing submissions wait
-  30 seconds before a fresh check. This wait only uses conductor walltime.
+  270–330 seconds before a fresh check. This wait only uses conductor walltime.
   An explicit quota rejection of the temporary Secret or the Job at submission
   also goes back through this check. Other apply errors propagate. The number of the attempt whose Job was applied is
   kept in `.pipeline/conductor/emulation-attempt`, so a conductor that continues

@@ -18,7 +18,8 @@ from coinjoin_pipeline.execution.kubernetes import (
     kubectl,
     resolve_kubeconfig,
 )
-from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, S3_POLL_INTERVAL_SECONDS, is_setup_error
+from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, is_setup_error
+from coinjoin_pipeline.node.polling import poll_delay
 
 # A single, namespaced compare-and-swap point. It is not owned by an individual Job.
 # The resourceVersion changes on both claim and release, invalidating stale snapshots.
@@ -26,6 +27,7 @@ GATE = "coinjoin-emulation-admission-v1"
 GATE_LABEL = "coinjoin.io/emulation-admission"
 CLAIM_SECONDS = 300
 MAX_QUOTA_RECHECKS = 10
+QUOTA_RECHECK_SECONDS = 5 * 60
 
 
 @dataclass
@@ -50,13 +52,14 @@ class QuotaBudget:
         label = f"[quota] namespace={experiment.kubernetes.namespace} run={experiment.run_id} attempt={attempt}"
         if self.rechecks >= MAX_QUOTA_RECHECKS:
             raise RunFailedError(f"{label} exhausted {self.rechecks} quota rechecks: {reason}")
-        self.check_time(experiment, S3_POLL_INTERVAL_SECONDS)
+        delay = poll_delay(QUOTA_RECHECK_SECONDS)
+        self.check_time(experiment, delay)
         self.rechecks += 1
         print(
-            f"{label} waiting {S3_POLL_INTERVAL_SECONDS}s for quota recheck {self.rechecks}/{MAX_QUOTA_RECHECKS}: {reason}",
+            f"{label} waiting {delay}s for quota recheck {self.rechecks}/{MAX_QUOTA_RECHECKS}: {reason}",
             flush=True,
         )
-        time.sleep(S3_POLL_INTERVAL_SECONDS)
+        time.sleep(delay)
 
 
 class _Wait(RuntimeError):

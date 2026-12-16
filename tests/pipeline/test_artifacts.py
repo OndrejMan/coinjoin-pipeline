@@ -279,6 +279,24 @@ def test_wait_for_s3_marker_returns_on_done() -> None:
     _wait("s3://b/r/.done", "s3://b/r/.failed", lambda access, uri: uri.endswith(".done"))
 
 
+@pytest.mark.parametrize("offset", [-30, 0, 30])
+def test_marker_and_status_checks_wait_five_minutes_then_stop_at_the_deadline(offset: int) -> None:
+    probe = mock.Mock(return_value=PROBE_RUNNING)
+    with (
+        mock.patch("coinjoin_pipeline.node.polling.random.randint", return_value=offset) as jitter,
+        mock.patch.object(markers, "time") as clock,
+        mock.patch.object(markers, "s3_object_exists", return_value=False) as exists,
+        pytest.raises(ArtifactTransportError, match="Timed out"),
+    ):
+        clock.monotonic.side_effect = [0, 0, 300 + offset, 345]
+        wait_for_s3_marker("stage", "done", "failed", ACCESS, timeout_seconds=345, probe=probe)
+
+    assert jitter.call_args_list == [mock.call(-30, 30)] * 2
+    assert clock.sleep.call_args_list == [mock.call(300 + offset), mock.call(45 - offset)]
+    assert exists.call_args_list == [mock.call(ACCESS, "failed"), mock.call(ACCESS, "done")] * 3
+    assert probe.call_count == 3
+
+
 def test_wait_for_s3_marker_raises_on_failed_marker() -> None:
     # The run failed itself; the job driving it must not drive it again.
     with pytest.raises(RunFailedError, match="stage failed"):
