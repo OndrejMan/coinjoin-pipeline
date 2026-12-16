@@ -6,35 +6,41 @@ write_s3_credentials
 sync_run() {
   s5 sync --exclude '*/coinjoin_emulator_data/emulation_logs.zip' "/artifacts/$RUN_ID/" "$ARTIFACT_URI/$RUN_ID/"
 }
-# A deadline, not a countdown of the sleeps: the two kubectl calls per poll take time too.
-# BusyBox sh has no $SECONDS, so the clock comes from date.
+# Read the shared volume frequently. The API is only a fallback for a controller
+# that never starts or dies without publishing a result.
 deadline=$(($(date +%s) + EMULATION_TIMEOUT_SECONDS))
+next_probe=0
 while [ ! -f /artifacts/.controller.done ] && [ ! -f /artifacts/.controller.failed ]; do
-  if [ "$(date +%s)" -ge "$deadline" ]; then
+  now=$(date +%s)
+  if [ "$now" -ge "$deadline" ]; then
     printf 'controller exceeded emulation timeout (%ss)\n' "$EMULATION_TIMEOUT_SECONDS" >&2
     break
   fi
-  terminated_exit="$(kubectl --namespace "$NAMESPACE" get pod "$POD_NAME" \
-    -o 'jsonpath={.status.containerStatuses[?(@.name=="controller")].state.terminated.exitCode}' \
-    2>/dev/null || true)"
-  waiting_reason="$(kubectl --namespace "$NAMESPACE" get pod "$POD_NAME" \
-    -o 'jsonpath={.status.containerStatuses[?(@.name=="controller")].state.waiting.reason}' \
-    2>/dev/null || true)"
-  # The controller can publish its result while kubectl is running.
-  if [ -f /artifacts/.controller.done ] || [ -f /artifacts/.controller.failed ]; then
-    break
-  fi
-  if [ -n "$terminated_exit" ]; then
-    printf 'controller terminated without completion marker (exit %s)\n' "$terminated_exit" >&2
-    break
-  fi
-  case "$waiting_reason" in
-    ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError)
-      printf 'controller failed to start: %s\n' "$waiting_reason" >&2
+  if [ "$now" -ge "$next_probe" ]; then
+    timeout=$((deadline - now))
+    if [ "$timeout" -gt 10 ]; then timeout=10; fi
+    # Terminated and waiting are mutually exclusive. Exit code 0 also requires a marker.
+    state="$(kubectl --namespace "$NAMESPACE" get pod "$POD_NAME" --request-timeout="${timeout}s" \
+      -o 'jsonpath={range .status.containerStatuses[?(@.name=="controller")]}{.state.terminated.exitCode}{.state.waiting.reason}{end}' \
+      2>/dev/null)" || state=
+    # A marker published during the request takes precedence over the observed pod state.
+    if [ -f /artifacts/.controller.done ] || [ -f /artifacts/.controller.failed ]; then
       break
-      ;;
-  esac
-  sleep 2
+    fi
+    case "$state" in
+      [0-9]*)
+        printf 'controller terminated without completion marker (exit %s)\n' "$state" >&2
+        break ;;
+      ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError)
+        printf 'controller failed to start: %s\n' "$state" >&2
+        break ;;
+    esac
+    now=$(date +%s)
+    next_probe=$((now + 300))
+  fi
+  if [ "$now" -lt "$deadline" ]; then
+    if [ $((deadline - now)) -lt 2 ]; then sleep 1; else sleep 2; fi
+  fi
 done
 if [ ! -f /artifacts/.controller.done ] || [ -f /artifacts/.controller.failed ]; then
   # A gated startup refused by ResourceQuota never ran the simulation.

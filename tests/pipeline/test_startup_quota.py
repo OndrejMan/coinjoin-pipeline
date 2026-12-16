@@ -189,7 +189,7 @@ s5() {
     assert proc.stdout.splitlines() == ["sync", "cp", DENIED.strip(), PREFIX + "/.k8s/upload.failed"]
 
 
-@pytest.mark.parametrize("outcome", ["quota", "success", "crash", "timeout", "image"])
+@pytest.mark.parametrize("outcome", ["quota", "success", "crash", "unmarked", "timeout", "image"])
 def test_uploader_rechecks_markers_after_polling_the_controller(tmp_path, outcome):
     script = Path(drive.__file__).with_name("k8s_s3_uploader.sh").read_text()
     harness = """
@@ -198,13 +198,15 @@ write_s3_credentials() { :; }
 s5() { if [ "$1" = cp ]; then echo "$3"; cat "$2"; fi; }
 kubectl() {
     case "$*" in
-        *exitCode*)
+        *exitCode*waiting.reason*)
             case "$OUTCOME" in
                 quota) echo "$TOKEN" > /artifacts/.controller.failed; echo 1 ;;
                 success) echo done > /artifacts/.controller.done; echo 0 ;;
                 crash) echo 1 ;;
+                unmarked) echo 0 ;;
+                image) echo ImagePullBackOff ;;
             esac ;;
-        *) if [ "$OUTCOME" = image ]; then echo ImagePullBackOff; fi ;;
+        *) echo "split request" >&2; return 1 ;;
     esac
 }
 """
@@ -222,3 +224,34 @@ kubectl() {
     assert proc.returncode == (0 if success else 1)
     assert proc.stdout.splitlines() == [PREFIX + "/.k8s/upload." + ("done" if success else "failed"), expected]
     assert (tmp_path / ".controller.failed").exists() == (outcome == "quota")
+
+
+@pytest.mark.parametrize(("finish", "probes"), [(2, [0]), (602, [0, 300, 600])])
+def test_uploader_polls_the_volume_while_the_api_is_unavailable(tmp_path, finish, probes):
+    script = Path(drive.__file__).with_name("k8s_s3_uploader.sh").read_text()
+    harness = """
+set -eu
+clock=0
+date() { echo "$clock"; }
+sleep() {
+    clock=$((clock + $1))
+    if [ "$clock" -ge "$FINISH" ]; then echo done > /artifacts/.controller.done; fi
+}
+write_s3_credentials() { :; }
+kubectl() {
+    echo "$clock" >> /artifacts/probes
+    echo 1
+    return 1
+}
+s5() { echo "$clock $1"; }
+"""
+    proc = subprocess.run(
+        ["sh", "-c", (harness + script).replace("/artifacts", str(tmp_path))],
+        capture_output=True, text=True, timeout=5, check=True,
+        env={
+            "FINISH": str(finish), "NAMESPACE": "test", "POD_NAME": "controller",
+            "ARTIFACT_URI": "s3://bucket/runs", "RUN_ID": "run-1", "EMULATION_TIMEOUT_SECONDS": "900",
+        },
+    )
+    assert proc.stdout.splitlines() == [f"{finish} sync", f"{finish} cp"]
+    assert [int(t) for t in (tmp_path / "probes").read_text().splitlines()] == probes

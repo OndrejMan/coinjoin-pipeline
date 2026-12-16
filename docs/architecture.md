@@ -299,8 +299,11 @@ request the queue never grants. A quota that is full for now stays retryable.
    - `controller` (emulator image) runs `manager.py --driver kubernetes
      --in-cluster`, which creates the engine pods as children of this pod and
      ends by writing `.controller.done` or `.controller.failed`;
-   - `uploader` (uploader image) rechecks the controller markers after polling
-     pod status and never writes to those files. If the controller terminates
+   - `uploader` (uploader image) checks the shared controller markers every two
+     seconds. If neither exists, it reads the pod once at startup and then waits
+     five minutes between API probes, even if a probe fails. Each probe checks
+     both the exit code and the waiting reason in one request. The uploader
+     rechecks the markers after the request and never writes to them. If the controller terminates
      without a marker, cannot start or times out, the uploader reports failure.
      On success it syncs the run directory and writes `.k8s/upload.done` last.
      On failure it writes `.k8s/upload.failed` first,
