@@ -328,8 +328,9 @@ def test_pbs_reader_streams_late_component_logs_without_pbs_stdout(tmp_path: Pat
             stop.is_set.return_value = True
 
     stop.wait.side_effect = advance
-    with mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=job):
+    with mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=job) as query:
         _pbs_reader("pbs:producer", job, messages, stop, tail=2, follow=True)
+    query.assert_not_called()
     lines = [line for _source, line in messages.queue]
     assert lines[2:] == [
         "[core-producer] core 1",
@@ -338,6 +339,36 @@ def test_pbs_reader_streams_late_component_logs_without_pbs_stdout(tmp_path: Pat
         "[dumplings] scanner started",
         None,
     ]
+
+
+def test_pbs_reader_polls_active_job_once_a_minute_while_reading_logs_every_two_seconds(tmp_path: Path) -> None:
+    job = PbsJob("report", StageState.from_qstat("102.server", "Q"), tmp_path / "pbs.out")
+    running = PbsJob("report", StageState.from_qstat("102.server", "R"), job.output_path)
+    messages = queue.Queue()
+    stop = mock.Mock()
+    elapsed = 0
+    queries = []
+
+    def advance(seconds):
+        nonlocal elapsed
+        assert seconds == 2
+        elapsed += seconds
+        if elapsed == 4:
+            job.output_path.write_text("output before state check\n")
+
+    def refresh(stage, job_id):
+        queries.append((elapsed, stage, job_id))
+        return running
+
+    stop.is_set.side_effect = lambda: elapsed > 120
+    stop.wait.side_effect = advance
+    with (
+        mock.patch("coinjoin_pipeline.watch.time.monotonic", side_effect=lambda: elapsed),
+        mock.patch("coinjoin_pipeline.watch._pbs_job_details", side_effect=refresh),
+    ):
+        _pbs_reader("pbs:report", job, messages, stop, tail=20, follow=True)
+    assert queries == [(60, "report", "102.server"), (120, "report", "102.server")]
+    assert [line for _, line in messages.queue][2:] == ["output before state check", "state=R", None]
 
 
 def test_pbs_reader_no_follow_reads_components_and_pbs_with_independent_tails(tmp_path: Path) -> None:
@@ -375,8 +406,12 @@ def test_pbs_reader_drains_final_component_lines_after_job_finishes(tmp_path: Pa
 
     stop.wait.side_effect = advance
     messages = queue.Queue()
-    with mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=finished):
+    with (
+        mock.patch("coinjoin_pipeline.watch.time.monotonic", side_effect=lambda: polls * 60),
+        mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=finished) as query,
+    ):
         _pbs_reader("pbs:blocksci", job, messages, stop, tail=200, follow=True)
+    query.assert_called_once_with("mainnet-blocksci", "102.server")
     lines = [line for _, line in messages.queue]
     assert "[blocksci] parsing" in lines
     assert "[blocksci] finished" in lines

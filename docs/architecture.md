@@ -810,7 +810,10 @@ and reads the run's records.
   with `--artifact-uri`, copies it to `.pipeline/conductor/stop-pods.log`.
 - `watch` follows the controller, uploader and engine pods, the PBS job output and the
   frontend transcript in one stream; `--conductor-log` adds the conductor's log from the run
-  prefix and takes the stage job IDs from there.
+  prefix and takes the stage job IDs from there. Discovery obtains each PBS job's
+  initial state and output path. The reader checks local log files every two seconds
+  and refreshes the state of each unfinished job once a minute. After a terminal
+  state it drains the logs without asking PBS again.
 - `download-report` fetches a finished report; `clean-s3` deletes the artifacts
   of one run or of a whole run root after a confirmation.
 - `full-run --resume-run` is described under [Resume](#resume).

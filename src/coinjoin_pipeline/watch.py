@@ -41,6 +41,9 @@ from .storage.s3 import (
 )
 
 DEFAULT_WAIT_SECONDS = 120
+#: Discovery already obtained the job state. Local log reads need no scheduler call.
+PBS_STATUS_POLL_SECONDS = 60
+PBS_LOG_POLL_SECONDS = 2
 #: The driving job uploads its log every 30 s; asking more often shows nothing sooner.
 CONDUCTOR_LOG_POLL_SECONDS = 15
 #: A source whose lines come from a thread of this process, not from a command.
@@ -290,6 +293,7 @@ def _pbs_reader(
     positions: dict[Path, int] = {}
     announced_wait = False
     terminal_idle_polls = 0
+    next_status = time.monotonic() + PBS_STATUS_POLL_SECONDS
     try:
         while not stop.is_set():
             emitted = False
@@ -310,19 +314,21 @@ def _pbs_reader(
                         messages.put((name, f"[{path.stem}] {line}"))
             if not follow:
                 break
-            try:
-                refreshed = _pbs_job_details(job.stage, job_id).observed
+            if observed.phase != PROBE_TERMINAL and time.monotonic() >= next_status:
+                try:
+                    refreshed = _pbs_job_details(job.stage, job_id).observed
+                except (FileNotFoundError, RuntimeError) as error:
+                    messages.put((name, f"qstat unavailable: {error}"))
+                    break
                 if refreshed.raw_state != observed.raw_state:
                     messages.put((name, f"state={refreshed.raw_state}"))
                 observed = refreshed
-            except (FileNotFoundError, RuntimeError) as error:
-                messages.put((name, f"qstat unavailable: {error}"))
-                break
+                next_status = time.monotonic() + PBS_STATUS_POLL_SECONDS
             terminal = observed.phase == PROBE_TERMINAL
             terminal_idle_polls = 0 if emitted or not terminal else terminal_idle_polls + 1
             if terminal and terminal_idle_polls >= 2:
                 break
-            stop.wait(2)
+            stop.wait(PBS_LOG_POLL_SECONDS)
     finally:
         messages.put((name, None))
 
