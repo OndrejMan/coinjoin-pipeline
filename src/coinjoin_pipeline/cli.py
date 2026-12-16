@@ -268,4 +268,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if os.environ.get("LAB_TRAFFIC_ACTION"):
+        from .lab_traffic import observe_lab_commands
+
+        observe_lab_commands()
     raise SystemExit(main())
