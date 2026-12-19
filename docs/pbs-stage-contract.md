@@ -449,7 +449,12 @@ the frontend waits for them; scenario-lab reads them.
 
 Semantics mirror `wait_for_pbs_marker`: `failed` raises (`RunFailedError`, which the job
 driving a full-run does not retry) and `done` returns. Reads S3 cannot answer are tried
-again for up to 15 minutes in a row before the wait gives up.
+again for up to 15 minutes in a row before the wait gives up. A failed
+read still schedules a check at the start or execution deadline if the
+next regular poll would miss it. If S3 stays unavailable across the execution
+deadline, the first successful listing must show that the exact `done` key
+was written by that deadline (`last_modified`, using synchronized clocks).
+An unreadable timestamp is a storage error. A `failed` marker still takes precedence.
 The probe distinguishes queued from executing work. A queued job may extend
 its start deadline, but after the job is observed running its execution
 deadline is absolute and is never extended (emulation:

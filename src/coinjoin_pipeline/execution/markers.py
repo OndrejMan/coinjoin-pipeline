@@ -7,13 +7,14 @@ import re
 import sys
 import time
 from collections.abc import Callable
+from datetime import datetime
 
 from coinjoin_pipeline.execution.pbs.submission import pbs_job_probe, qdel_pbs_job
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.pbs_settings import pbs_wait_timeout
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL
 from coinjoin_pipeline.node.polling import poll_delay
-from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access, s3_object_exists, stage_marker_uri
+from coinjoin_pipeline.storage.s3 import ArtifactTransportError, S3Access, s3_listing, s3_object_exists, stage_marker_uri
 
 S3_POLL_INTERVAL_SECONDS = 5 * 60
 # A frontend at its per-user task limit (MetaCentrum caps user cgroups at pids.max)
@@ -56,6 +57,30 @@ def is_setup_error(error: BaseException) -> bool:
     return isinstance(error, RunSetupError) or bool(SETUP_REFUSALS.search(str(error)))
 
 
+def _done_marker(access: S3Access, uri: str, recovery_deadline: float | None) -> bool:
+    """After an outage spanning the execution deadline, only accept a timely upload."""
+    if recovery_deadline is None:
+        return s3_object_exists(access, uri)
+
+    # A retry started on time can finish after the deadline. Keep the metadata
+    # from that same listing so no second request can race the first.
+    for item in s3_listing(access, uri):
+        if item.get("key") != uri:
+            continue
+        now = time.monotonic()
+        if now <= recovery_deadline:
+            return True
+        cutoff = time.time() - (now - recovery_deadline)
+        try:
+            uploaded = datetime.fromisoformat(str(item.get("last_modified")).replace("Z", "+00:00"))
+            if uploaded.tzinfo is None:
+                raise ValueError("missing time zone")
+        except ValueError as error:
+            raise ArtifactTransportError(f"Cannot verify S3 marker time for {uri}") from error
+        return uploaded.timestamp() <= cutoff
+    return False
+
+
 def wait_for_s3_marker(
     stage: str,
     done_uri: str,
@@ -87,7 +112,7 @@ def wait_for_s3_marker(
         deadline = execution_deadline if execution_deadline is not None else start_deadline
         try:
             failed = s3_object_exists(access, failed_uri)
-            done = not failed and s3_object_exists(access, done_uri)
+            done = not failed and _done_marker(access, done_uri, execution_deadline if outage_since is not None else None)
             # Not probed during the grace cycle: the terminal report already landed.
             probe_state = probe() if probe is not None and not terminal_seen and not (failed or done) else None
         except OSError as error:
@@ -106,6 +131,10 @@ def wait_for_s3_marker(
             remaining = S3_OUTAGE_TOLERANCE_SECONDS - (now - outage_since)
             if remaining <= 0:
                 raise
+            # Try at the deadline even after a failed read. If S3 is still down
+            # then, keep the outage budget without spinning on an expired timer.
+            if now < deadline:
+                remaining = min(remaining, deadline - now)
             delay = min(poll_delay(poll_interval), remaining)
             print(f"[WARN] {stage}: S3 did not answer ({error}); retrying in {delay:g}s", file=sys.stderr)
             time.sleep(delay)

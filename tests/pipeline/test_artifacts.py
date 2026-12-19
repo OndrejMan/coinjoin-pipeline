@@ -319,6 +319,92 @@ def test_wait_for_s3_marker_outlasts_a_short_s3_outage() -> None:
     assert not outage
 
 
+@pytest.mark.parametrize("running", [True, False])
+def test_s3_retry_checks_at_the_execution_or_scheduling_deadline(running) -> None:
+    now = 0
+    reads = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def list_marker(command, **_kwargs):
+        uri = command[-1]
+        if uri == "failed":
+            reads.append(now)
+        if 3540 <= now < 3550:
+            return _completed(1, stderr="S3 unavailable")
+        return _listed("done") if uri == "done" and now >= 3660 else _listed()
+
+    with (
+        mock.patch.object(markers, "time") as clock,
+        mock.patch.object(markers, "poll_delay", return_value=295),
+        mock.patch.object(subprocess, "run", side_effect=list_marker),
+        pytest.raises(ArtifactTransportError, match="Timed out"),
+    ):
+        clock.monotonic.side_effect = lambda: now
+        clock.sleep.side_effect = sleep
+        wait_for_s3_marker(
+            "stage", "done", "failed", ACCESS, timeout_seconds=3600, start_timeout_seconds=3600,
+            probe=lambda: PROBE_RUNNING if running else PROBE_QUEUED,
+        )
+    assert reads[-2:] == [3540, 3600]
+
+
+@pytest.mark.parametrize("slow_reply", [False, True])
+@pytest.mark.parametrize("uploaded", ["00:05:44", "00:05:45", "00:05:46", None])
+def test_s3_outage_across_execution_deadline_checks_when_the_marker_was_written(uploaded, slow_reply) -> None:
+    now = 0
+    waits = []
+
+    def sleep(seconds):
+        nonlocal now
+        assert seconds > 0
+        waits.append(seconds)
+        now += seconds
+
+    items = [{"key": "done.bak", "last_modified": "1970-01-01T00:01:00Z"}]
+    if uploaded:
+        items.append({"key": "done", "last_modified": f"1970-01-01T{uploaded}Z"})
+
+    def list_marker(command, **_kwargs):
+        nonlocal now
+        if now == 300 or (now == 345 and not slow_reply):
+            return _completed(1, stderr="S3 unavailable")
+        if now < 345 or command[-1] == "failed":
+            return _listed()
+        if slow_reply:
+            now += 2
+        return _completed(0, stdout="\n".join(map(json.dumps, items)))
+
+    with (
+        mock.patch.object(markers, "time") as clock,
+        mock.patch.object(markers, "poll_delay", return_value=300),
+        mock.patch.object(subprocess, "run", side_effect=list_marker) as listing,
+    ):
+        clock.monotonic.side_effect = clock.time.side_effect = lambda: now
+        clock.sleep.side_effect = sleep
+        if uploaded in ("00:05:44", "00:05:45"):
+            wait_for_s3_marker("stage", "done", "failed", ACCESS, timeout_seconds=345, probe=lambda: PROBE_RUNNING)
+        else:
+            with pytest.raises(ArtifactTransportError, match="Timed out"):
+                wait_for_s3_marker("stage", "done", "failed", ACCESS, timeout_seconds=345, probe=lambda: PROBE_RUNNING)
+    assert waits == ([300, 45] if slow_reply else [300, 45, 300])
+    assert [call.args[0][-1] for call in listing.call_args_list].count("done") == 2
+
+
+@pytest.mark.parametrize("stamp", [None, "invalid", "1970-01-01T00:05:44"])
+def test_unverifiable_completion_after_an_outage_is_a_storage_error(stamp):
+    with (
+        mock.patch.object(markers, "time") as clock,
+        mock.patch.object(markers, "s3_listing", return_value=[{"key": "done", "last_modified": stamp}]),
+        pytest.raises(ArtifactTransportError, match="Cannot verify S3 marker time") as raised,
+    ):
+        clock.monotonic.return_value = clock.time.return_value = 347
+        markers._done_marker(ACCESS, "done", 345)
+    assert not isinstance(raised.value, RunFailedError)
+
+
 def test_wait_for_s3_marker_gives_up_when_s3_stays_down(monkeypatch) -> None:
     monkeypatch.setattr(markers, "S3_OUTAGE_TOLERANCE_SECONDS", 0)
 
