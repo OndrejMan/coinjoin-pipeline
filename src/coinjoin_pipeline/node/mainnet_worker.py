@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
@@ -386,7 +386,8 @@ class Worker:
             while process.poll() is None:
                 if poll:
                     poll()
-                time.sleep(self.c["poll_seconds"])
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=self.c["poll_seconds"])
             if process.returncode:
                 path = self.logs / f"{name}.log"
                 raise RuntimeError(f"{name} exited with {process.returncode}: {last_line(path)} (see {path})")
@@ -503,7 +504,8 @@ class Worker:
                 self.progress("core-reindex", info.get("blocks"), info.get("headers"), height=info.get("blocks"))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
                 self.progress("core-reindex")
-            time.sleep(self.c["poll_seconds"])
+            with suppress(subprocess.TimeoutExpired):
+                core.wait(timeout=self.c["poll_seconds"])
         self.core = None
         if core.returncode != 0:
             raise RuntimeError(f"Core reindex failed: {last_line(self.logs / f'core-{self.stage}.log')}")

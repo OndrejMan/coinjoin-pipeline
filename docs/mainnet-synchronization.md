@@ -358,8 +358,9 @@ section carries only the endpoint, the credentials file and the profile. The man
 jobs (`parse`, `update`, `backup`) likewise have a fixed prefix
 `blocksci.index_state_uri` (`bitcoin-mainnet/index/`), see `docs/pbs-stage-contract.md`.
 
-The worker checks local processes and their progress every five minutes by default
-(`mainnet.poll_seconds: 300`). Each five-minute check can publish fresh progress to S3.
+The worker checks progress every five minutes by default (`mainnet.poll_seconds: 300`).
+When a command or the offline Core reindex exits, its wait returns immediately.
+Each five-minute check can publish fresh progress to S3.
 With a shorter polling interval, the worker publishes the first sample after a
 random delay of 270–330 seconds since the last upload. It always publishes phase
 changes, completion and failures as soon as it detects them.

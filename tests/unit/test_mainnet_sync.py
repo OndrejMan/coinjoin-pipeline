@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+from unittest import mock
 
 import pytest
 
@@ -532,6 +533,36 @@ def test_progress_limits_only_repeated_s3_updates(worker, monkeypatch, terminal)
     assert [(item["phase"], item["state"]) for item in uploads[-2:]] == [
         ("block-archive", "running"), ("block-archive", terminal)
     ]
+
+
+@pytest.mark.parametrize("reindex", [False, True])
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_process_wait_resumes_progress_on_timeout_and_notices_exit(worker, monkeypatch, reindex, exit_code):
+    worker.c["poll_seconds"] = 300
+    child = mock.Mock(returncode=exit_code)
+    child.poll.side_effect = [None, None, exit_code]
+    child.wait.side_effect = [subprocess.TimeoutExpired("child", 300), exit_code]
+    progress = mock.Mock()
+    monkeypatch.setattr(mainnet_worker.time, "sleep", lambda _: pytest.fail("unconditional sleep"))
+    monkeypatch.setattr(mainnet_worker.subprocess, "Popen", mock.Mock(return_value=child))
+    monkeypatch.setattr(worker, "core_command", lambda *a, **kw: ["child"])
+    monkeypatch.setattr(worker, "rpc_info", lambda _: {})
+    monkeypatch.setattr(worker, "progress", progress)
+
+    def run():
+        if reindex:
+            worker.reindex_core()
+        else:
+            worker.run_command(["child"], "component", progress)
+
+    if exit_code:
+        with pytest.raises(RuntimeError, match="Core reindex failed" if reindex else "component exited with 3"):
+            run()
+    else:
+        run()
+    assert progress.call_count == 2
+    assert child.wait.call_args_list == [mock.call(timeout=300)] * 2
+    assert worker.core is None
 
 
 def test_component_output_is_visible_to_frontend_before_command_exits(worker):
