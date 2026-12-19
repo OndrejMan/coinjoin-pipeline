@@ -7,6 +7,7 @@ import os
 import shlex
 import subprocess
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
 import yaml
@@ -443,10 +444,13 @@ def test_detached_comparison_points_at_its_pbs_jobs(tmp_path, monkeypatch, capsy
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("123.server")
     monkeypatch.setattr(watch, "_kubernetes_sources", lambda *_: pytest.fail("unexpected Kubernetes watch"))
-    monkeypatch.setattr(watch, "job_details", lambda _: {"Output_Path": "node:/logs/job"})
+    details = create_autospec(watch.job_details, return_value={"Output_Path": "node:/logs/job"})
+    monkeypatch.setattr(watch, "job_details", details)
     jobs = {}
     monkeypatch.setattr(watch, "stream_sources", lambda *_, **kw: jobs.update(kw["pbs_jobs"]) or 0)
     assert cli.main(shlex.split(command)[1:]) == 0
+    details.assert_called_once()
+    assert details.call_args.args == ("123.server",)
     assert jobs["pbs:version-comparison"].observed.job_id == "123.server"
 
 
