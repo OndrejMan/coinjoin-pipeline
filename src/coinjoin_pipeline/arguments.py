@@ -150,7 +150,8 @@ HELP = {
     ),
     "pbs.conductor.mem": "memory of that job",
     "pbs.conductor.walltime": (
-        "walltime of that job; unset: every emulation attempt and every stage's walltime with its queue margin"
+        "conductor walltime; default covers all emulation attempts, quota waits, overhead and PBS stages "
+        "with queue margins, capped at 720 hours"
     ),
     "dumplings_uri": "S3 prefix holding the Dumplings Scanner/ copy and its manifest.json, used as the mainnet baseline",
     "explorer_uri": (

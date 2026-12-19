@@ -58,6 +58,7 @@ from coinjoin_pipeline.execution.staging import (
     staged_exporters_state,
 )
 from coinjoin_pipeline.execution.plan import full_run_plan_from_args
+from coinjoin_pipeline.execution.quota_admission import MAX_QUOTA_WAIT_SECONDS
 from coinjoin_pipeline.execution.stages import ExecutionPlan
 from coinjoin_pipeline.execution.workflow import print_full_run_completed, print_full_run_plan
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
@@ -169,7 +170,9 @@ def write_bundle(args: Experiment, source: dict[str, object], directory: Path, *
 def conductor_walltime(args: Experiment, plan: ExecutionPlan) -> str:
     """Long enough for every emulation attempt and every stage in turn, each with its queue margin."""
     attempts = args.emulation_retries + 1
-    seconds = attempts * (args.emulation_timeout + EMULATION_JOB_START_TIMEOUT_SECONDS) + WALLTIME_OVERHEAD_SECONDS
+    # All attempts in a drive share one quota budget. Keep the overhead for startup and cleanup.
+    seconds = attempts * (args.emulation_timeout + EMULATION_JOB_START_TIMEOUT_SECONDS)
+    seconds += MAX_QUOTA_WAIT_SECONDS + WALLTIME_OVERHEAD_SECONDS
     for job in plan.scheduled():
         seconds += pbs_wait_timeout(job.resources.walltime)
     seconds = min(seconds, MAX_WALLTIME_SECONDS)

@@ -18,7 +18,7 @@ from coinjoin_pipeline.configuration import ConfigurationError, PipelineConfigur
 from coinjoin_pipeline.console import EXIT_FAILURE, EXIT_RETRYABLE
 from coinjoin_pipeline.context import RunContext
 from coinjoin_pipeline.execution import orchestrator
-from coinjoin_pipeline.execution import conductor
+from coinjoin_pipeline.execution import conductor, quota_admission
 from coinjoin_pipeline.execution.run_manifest import ManifestPublication
 from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError
@@ -113,14 +113,39 @@ def test_the_walltime_covers_every_emulation_attempt_and_every_stage(tmp_path: P
     assert stages >= 3
 
     # Three attempts of one hour plus the 30 min a Job may take to start; each stage two hours
-    # plus its one-hour queue margin; half an hour for the conductor itself.
-    expected = 3 * (3600 + 1800) + stages * (2 * 3600 + 3600) + 1800
+    # plus its one-hour queue margin; one shared block of quota waits and half an hour of overhead.
+    expected = 3 * (3600 + 1800) + stages * (2 * 3600 + 3600) + 10 * 330 + 1800
     assert (
         conductor.conductor_walltime(args.experiment, plan) == f"{expected // 3600:02d}:{expected % 3600 // 60:02d}:00"
     )
 
     week = full_run(tmp_path, {"emulation_timeout": 30 * 24 * 3600})
     assert conductor.conductor_walltime(week.experiment, plan) == "720:00:00"
+
+
+def test_emulation_only_walltime_allows_all_ten_longest_quota_waits(tmp_path, monkeypatch):
+    args = full_run(tmp_path, {
+        "stages.analysis": False, "stages.blocksci": False, "stages.dumplings": False,
+        "emulation_timeout": 21600, "emulation_retries": 0,
+    }).experiment
+    plan = conductor.full_run_plan_from_args(args)
+    assert not plan.scheduled()
+    walltime = conductor.conductor_walltime(args, plan)
+    assert walltime == "07:55:00"
+    monkeypatch.setenv("COINJOIN_CONDUCTOR_DEADLINE", str(conductor.walltime_to_seconds(walltime)))
+    gate = quota_admission.QuotaBudget()
+    with (
+        mock.patch.object(quota_admission, "time") as clock,
+        mock.patch("coinjoin_pipeline.node.polling.random.randint", side_effect=lambda _low, high: high),
+    ):
+        clock.time.return_value = 20
+        for _ in range(10):
+            gate.wait(args, 1, "busy")
+            clock.sleep.assert_called_with(330)
+            clock.time.return_value += 330
+        gate.check_time(args)
+        with pytest.raises(RunFailedError, match="exhausted 10"):
+            gate.wait(args, 1, "busy")
 
 
 def test_the_conductor_asks_for_little_memory_on_the_shared_node(tmp_path: Path) -> None:

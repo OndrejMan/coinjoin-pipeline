@@ -234,7 +234,9 @@ The launching command (`conductor.launch_full_run`) runs steps 1 and 2 and then:
   not known: in a server-side dry run on `oven`, `kubectl apply -f` with an empty cache peaked at
   302–303 MiB RSS with the old module and 64–66 MiB with `kubectl/1.36.7` (2026-12-08,
   PBS job `26388145`). The default walltime covers every emulation attempt and every stage
-  with its queue margin, at most 720 h. The launcher records the job ID like a
+  with its queue margin, plus 30 minutes of overhead and one allowance of 55 minutes
+  for ten quota waits at 330 seconds each. The total is capped at 720 h.
+  An explicit `pbs.conductor.walltime` replaces this calculation. The launcher records the job ID like a
   stage's, in `.pbs/conductor.jobid` and in `.pipeline/conductor/jobid`;
 - follows the job to its terminal marker and prints its log, or returns at once with
   `--detach`. Interrupting the follower does not touch the run.

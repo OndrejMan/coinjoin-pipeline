@@ -19,7 +19,7 @@ from coinjoin_pipeline.execution.kubernetes import (
     resolve_kubeconfig,
 )
 from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError, is_setup_error
-from coinjoin_pipeline.node.polling import poll_delay
+from coinjoin_pipeline.node.polling import poll_delay, poll_spread
 
 # A single, namespaced compare-and-swap point. It is not owned by an individual Job.
 # The resourceVersion changes on both claim and release, invalidating stale snapshots.
@@ -28,6 +28,7 @@ GATE_LABEL = "coinjoin.io/emulation-admission"
 CLAIM_SECONDS = 300
 MAX_QUOTA_RECHECKS = 10
 QUOTA_RECHECK_SECONDS = 5 * 60
+MAX_QUOTA_WAIT_SECONDS = MAX_QUOTA_RECHECKS * (QUOTA_RECHECK_SECONDS + poll_spread(QUOTA_RECHECK_SECONDS))
 
 
 @dataclass

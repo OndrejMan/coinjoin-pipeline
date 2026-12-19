@@ -416,6 +416,8 @@ In namespaces with Service or NodePort quotas the conductor also lists
 Services to check those limits. It needs `list services` in that namespace.
 Each `--drive` allows up to 10 quota rechecks, 270–330 seconds apart, shared
 across capacity checks, submission refusals and startup quota denials.
+The default conductor walltime includes 55 minutes for these waits once per
+run, even with no analyzers. The 720-hour cap and explicit walltimes still apply.
 The conductor stops sooner if another wait or submission would leave too
 little PBS walltime for Job startup, emulation and cleanup. Waiting does
 not spend an emulation attempt or its execution timeout. Look for
