@@ -19,6 +19,28 @@ def test_allowlisted_labels_do_not_include_operands():
     assert _label("klist", ["-s"]) is None
 
 
+def test_module_and_console_entry_point_record_each_command_once(tmp_path):
+    qstat = tmp_path / "qstat"
+    qstat.write_text("#!/bin/sh\necho 'job_state = F'\necho 'Output_Path = localhost:/dev/null'\n")
+    qstat.chmod(0o700)
+    env = {"PATH": str(tmp_path), "HOME": str(tmp_path), "CJ_FRONTEND_SOCKET": str(tmp_path / "frontend.sock"),
+           "PYTHONPATH": os.pathsep.join(sys.path), "LAB_TRAFFIC_ACTION": "watch"}
+    args = ["watch", "--no-follow", "--pbs-only", "--run-id", "r1", "--run-dir", str(tmp_path),
+            "--pbs-job", "report=123.mock"]
+    subprocess.run([sys.executable, "-m", "coinjoin_pipeline.cli", *args], env=env, check=True)
+    script = """from coinjoin_pipeline.cli import main
+import os
+for action in ("first", "second", ""):
+    os.environ["LAB_TRAFFIC_ACTION"] = action
+    assert main() == 0
+"""
+    subprocess.run([sys.executable, "-c", script, *args], env=env, check=True)
+    records = [json.loads(line) for path in sorted((tmp_path / ".traffic").glob("*.jsonl"))
+               for line in path.read_text().splitlines()]
+    assert [row["action"] for row in records] == ["watch", "first", "second"]
+    assert all(row["command"] == "qstat -x -f" for row in records)
+
+
 def test_only_local_lab_processes_record_their_own_children(tmp_path):
     executable = tmp_path / "kubectl"
     executable.write_text("#!/bin/sh\nexit 0\n")
@@ -30,7 +52,8 @@ subprocess.run(["kubectl", "get", "pods", "-n", "private"], check=True)
 """
     env = {"PATH": str(tmp_path), "CJ_FRONTEND_SOCKET": str(tmp_path / "frontend.sock"),
            "PYTHONPATH": os.pathsep.join(sys.path)}
-    for extra in ({}, {"LAB_TRAFFIC_ACTION": "jobs", "PBS_JOBID": "1"}, {"LAB_TRAFFIC_ACTION": "jobs"}):
+    for extra in ({}, {"LAB_TRAFFIC_ACTION": "jobs", "PBS_JOBID": "1"},
+                  {"LAB_TRAFFIC_ACTION": "jobs", "LAB_QUEUE_JOB": "1"}, {"LAB_TRAFFIC_ACTION": "jobs"}):
         subprocess.run([sys.executable, "-c", script], env={**env, **extra}, check=True)
     lines = [line for path in (tmp_path / ".traffic").glob("*.jsonl") for line in path.read_text().splitlines()]
     assert len(lines) == 1

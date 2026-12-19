@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+from functools import cache
 from pathlib import Path
 
 
@@ -32,16 +33,15 @@ def _label(tool: str, words: list[str]) -> tuple[str, str] | None:
     return None
 
 
+@cache
 def observe_lab_commands() -> None:
-    """A local CLI process only. No changes to the children or their streams."""
-    action = os.environ.get("LAB_TRAFFIC_ACTION", "")
-    if (not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", action)
-            or os.environ.get("PBS_JOBID") or os.environ.get("LAB_QUEUE_JOB")):
-        return
-    directory = Path(os.environ.get("CJ_FRONTEND_SOCKET", "/run/cj-frontend/frontend.sock")).parent / ".traffic"
-
+    """Install the process-wide hook once, even if a caller invokes main repeatedly."""
     def started(event: str, args: tuple[object, ...]) -> None:
         if event != "subprocess.Popen" or len(args) < 2 or not isinstance(args[1], (list, tuple)):
+            return
+        action = os.environ.get("LAB_TRAFFIC_ACTION", "")
+        if (not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", action)
+                or os.environ.get("PBS_JOBID") or os.environ.get("LAB_QUEUE_JOB")):
             return
         try:
             label = _label(Path(str(args[0])).name, [str(w) for w in args[1][1:]])
@@ -50,6 +50,7 @@ def observe_lab_commands() -> None:
             at = time.time_ns() // 1_000_000
             record = {"at": at, "action": action, "source": "pipeline", "service": label[0],
                       "command": label[1], "units": 1, "code": None, "ms": None}
+            directory = Path(os.environ.get("CJ_FRONTEND_SOCKET", "/run/cj-frontend/frontend.sock")).parent / ".traffic"
             directory.mkdir(mode=0o700, exist_ok=True)
             with (directory / f"{at // 3_600_000}.jsonl").open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record) + "\n")

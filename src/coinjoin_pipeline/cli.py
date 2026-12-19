@@ -235,6 +235,10 @@ def _execute_experiment(context: RunContext, original: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if os.environ.get("LAB_TRAFFIC_ACTION"):
+        from .lab_traffic import observe_lab_commands
+
+        observe_lab_commands()
     use_line_buffered_output()
     original = list(sys.argv[1:] if argv is None else argv)
     if not original or original[0] in {"-h", "--help"}:
@@ -268,8 +272,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    if os.environ.get("LAB_TRAFFIC_ACTION"):
-        from .lab_traffic import observe_lab_commands
-
-        observe_lab_commands()
     raise SystemExit(main())
