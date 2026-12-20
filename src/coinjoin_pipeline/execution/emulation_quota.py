@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
+from typing import TypedDict
 
 from coinjoin_pipeline.configuration import Experiment, required
 from coinjoin_pipeline.execution.kubernetes import (
@@ -30,8 +31,10 @@ from coinjoin_pipeline.paths import scenarios_dir
 Usage = Counter[str]
 MIB = 1024**2
 MODEL = json.loads(Path(__file__).with_name("emulator_resources.json").read_text(encoding="utf-8"))
-if MODEL["schema_version"] != 2:
+if MODEL["schema_version"] != 3:
     raise ValueError("Unsupported emulator resource model version")
+_PERSONAL_MARGIN = Usage({"requests.cpu": 250, "limits.cpu": 250, "requests.memory": 512 * MIB, "limits.memory": 512 * MIB})
+_SHARED_MARGIN = Usage({**_PERSONAL_MARGIN, "requests.cpu": 2000, "limits.cpu": 3000})
 _ALIASES = {"cpu": "requests.cpu", "memory": "requests.memory", "count/services": "services"}
 _FACTORS = {unit: Decimal(1000) ** i for i, unit in enumerate(("", "k", "M", "G", "T", "P", "E"))}
 _FACTORS.update({unit: Decimal(1024) ** i for i, unit in enumerate(("Ki", "Mi", "Gi", "Ti", "Pi", "Ei"), 1)})
@@ -103,25 +106,13 @@ def _pod(spec: dict) -> Usage:
 
 
 def _engine_pod(role: str, *, client_count: int | None = None) -> Usage:
-    """Without a wallet count, export the default profile alongside its small-run override."""
+    """Round the quantities exported by the emulator just like a live Kubernetes pod."""
     profile = MODEL["containers"][role]
-    cpu, memory = profile["cpu"], profile["memory_mib"]
-    multiplier = MODEL["kubernetes_limit_multiplier"]
-    cpu_limit = profile.get("cpu_limit", cpu * multiplier)
     small = profile.get("small_run")
-    if small and client_count is not None and client_count <= small["max_clients"]:
-        cpu_limit = small["cpu_limit"]
-    return Usage(
-        {
-            "requests.cpu": quantity("requests.cpu", str(cpu)),
-            "limits.cpu": quantity("limits.cpu", str(cpu_limit)),
-            "requests.memory": memory * MIB,
-            "limits.memory": quantity("limits.memory", f"{memory * multiplier}Mi"),
-            "pods": 1,
-            "services": 1,
-            "services.nodeports": profile["node_ports"],
-        }
-    )
+    use_small = small and client_count is not None and client_count <= small["max_clients"]
+    cost = _container(small if use_small else profile)
+    cost.update({"pods": 1, "services": 1, "services.nodeports": profile["node_ports"]})
+    return cost
 
 
 def _job_pod() -> Usage:
@@ -131,46 +122,82 @@ def _job_pod() -> Usage:
     return peak
 
 
+class _Layout(TypedDict):
+    base: list[str]
+    client: str
+
+
+class _WasabiLayout(_Layout):
+    since: str
+
+
+def _wasabi_layout(rule: dict) -> _WasabiLayout:
+    base = ["Job", "btc-node"]
+    if rule["backend"]:
+        base.append("wasabi-backend")
+    if rule["coordinator"]:
+        base.append("wasabi-coordinator")
+    return {"since": rule["since"], "base": [*base, "wasabi-client-distributor"], "client": rule["client"]}
+
+
+_WASABI = [_wasabi_layout(rule) for rule in MODEL["wasabi_versions"]]
+_JOINMARKET: _Layout = {
+    "base": ["Job", "btc-node", "irc-server", "joinmarket-obwatch", "joinmarket-distributor"],
+    "client": "joinmarket-client",
+}
+
+
+def _layout(version: str) -> _WasabiLayout:
+    """The named latest release comes first, then descending numeric version floors."""
+    if version == _WASABI[0]["since"]:
+        return _WASABI[0]
+    number = tuple(map(int, version.split(".")))
+    for layout in _WASABI[1:]:
+        if number >= tuple(map(int, layout["since"].split("."))):
+            return layout
+    raise ValueError(f"Unknown Wasabi version {version!r}")
+
+
+def _lab_usage(cost: Usage) -> dict[str, float]:
+    return {key: cost[key] / 1000 if key.endswith(".cpu") else cost[key] for key in PLANNED_QUOTA_RESOURCES}
+
+
 def lab_profiles() -> dict[str, object]:
-    """CPU in cores, memory in bytes and object counts, including the Job with no Service."""
-    profiles = {"Job": _job_pod(), **{role: _engine_pod(role) for role in MODEL["containers"]}}
+    """The offline Lab consumes pod costs, scenario layouts and admission margins together."""
     return {
-        "schema_version": 2,
+        "schema_version": 3,
+        "layouts": {"wasabi": _WASABI, "joinmarket": _JOINMARKET},
+        "margins": {"personal": _lab_usage(_PERSONAL_MARGIN), "shared": _lab_usage(_SHARED_MARGIN)},
         "small_runs": {
             role: {
                 "max_clients": small["max_clients"],
-                "limits.cpu": _engine_pod(role, client_count=small["max_clients"])["limits.cpu"] / 1000,
+                "usage": _lab_usage(_engine_pod(role, client_count=small["max_clients"])),
             }
             for role, profile in MODEL["containers"].items()
             if (small := profile.get("small_run"))
         },
         "pods": {
-            role: {key: cost[key] / 1000 if key.endswith(".cpu") else cost[key] for key in PLANNED_QUOTA_RESOURCES}
-            for role, cost in profiles.items()
+            "Job": _lab_usage(_job_pod()),
+            **{role: _lab_usage(_engine_pod(role)) for role in MODEL["containers"]},
         },
     }
 
 
 def scenario_peak(engine: str, scenario: dict) -> Usage:
-    """All wallets can hold resources at once, even those scheduled to start later."""
-    peak = _job_pod() + _engine_pod("btc-node")
+    """Count every wallet, including delayed starts, and each required service only once."""
     wallets = scenario["wallets"]
     if engine == "joinmarket":
-        peak += _engine_pod("irc-server") + _engine_pod("joinmarket-obwatch") + _engine_pod("joinmarket-distributor")
-        for _ in wallets:
-            peak += _engine_pod("joinmarket-client")
-        return peak
-    default = scenario["default_version"]
-    clients = [wallet.get("version") or default for wallet in wallets]
-    versions = {default, scenario.get("distributor_version") or default, *clients}
-    if versions != {"latest"}:
-        peak += _engine_pod("wasabi-backend")
-    if any(v == "latest" or tuple(map(int, v.split("."))) >= (2, 6, 0) for v in versions):
-        peak += _engine_pod("wasabi-coordinator", client_count=len(wallets))
-    peak += _engine_pod("wasabi-client-distributor")
-    for version in clients:
-        legacy = version != "latest" and tuple(map(int, version.split("."))) < (2, 0, 4)
-        peak += _engine_pod("wasabi-client-legacy" if legacy else "wasabi-client")
+        base = _JOINMARKET["base"]
+        clients = [_JOINMARKET["client"]] * len(wallets)
+    else:
+        default = scenario["default_version"]
+        versions = [wallet.get("version") or default for wallet in wallets]
+        layouts = {v: _layout(v) for v in {default, scenario.get("distributor_version") or default, *versions}}
+        base = sorted({role for layout in layouts.values() for role in layout["base"]})
+        clients = [layouts[v]["client"] for v in versions]
+    peak = Usage()
+    for role in [*base, *clients]:
+        peak += _job_pod() if role == "Job" else _engine_pod(role, client_count=len(wallets))
     return peak
 
 
@@ -259,12 +286,7 @@ def decide(
 ) -> Decision:
     observed, pending = _committed(pods, jobs, services or [])
     shared = not owner or any((item["metadata"].get("labels") or {}).get(OWNER_LABEL) != owner for item in pods + jobs)
-    margin = {
-        "requests.cpu": 2000 if shared else 250,
-        "limits.cpu": 3000 if shared else 250,
-        "requests.memory": 512 * MIB,
-        "limits.memory": 512 * MIB,
-    }
+    margin = _SHARED_MARGIN if shared else _PERSONAL_MARGIN
     fits = True
     details = []
     for quota in quotas:

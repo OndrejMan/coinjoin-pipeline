@@ -1,22 +1,152 @@
 {
-  "schema_version": 2,
-  "kubernetes_limit_multiplier": 1.5,
+  "schema_version": 3,
   "containers": {
-    "btc-node": { "cpu": 1.0, "cpu_limit": 3.0, "memory_mib": 512, "node_ports": 2 },
-    "wasabi-backend": { "cpu": 2.0, "cpu_limit": 3.0, "memory_mib": 1024, "node_ports": 1 },
-    "wasabi-coordinator": {
-      "cpu": 2.0,
-      "cpu_limit": 6.0,
-      "small_run": { "max_clients": 27, "cpu_limit": 4.0 },
-      "memory_mib": 2048,
-      "node_ports": 1
+    "btc-node": {
+      "node_ports": 2,
+      "requests": {
+        "cpu": 1.0,
+        "memory": "512Mi"
+      },
+      "limits": {
+        "cpu": 3.0,
+        "memory": "768.0Mi"
+      }
     },
-    "wasabi-client-distributor": { "cpu": 0.5, "cpu_limit": 1.5, "memory_mib": 768, "node_ports": 1 },
-    "wasabi-client-legacy": { "cpu": 0.3, "memory_mib": 1024, "node_ports": 1 },
-    "wasabi-client": { "cpu": 0.1, "cpu_limit": 0.151, "memory_mib": 640, "node_ports": 1 },
-    "irc-server": { "cpu": 0.25, "memory_mib": 256, "node_ports": 1 },
-    "joinmarket-obwatch": { "cpu": 0.25, "memory_mib": 256, "node_ports": 1 },
-    "joinmarket-distributor": { "cpu": 1, "memory_mib": 1024, "node_ports": 1 },
-    "joinmarket-client": { "cpu": 0.05, "memory_mib": 64, "node_ports": 1 }
-  }
+    "wasabi-backend": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 2.0,
+        "memory": "1024Mi"
+      },
+      "limits": {
+        "cpu": 3.0,
+        "memory": "1536.0Mi"
+      }
+    },
+    "wasabi-coordinator": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 2.0,
+        "memory": "2048Mi"
+      },
+      "limits": {
+        "cpu": 6.0,
+        "memory": "3072.0Mi"
+      },
+      "small_run": {
+        "max_clients": 27,
+        "requests": {
+          "cpu": 2.0,
+          "memory": "2048Mi"
+        },
+        "limits": {
+          "cpu": 4.0,
+          "memory": "3072.0Mi"
+        }
+      }
+    },
+    "wasabi-client-distributor": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 0.5,
+        "memory": "768Mi"
+      },
+      "limits": {
+        "cpu": 1.5,
+        "memory": "1152.0Mi"
+      }
+    },
+    "wasabi-client-legacy": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 0.3,
+        "memory": "1024Mi"
+      },
+      "limits": {
+        "cpu": 0.44999999999999996,
+        "memory": "1536.0Mi"
+      }
+    },
+    "wasabi-client": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 0.1,
+        "memory": "640Mi"
+      },
+      "limits": {
+        "cpu": 0.151,
+        "memory": "960.0Mi"
+      }
+    },
+    "irc-server": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 0.25,
+        "memory": "256Mi"
+      },
+      "limits": {
+        "cpu": 0.375,
+        "memory": "384.0Mi"
+      }
+    },
+    "joinmarket-obwatch": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 0.25,
+        "memory": "256Mi"
+      },
+      "limits": {
+        "cpu": 0.375,
+        "memory": "384.0Mi"
+      }
+    },
+    "joinmarket-distributor": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 1,
+        "memory": "1024Mi"
+      },
+      "limits": {
+        "cpu": 1.5,
+        "memory": "1536.0Mi"
+      }
+    },
+    "joinmarket-client": {
+      "node_ports": 1,
+      "requests": {
+        "cpu": 0.05,
+        "memory": "64Mi"
+      },
+      "limits": {
+        "cpu": 0.07500000000000001,
+        "memory": "96.0Mi"
+      }
+    }
+  },
+  "wasabi_versions": [
+    {
+      "since": "latest",
+      "client": "wasabi-client",
+      "backend": false,
+      "coordinator": true
+    },
+    {
+      "since": "2.6.0",
+      "client": "wasabi-client",
+      "backend": true,
+      "coordinator": true
+    },
+    {
+      "since": "2.0.4",
+      "client": "wasabi-client",
+      "backend": true,
+      "coordinator": false
+    },
+    {
+      "since": "0",
+      "client": "wasabi-client-legacy",
+      "backend": true,
+      "coordinator": false
+    }
+  ]
 }

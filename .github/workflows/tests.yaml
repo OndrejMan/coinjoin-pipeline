@@ -197,7 +197,8 @@ jobs:
           submodules: recursive
 
       - name: Check that the planner uses the emulator's pod sizes
-        run: cmp coinjoin-emulator/manager/resources.json src/coinjoin_pipeline/execution/emulator_resources.json
+        run: |
+          (cd coinjoin-emulator && python3 -m manager.resources) | cmp - src/coinjoin_pipeline/execution/emulator_resources.json
 
       - name: Log in to GHCR
         uses: docker/login-action@v3

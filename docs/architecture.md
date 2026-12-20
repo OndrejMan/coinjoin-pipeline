@@ -363,19 +363,18 @@ launch and every retry (`execution/quota_admission.py`). A dry run, an
 already uploaded emulation and adoption of a live Job skip this check.
 Standalone `emulate` has no conductor or retries.
 
-- The emulator owns `manager/resources.json` (schema 2). The pipeline ships
-  its snapshot in `execution/emulator_resources.json`, including in the wheel,
-  the conductor bundle and the Lab queue bundle. The Kubernetes integration
-  job in CI compares the snapshot with the emulator source it checks out.
-  `execution/emulation_quota.py` applies Kubernetes rounding per pod, adds
-  the controller and uploader from `execution/kubernetes.py` and exports the
-  resulting profiles for the browser and queue. An explicit `cpu_limit` takes
-  precedence over the multiplier. For up to 27 wallets, including delayed
-  starts and excluding the distributor, the Wasabi coordinator requests 2 CPU
-  and has a 4 CPU limit. From 28 wallets it requests 2 CPU and has a 6 CPU
-  limit. The `small_runs` section of `cjp resources --json` carries the
-  inclusive threshold and the rounded limit for the Lab. A standalone
-  checkout needs no other source tree to run.
+- The emulator exports its resolved pod quantities and client version rules
+  with `python3 -m manager.resources`. Its private multiplier stays in the
+  emulator. The pipeline ships this schema 3 export in
+  `execution/emulator_resources.json`, including in the wheel and conductor
+  bundle. CI checks the snapshot against a fresh export.
+- `execution/emulation_quota.py` applies Kubernetes rounding per pod and adds
+  the controller and uploader from `execution/kubernetes.py`. The same
+  layouts, pod costs, small-run variants and margins feed the conductor and
+  `cjp resources --json`. The Lab uses this second export offline. The
+  small-run threshold counts all wallets, including delayed starts, and
+  excludes the distributor. The named release comes first in the Wasabi
+  layouts, followed by numeric version floors in descending order.
 - In a namespace with quotas, compute the peak from the bundled scenario
   even if the Lab supplied a complete `kubernetes.planned_quota`. Keep the
   larger value per resource so an older estimate cannot shrink a reservation.
@@ -446,10 +445,12 @@ applied replacement restores the numeric receipt. Ordinary failures, missing
 markers, timeouts and DNS errors follow the regular attempt budget.
 
 Roll out the emulator-manager image before the launcher and the queue bundle.
-When the emulator's model changes, update the packaged copy from `coinjoin-pipeline`:
+When the emulator's model changes, refresh the resolved snapshot from
+`coinjoin-pipeline` with Python 3.11 or newer:
 
 ```sh
-cp ../coinjoin-emulator/manager/resources.json src/coinjoin_pipeline/execution/emulator_resources.json
+target=src/coinjoin_pipeline/execution/emulator_resources.json
+(cd ../coinjoin-emulator && python3 -m manager.resources) > "$target.tmp" && mv "$target.tmp" "$target"
 ```
 
 The Lab refreshes its two snapshots through `cjp layout --json` and

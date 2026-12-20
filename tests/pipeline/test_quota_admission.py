@@ -131,10 +131,18 @@ def test_coordinator_limit_counts_wallets_including_delayed_starts(version, base
 
 def test_lab_profiles_export_rounded_limits_and_the_inclusive_threshold():
     model = quota.lab_profiles()
-    assert model["schema_version"] == 2
-    assert model["small_runs"]["wasabi-coordinator"] == {"max_clients": 27, "limits.cpu": 4}
+    assert model["schema_version"] == 3
+    small = model["small_runs"]["wasabi-coordinator"]
+    assert small["max_clients"] == 27 and small["usage"]["limits.cpu"] == 4
     assert model["pods"]["wasabi-coordinator"]["limits.cpu"] == 6
     assert model["pods"]["wasabi-client"]["limits.cpu"] == 0.151
+
+
+@pytest.mark.parametrize("size,used,fits", [(55, "128Mi", True), (56, "0", True), (56, "1Mi", False)])
+def test_reserve_cannot_block_a_run_in_an_empty_namespace_or_hide_real_usage(size, used, fits):
+    need = quota.scenario_peak("wasabi", scenario(size))
+    quotas = [limit("40Gi", used, "requests.memory")]
+    assert quota.decide(quotas, [], [], need, "alice").fits is fits
 
 
 @pytest.mark.parametrize(("resource", "hard"), [("services", "4"), ("count/services", "4"), ("services.nodeports", "5")])
