@@ -95,9 +95,9 @@ def test_preview_computes_the_local_scenario_quota_including_services(tmp_path, 
     args = ["plan", str(EXAMPLES / "metacentrum-regtest-s3.yaml"), "--json", "--set", f"scenario={scenario}"]
     assert cli.main(args) == 0
     assert json.loads(capsys.readouterr().out)["emulation"]["quota"] == {
-        "requests.cpu": "15.45", "limits.cpu": "24.151",
-        "requests.memory": str((640 + 2048 + 8192 + 4096 + 2048 + 768) * 2**20),
-        "limits.memory": str((1536 + (2048 + 8192 + 4096 + 2048 + 768) * 3 // 2) * 2**20),
+        "requests.cpu": "5.95", "limits.cpu": "13.151",
+        "requests.memory": str((640 + 512 + 1024 + 2048 + 768 + 640) * 2**20),
+        "limits.memory": str((1536 + (512 + 1024 + 2048 + 768 + 640) * 3 // 2) * 2**20),
         "pods": "6", "services": "5", "services.nodeports": "6",
     }
 

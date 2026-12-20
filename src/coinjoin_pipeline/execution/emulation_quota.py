@@ -30,7 +30,7 @@ from coinjoin_pipeline.paths import scenarios_dir
 Usage = Counter[str]
 MIB = 1024**2
 MODEL = json.loads(Path(__file__).with_name("emulator_resources.json").read_text(encoding="utf-8"))
-if MODEL["schema_version"] != 1:
+if MODEL["schema_version"] != 2:
     raise ValueError("Unsupported emulator resource model version")
 _ALIASES = {"cpu": "requests.cpu", "memory": "requests.memory", "count/services": "services"}
 _FACTORS = {unit: Decimal(1000) ** i for i, unit in enumerate(("", "k", "M", "G", "T", "P", "E"))}
@@ -102,15 +102,19 @@ def _pod(spec: dict) -> Usage:
     return peak
 
 
-def _engine_pod(role: str) -> Usage:
+def _engine_pod(role: str, *, client_count: int | None = None) -> Usage:
+    """Without a wallet count, export the default profile alongside its small-run override."""
     profile = MODEL["containers"][role]
     cpu, memory = profile["cpu"], profile["memory_mib"]
     multiplier = MODEL["kubernetes_limit_multiplier"]
-    # Match the driver's serialized floats. A 0.1 CPU wallet has a 151m limit.
+    cpu_limit = profile.get("cpu_limit", cpu * multiplier)
+    small = profile.get("small_run")
+    if small and client_count is not None and client_count <= small["max_clients"]:
+        cpu_limit = small["cpu_limit"]
     return Usage(
         {
             "requests.cpu": quantity("requests.cpu", str(cpu)),
-            "limits.cpu": quantity("limits.cpu", str(cpu * multiplier)),
+            "limits.cpu": quantity("limits.cpu", str(cpu_limit)),
             "requests.memory": memory * MIB,
             "limits.memory": quantity("limits.memory", f"{memory * multiplier}Mi"),
             "pods": 1,
@@ -131,7 +135,15 @@ def lab_profiles() -> dict[str, object]:
     """CPU in cores, memory in bytes and object counts, including the Job with no Service."""
     profiles = {"Job": _job_pod(), **{role: _engine_pod(role) for role in MODEL["containers"]}}
     return {
-        "schema_version": 1,
+        "schema_version": 2,
+        "small_runs": {
+            role: {
+                "max_clients": small["max_clients"],
+                "limits.cpu": _engine_pod(role, client_count=small["max_clients"])["limits.cpu"] / 1000,
+            }
+            for role, profile in MODEL["containers"].items()
+            if (small := profile.get("small_run"))
+        },
         "pods": {
             role: {key: cost[key] / 1000 if key.endswith(".cpu") else cost[key] for key in PLANNED_QUOTA_RESOURCES}
             for role, cost in profiles.items()
@@ -154,7 +166,7 @@ def scenario_peak(engine: str, scenario: dict) -> Usage:
     if versions != {"latest"}:
         peak += _engine_pod("wasabi-backend")
     if any(v == "latest" or tuple(map(int, v.split("."))) >= (2, 6, 0) for v in versions):
-        peak += _engine_pod("wasabi-coordinator")
+        peak += _engine_pod("wasabi-coordinator", client_count=len(wallets))
     peak += _engine_pod("wasabi-client-distributor")
     for version in clients:
         legacy = version != "latest" and tuple(map(int, version.split("."))) < (2, 0, 4)

@@ -93,11 +93,11 @@ class Cluster:
 @pytest.mark.parametrize(
     ("engine", "version", "size", "requests", "limits", "pods"),
     [
-        ("wasabi", "2.6.0", 31, 18450, 28681, 36),
-        ("wasabi", "2.6.0", 62, 21550, 33362, 67),
-        ("wasabi", "latest", 10, 8350, 13510, 14),
-        ("wasabi", "2.0.3", 1, 11650, 18450, 5),
-        ("joinmarket", "joinmarket", 2, 3950, 6902, 7),
+        ("wasabi", "2.6.0", 31, 8950, 19681, 36),
+        ("wasabi", "2.6.0", 62, 12050, 24362, 67),
+        ("wasabi", "latest", 10, 4850, 11510, 14),
+        ("wasabi", "2.0.3", 1, 4150, 9450, 5),
+        ("joinmarket", "joinmarket", 2, 2950, 6902, 7),
     ],
 )
 def test_peak_includes_all_wallets_and_the_job(engine, version, size, requests, limits, pods):
@@ -105,6 +105,36 @@ def test_peak_includes_all_wallets_and_the_job(engine, version, size, requests, 
     assert (need["requests.cpu"], need["limits.cpu"], need["pods"]) == (requests, limits, pods)
     assert (need["services"], need["services.nodeports"]) == (pods - 1, pods)
     assert quota.plan_usage(json.loads(quota.annotation(need))) == need
+
+
+@pytest.mark.parametrize(
+    ("wallets", "cpu_milli", "memory_mib", "limit_cpu_milli", "limit_memory_mib"),
+    [(16, 7450, 15232, 15416, 23424), (146, 20450, 98432, 37046, 148224)],
+)
+def test_wasabi_26_quota_for_long_and_large_runs(wallets, cpu_milli, memory_mib, limit_cpu_milli, limit_memory_mib):
+    need = quota.scenario_peak("wasabi", scenario(wallets))
+    assert need["requests.cpu"] == cpu_milli
+    assert need["limits.cpu"] == limit_cpu_milli
+    assert need["requests.memory"] == memory_mib * quota.MIB
+    assert need["limits.memory"] == limit_memory_mib * quota.MIB
+
+
+@pytest.mark.parametrize("version,base", [("2.6.0", 9000), ("latest", 6000)])
+@pytest.mark.parametrize("wallets,limit", [(27, 4000), (28, 6000)])
+def test_coordinator_limit_counts_wallets_including_delayed_starts(version, base, wallets, limit):
+    data = scenario(wallets, version)
+    data["distributor_version"] = version
+    data["wallets"][-1]["delay_rounds"] = 2
+    need = quota.scenario_peak("wasabi", data)
+    assert need["limits.cpu"] == base + limit + wallets * 151
+
+
+def test_lab_profiles_export_rounded_limits_and_the_inclusive_threshold():
+    model = quota.lab_profiles()
+    assert model["schema_version"] == 2
+    assert model["small_runs"]["wasabi-coordinator"] == {"max_clients": 27, "limits.cpu": 4}
+    assert model["pods"]["wasabi-coordinator"]["limits.cpu"] == 6
+    assert model["pods"]["wasabi-client"]["limits.cpu"] == 0.151
 
 
 @pytest.mark.parametrize(("resource", "hard"), [("services", "4"), ("count/services", "4"), ("services.nodeports", "5")])
@@ -199,7 +229,7 @@ def test_waits_with_no_new_attempt_until_the_entire_scenario_fits(tmp_path, monk
     run = Run(upload="failed", submitted=1, waits=[None])
     # First even the node cannot fit. Then the base fits but the wallets cannot.
     # The third observation is sufficient for the entire peak and the margin.
-    polls = iter(["51", "49.55"])
+    polls = iter(["60.5", "59.05"])
     delays = iter([270, 330])
     monkeypatch.setattr(gate, "poll_delay", lambda _: next(delays))
 
@@ -216,7 +246,7 @@ def test_waits_with_no_new_attempt_until_the_entire_scenario_fits(tmp_path, monk
     text = capsys.readouterr().out
     assert text.count("Starting emulation attempt 2") == 1
     assert "waiting 270s" in text and "waiting 330s" in text
-    assert "used=69970" in text and "need=18450" in text
+    assert "used=69970" in text and "need=8950" in text
 
 
 def test_every_attempt_takes_a_fresh_snapshot_and_keeps_the_plan(tmp_path):
@@ -230,7 +260,7 @@ def test_every_attempt_takes_a_fresh_snapshot_and_keeps_the_plan(tmp_path):
     assert ("get", "services") not in cluster.calls
     for call in launch.call_args_list:
         plan = json.loads(call.args[0].experiment.kubernetes.planned_quota)
-        assert plan["requests.cpu"] == "18.45"
+        assert plan["requests.cpu"] == "8.95"
         assert plan["services"] == "35" and plan["services.nodeports"] == "36"
 
 
@@ -283,7 +313,7 @@ def test_transient_api_error_and_missing_usage_never_admit_blindly(tmp_path, mon
 def test_impossible_peak_and_denied_access_fail_without_charging(tmp_path):
     run = Run(submitted=1)
     cluster = Cluster()
-    cluster.quotas = [limit("18")]
+    cluster.quotas = [limit("8")]
     with pytest.raises(RunSetupError, match="empty namespace"):
         run.drive(config(tmp_path), cluster=cluster)
     with pytest.raises(RunSetupError, match="Forbidden"):
@@ -304,14 +334,14 @@ def test_dry_run_and_adoption_never_take_a_reservation(tmp_path):
 def test_stale_snapshot_cannot_submit_after_another_conductor_won(tmp_path, monkeypatch):
     cluster = Cluster()
     settings = config(tmp_path)
-    cluster.quotas = [limit("30")]
+    cluster.quotas = [limit("16")]
     other = gate._Namespace(tmp_path / "kubeconfig", "shared-ns")
     monkeypatch.setattr(gate, "kubectl", cluster)
     stale = other.revision()
     with gate.admission(settings, 1, gate.QuotaBudget()):
         with pytest.raises(RuntimeError, match="another conductor"):
             other.revision()
-        cluster.jobs.append(job("18.45"))
+        cluster.jobs.append(job("8.95"))
     with pytest.raises(RuntimeError, match="AlreadyExists"):
         other.exchange(stale, 100)
     revision = other.revision()
@@ -355,7 +385,7 @@ def test_larger_lab_plan_takes_precedence_and_no_job_starts_while_waiting(tmp_pa
     peak = quota.scenario_peak("wasabi", scenario(62))
     plan = quota.annotation(peak)
     cluster = Cluster()
-    cluster.quotas = [limit(used="49")]
+    cluster.quotas = [limit(used="58")]
     config_with_plan = replace(settings.experiment.kubernetes, planned_quota=plan)
     settings = replace(settings, experiment=replace(settings.experiment, kubernetes=config_with_plan))
     run = Run(submitted=1, waits=[None])

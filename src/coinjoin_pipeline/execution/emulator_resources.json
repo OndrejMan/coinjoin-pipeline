@@ -1,13 +1,19 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "kubernetes_limit_multiplier": 1.5,
   "containers": {
-    "btc-node": { "cpu": 2.0, "memory_mib": 2048, "node_ports": 2 },
-    "wasabi-backend": { "cpu": 8.0, "memory_mib": 8192, "node_ports": 1 },
-    "wasabi-coordinator": { "cpu": 4.0, "memory_mib": 4096, "node_ports": 1 },
-    "wasabi-client-distributor": { "cpu": 1.0, "memory_mib": 2048, "node_ports": 1 },
+    "btc-node": { "cpu": 1.0, "cpu_limit": 3.0, "memory_mib": 512, "node_ports": 2 },
+    "wasabi-backend": { "cpu": 2.0, "cpu_limit": 3.0, "memory_mib": 1024, "node_ports": 1 },
+    "wasabi-coordinator": {
+      "cpu": 2.0,
+      "cpu_limit": 6.0,
+      "small_run": { "max_clients": 27, "cpu_limit": 4.0 },
+      "memory_mib": 2048,
+      "node_ports": 1
+    },
+    "wasabi-client-distributor": { "cpu": 0.5, "cpu_limit": 1.5, "memory_mib": 768, "node_ports": 1 },
     "wasabi-client-legacy": { "cpu": 0.3, "memory_mib": 1024, "node_ports": 1 },
-    "wasabi-client": { "cpu": 0.1, "memory_mib": 768, "node_ports": 1 },
+    "wasabi-client": { "cpu": 0.1, "cpu_limit": 0.151, "memory_mib": 640, "node_ports": 1 },
     "irc-server": { "cpu": 0.25, "memory_mib": 256, "node_ports": 1 },
     "joinmarket-obwatch": { "cpu": 0.25, "memory_mib": 256, "node_ports": 1 },
     "joinmarket-distributor": { "cpu": 1, "memory_mib": 1024, "node_ports": 1 },
