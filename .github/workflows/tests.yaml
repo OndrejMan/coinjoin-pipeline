@@ -21,27 +21,25 @@ jobs:
   configuration-unit-tests:
     runs-on: [self-hosted, x64]
 
+    env:
+      UV_PYTHON: "3.14"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify Python
-        run: |
-          python3 --version
-          python3 - <<'PY'
-          import sys
-
-          if sys.version_info[:2] != (3, 14):
-              raise SystemExit(f"Expected Python 3.14, got {sys.version}")
-          PY
-
-      - name: Run configuration unit tests
+      - name: Set up Python environment
         run: |
           uv sync --frozen --extra test
-          uv run --extra test pytest -q tests/unit tests/pipeline
+          uv run --frozen --extra test python --version
+
+      - name: Run configuration unit tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: uv run --frozen --extra test pytest -q tests/unit tests/pipeline
 
       - name: Run static checks
-        run: uv run lint --check
+        run: uv run --frozen lint --check
 
   pbs-apptainer-image:
     runs-on: [self-hosted, x64]

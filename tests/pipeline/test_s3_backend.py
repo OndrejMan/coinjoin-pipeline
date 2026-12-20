@@ -337,6 +337,7 @@ def test_s3_parse_without_zstd_fails_through_the_exit_trap(tmp_path: Path) -> No
         capture_output=True,
         env={
             "SCRATCHDIR": str(scratch),
+            "TMPDIR": str(tmp_path),
             "PATH": str(fake_bin),
             "CAPTURED_LOG": str(captured_log),
             "UPLOAD_ORDER": str(upload_order),
