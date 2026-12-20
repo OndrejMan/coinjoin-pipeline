@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import signal
 import subprocess
@@ -10,6 +11,8 @@ import threading
 import time
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from coinjoin_pipeline import watch
 from coinjoin_pipeline.execution.pbs.status import parse_qstat as _parse_qstat
@@ -90,6 +93,98 @@ def test_watch_can_time_out_before_pod_discovery_finishes(capsys) -> None:
         assert main(["--run-id", "r1"]) == 0
     stream.assert_not_called()
     assert "Two-minute limit" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("probe", "interrupt"),
+    [("marker", None), ("log", signal.SIGINT), ("qstat", signal.SIGTERM)],
+)
+def test_watch_reaps_inflight_reads_before_exit(tmp_path: Path, probe, interrupt) -> None:
+    # Isolate the CLI and its signals from pytest. Only the two local fakes are on PATH.
+    busy = tmp_path / "busy"
+    for tool, body in {
+        "s5cmd": """
+case "$*" in
+    *jobid*) exit 0 ;;
+    *" cat "*) step=log ;;
+    *) step=marker ;;
+esac
+""",
+        "qstat": """
+if [ ! -f queried ]; then
+    echo first > queried
+    echo 'job_state = R'
+    echo "Output_Path = localhost:$PWD/output"
+    exit 0
+fi
+step=qstat
+""",
+    }.items():
+        path = tmp_path / tool
+        path.write_text(
+            "#!/bin/sh\n" + body + 'echo "$step" >> calls\n'
+            + f'[ "$step" = "{probe}" ] || exit 0\necho $$ > busy\nexec /bin/sleep 8\n'
+        )
+        path.chmod(0o700)
+    argv = ["--run-id", "r1", "--pbs-only", "--pbs-job", "report=1", "--run-dir", str(tmp_path)]
+    if probe != "qstat":
+        argv += [
+            "--conductor-log", "--artifact-uri", "s3://mock/runs", "--s3-endpoint-url", "https://s3.invalid",
+            "--s3-profile", "mock", "--s3-credentials-file", str(tmp_path / "s5cmd"),
+        ]
+    program = (
+        "from coinjoin_pipeline import watch\n"
+        f"watch.LIVE_WATCH_SECONDS = {5 if interrupt else 0.6}\n"
+        f"watch.PBS_STATUS_POLL_SECONDS = {0 if probe == 'qstat' else 60}\n"
+        "raise SystemExit(watch.main())"
+    )
+    env = {"HOME": str(tmp_path), "PATH": str(tmp_path), "PYTHONPATH": os.pathsep.join(sys.path)}
+    with subprocess.Popen(
+        [sys.executable, "-c", program, *argv], cwd=tmp_path, env=env, stdout=subprocess.PIPE, text=True
+    ) as viewer:
+        try:
+            if interrupt:
+                until = time.monotonic() + 3
+                while not busy.exists() and viewer.poll() is None and time.monotonic() < until:
+                    time.sleep(0.01)
+                assert busy.exists()
+                viewer.send_signal(interrupt)
+            output, _ = viewer.communicate(timeout=3)
+            assert viewer.returncode == (130 if interrupt else 0), output
+            assert ("interrupted" if interrupt else "Two-minute limit") in output
+            assert (tmp_path / "calls").read_text().splitlines()[-1] == probe
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(busy.read_text()), 0)
+        finally:
+            if viewer.poll() is None:
+                viewer.kill()
+
+
+def test_watch_starts_no_further_probe_after_cancellation_or_expiry() -> None:
+    stopped = watch._WatchReads(time.monotonic() + 10)
+    stopped.stop.set()
+    expired = watch._WatchReads(time.monotonic() - 1)
+    with mock.patch.object(subprocess, "Popen") as launch:
+        for reads in (stopped, expired):
+            with pytest.raises(watch._WatchExpired):
+                reads.run(["qstat", "-f", "1"])
+        launch.assert_not_called()
+
+
+def test_live_s3_read_timeout_does_not_change_other_transfers(tmp_path: Path, monkeypatch) -> None:
+    assert watch.S3_READ_SECONDS == 20
+    tool = tmp_path / "s5cmd"
+    tool.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(watch, "S3_READ_SECONDS", 0.1)
+    reads = watch._WatchReads(time.monotonic() + 10)
+    client = watch._WatchS5Client("mock", "/dev/null", "test", reads=reads)
+    with pytest.raises(watch.ArtifactTransportError, match="timed out after 0.1 s"):
+        client.run("cat", "s3://mock/log")
+    with mock.patch("subprocess.run") as run:
+        watch.run_s5cmd(watch.S3Access("mock", "/dev/null", "test"), "cp", "file", "s3://mock/data")
+        assert run.call_args.kwargs["timeout"] is None
 
 
 def test_watch_limits_remote_polling() -> None:
@@ -267,7 +362,7 @@ def test_main_uses_host_runs_root_for_pbs_job_discovery(tmp_path: Path) -> None:
         )
 
     assert code == 0
-    details.assert_called_once_with("blocksci", "102.server")
+    details.assert_called_once_with("blocksci", "102.server", None)
     assert stream.call_args.kwargs["pbs_jobs"] == {"pbs:blocksci": job}
 
 
@@ -288,7 +383,7 @@ def test_main_skips_stale_pbs_jobs_and_still_watches_live_ones(tmp_path: Path, c
         output_path=tmp_path / "blocksci.o102",
     )
 
-    def details(stage: str, job_id: str) -> PbsJob:
+    def details(stage: str, job_id: str, reads) -> PbsJob:
         if job_id == "7.server":
             raise RuntimeError("cannot inspect PBS job 7.server: Unknown Job Id")
         return job
@@ -412,7 +507,7 @@ def test_pbs_reader_polls_active_job_once_a_minute_while_reading_logs_every_two_
         if elapsed == 4:
             job.output_path.write_text("output before state check\n")
 
-    def refresh(stage, job_id):
+    def refresh(stage, job_id, reads):
         queries.append((elapsed, stage, job_id))
         return running
 
@@ -467,7 +562,7 @@ def test_pbs_reader_drains_final_component_lines_after_job_finishes(tmp_path: Pa
         mock.patch("coinjoin_pipeline.watch._pbs_job_details", return_value=finished) as query,
     ):
         _pbs_reader("pbs:blocksci", job, messages, stop, tail=200, follow=True)
-    query.assert_called_once_with("mainnet-blocksci", "102.server")
+    query.assert_called_once_with("mainnet-blocksci", "102.server", None)
     lines = [line for _, line in messages.queue]
     assert "[blocksci] parsing" in lines
     assert "[blocksci] finished" in lines
@@ -546,7 +641,7 @@ def test_main_follows_the_conductor_log_and_reads_the_stage_jobs_from_s3(tmp_pat
     assert code == 0
     assert job_ids.call_args.args[1] == "s3://bucket/runs/run-1"
     # The driving job is followed through its log in S3, not through PBS output.
-    assert [call.args for call in details.call_args_list] == [("blocksci", "102.server")]
+    assert [call.args for call in details.call_args_list] == [("blocksci", "102.server", None)]
     assert list(stream.call_args.kwargs["readers"]) == ["conductor"]
     assert list(stream.call_args.kwargs["pbs_jobs"]) == ["pbs:blocksci"]
 

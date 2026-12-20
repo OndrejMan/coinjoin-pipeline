@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 from urllib.parse import urlparse
@@ -62,6 +62,9 @@ class S3Access:
     endpoint_url: str
     credentials_file: str
     profile: str
+    client_factory: Callable[[str, str, str], S5Client] = field(
+        default=S5Client, kw_only=True, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -225,7 +228,7 @@ def shell_assignment(name: str, value: str) -> str:
 
 
 def s5_client(access: S3Access) -> S5Client:
-    return S5Client(access.endpoint_url, access.credentials_file, access.profile)
+    return access.client_factory(access.endpoint_url, access.credentials_file, access.profile)
 
 
 T = TypeVar("T")

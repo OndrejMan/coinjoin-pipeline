@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Callable
 
 from coinjoin_pipeline.execution.probes import PROBE_QUEUED, PROBE_RUNNING, PROBE_TERMINAL
 
@@ -57,21 +58,20 @@ def parse_qstat(payload: str) -> dict[str, str]:
     return fields
 
 
-def job_details(job_id: str) -> dict[str, str] | None:
+def _qstat(command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, check=False, text=True, capture_output=True, timeout=QSTAT_TIMEOUT_SECONDS)
+
+
+def job_details(
+    job_id: str, *, query: Callable[[list[str]], subprocess.CompletedProcess[str]] = _qstat
+) -> dict[str, str] | None:
     """Return fields, None for an explicitly missing job, or raise on transport errors."""
     # A second query only helps when the server does not support history.
     # In particular, do not double a timeout, local overload or transport error.
     detail = ""
     for command in (["qstat", "-x", "-f", job_id], ["qstat", "-f", job_id]):
         try:
-            result = subprocess.run(
-                command,
-                check=False,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=QSTAT_TIMEOUT_SECONDS,
-            )
+            result = query(command)
         except subprocess.TimeoutExpired as error:
             raise PBSQueryError(f"{' '.join(command)} timed out after {QSTAT_TIMEOUT_SECONDS} s") from error
         if result.returncode == 0:

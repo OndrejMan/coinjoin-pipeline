@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import queue
 import re
 import signal
@@ -12,7 +13,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Callable, Iterator, TextIO
@@ -23,9 +24,10 @@ from .run_records import StageState, add_namespace_argument
 from .console import EXIT_FAILURE, EXIT_INTERRUPTED, EXIT_OK, fail
 from .execution.kubernetes import kubectl_command, resolve_kubeconfig
 from .execution.pbs.defaults import MAINNET_SYNC_RESOURCES
-from .execution.pbs.status import job_details
+from .execution.pbs.status import QSTAT_TIMEOUT_SECONDS, job_details
 from .execution.pbs.submission import recorded_pbs_job_ids
 from .execution.probes import PROBE_TERMINAL
+from .node.s5client import S5Client
 from .paths import default_runs_root
 from .run_ids import is_valid_run_id, RUN_ID_RULE
 from .run_records import marker_state
@@ -43,6 +45,7 @@ from .storage.s3 import (
 
 DEFAULT_WAIT_SECONDS = 120
 LIVE_WATCH_SECONDS = 120
+S3_READ_SECONDS = 20
 POD_DISCOVERY_POLL_SECONDS = 10
 #: Discovery already obtained the job state. Local log reads need no scheduler call.
 PBS_STATUS_POLL_SECONDS = 60
@@ -63,8 +66,71 @@ OUTER_POD_SELECTOR = "app.kubernetes.io/name=coinjoin-s3"
 PBS_SUBMISSION_RE = re.compile(r"\[pbs\] Submitted (?P<stage>[a-z0-9-]+)(?: S3-compatible)? PBS job: (?P<job_id>\S+)")
 
 
-def _pbs_job_details(stage: str, job_id: str) -> PbsJob:
-    fields = job_details(job_id)
+class _WatchExpired(Exception):
+    """The viewer's time is up, independently of the remote job's state."""
+
+
+@dataclass
+class _WatchReads:
+    """Short-lived probes owned by this viewer, including ones started in reader threads."""
+
+    deadline: float
+    stop: threading.Event = field(default_factory=threading.Event)
+
+    def run(
+        self, command: list[str], *, timeout: float = QSTAT_TIMEOUT_SECONDS, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        now = time.monotonic()
+        if self.stop.is_set() or now >= self.deadline:
+            raise _WatchExpired
+        end = min(self.deadline, now + timeout)
+        # A frontend wrapper may itself have a child. Only this read owns the new group.
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True
+        ) as process:
+            try:
+                while not self.stop.is_set():
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        if end == self.deadline:
+                            raise _WatchExpired
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    try:
+                        # SIGINT and SIGALRM reach the main thread only. Recheck cancellation
+                        # without launching another command or blocking cleanup on a slow read.
+                        out, err = process.communicate(timeout=min(remaining, 0.2))
+                    except subprocess.TimeoutExpired:
+                        continue
+                    return subprocess.CompletedProcess(command, process.returncode, out, err)
+                raise _WatchExpired
+            finally:
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+
+class _WatchS5Client(S5Client):
+    def __init__(self, endpoint: str, credentials: str, profile: str, *, reads: _WatchReads) -> None:
+        super().__init__(endpoint, credentials, profile)
+        self.reads = reads
+
+    def run(
+        self, *arguments: object, check: bool = False, timeout: float | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        limit = S3_READ_SECONDS if timeout is None else min(S3_READ_SECONDS, timeout)
+        try:
+            result = self.reads.run(self.command(*arguments), timeout=limit, env=self.environment)
+        except subprocess.TimeoutExpired as error:
+            raise ArtifactTransportError(f"s5cmd read timed out after {limit:g} s") from error
+        if check:
+            result.check_returncode()
+        return result
+
+
+def _pbs_job_details(stage: str, job_id: str, reads: _WatchReads | None = None) -> PbsJob:
+    fields = job_details(job_id) if reads is None else job_details(job_id, query=reads.run)
     if fields is None:
         raise RuntimeError(f"cannot inspect PBS job {job_id}: job not found")
     output = fields.get("Output_Path")
@@ -288,6 +354,7 @@ def _pbs_reader(
     *,
     tail: int,
     follow: bool,
+    reads: _WatchReads | None = None,
 ) -> None:
     observed = job.observed
     job_id = observed.job_id
@@ -319,7 +386,9 @@ def _pbs_reader(
                 break
             if observed.phase != PROBE_TERMINAL and time.monotonic() >= next_status:
                 try:
-                    refreshed = _pbs_job_details(job.stage, job_id).observed
+                    refreshed = _pbs_job_details(job.stage, job_id, reads).observed
+                except _WatchExpired:
+                    break
                 except (FileNotFoundError, RuntimeError) as error:
                     messages.put((name, f"qstat unavailable: {error}"))
                     break
@@ -360,6 +429,8 @@ def _conductor_log_reader(
                 # The marker first: the log read after it holds everything the job wrote.
                 ended = marker_state(access, *markers) is not None
                 result = run_s5cmd(access, "cat", uri)
+            except _WatchExpired:
+                break
             except ArtifactTransportError as error:
                 messages.put((name, f"S3 unavailable: {error}"))
                 break
@@ -389,11 +460,12 @@ def stream_sources(
     readers: dict[str, Reader] | None = None,
     tail: int = 200,
     follow: bool = True,
+    reads: _WatchReads | None = None,
 ) -> int:
     messages: queue.Queue[tuple[str, str | None]] = queue.Queue()
     processes: dict[str, subprocess.Popen[str]] = {}
     threads: list[threading.Thread] = []
-    stop = threading.Event()
+    stop = reads.stop if reads else threading.Event()
     save_file = None
     if save_path is not None:
         save_path = save_path.expanduser().resolve()
@@ -420,7 +492,7 @@ def stream_sources(
             thread = threading.Thread(
                 target=_pbs_reader,
                 args=(name, job, messages, stop),
-                kwargs={"tail": tail, "follow": follow},
+                kwargs={"tail": tail, "follow": follow, "reads": reads},
                 daemon=True,
             )
             thread.start()
@@ -452,6 +524,7 @@ def stream_sources(
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait()
         for thread in threads:
             thread.join(timeout=1)
         if save_file is not None:
@@ -521,6 +594,7 @@ def _pbs_sources(
     runs_root: Path | None,
     frontend_log: Path | None,
     s3: S3Target | None = None,
+    reads: _WatchReads | None = None,
 ) -> dict[str, PbsJob]:
     root = runs_root.expanduser().resolve() if runs_root else default_runs_root()
     run_dir = args.run_dir.expanduser().resolve() if args.run_dir else root / args.run_id
@@ -551,7 +625,7 @@ def _pbs_sources(
     skipped: list[str] = []
     for stage, job_id in sorted(job_ids.items()):
         try:
-            job = _pbs_job_details(stage, job_id)
+            job = _pbs_job_details(stage, job_id, reads)
         except RuntimeError as error:
             skipped.append(f"{stage}={job_id}")
             print(f"[WARN] skipping {stage}={job_id}: {error}", file=sys.stderr)
@@ -564,10 +638,6 @@ def _pbs_sources(
     if not pbs_jobs:
         raise _SourceError(f"none of the discovered PBS jobs could be inspected: {', '.join(skipped)}")
     return pbs_jobs
-
-
-class _WatchExpired(Exception):
-    """The viewer's time is up, independently of the remote job's state."""
 
 
 def _expire_watch(_signum: int, _frame: object) -> None:
@@ -588,18 +658,23 @@ def main(
     # One deadline from discovery through the last line. It also interrupts a
     # blocking kubectl or a silent messages.get(), unwinding stream_sources' cleanup.
     previous = signal.signal(signal.SIGALRM, _expire_watch)
+    # A frontend disconnect sends SIGTERM to the viewer's group. Unwind the
+    # readers as on Ctrl+C so their separate probe groups are stopped as well.
+    previous_term = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
+        reads = _WatchReads(time.monotonic() + LIVE_WATCH_SECONDS)
         signal.setitimer(signal.ITIMER_REAL, LIVE_WATCH_SECONDS)
-        return _watch(args, runs_root)
+        return _watch(args, runs_root, reads)
     except _WatchExpired:
         print("[watch] Two-minute limit reached. Run watch again to continue viewing.", flush=True)
         return EXIT_OK
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+        signal.signal(signal.SIGTERM, previous_term)
 
 
-def _watch(args: argparse.Namespace, runs_root: Path | None) -> int:
+def _watch(args: argparse.Namespace, runs_root: Path | None, reads: _WatchReads | None = None) -> int:
     watch_kubernetes = not args.pbs_only
     watch_pbs = args.pbs or args.pbs_only or bool(args.pbs_job)
     components = ALL_COMPONENTS if args.all else {item.strip() for item in args.components.split(",") if item.strip()}
@@ -617,6 +692,9 @@ def _watch(args: argparse.Namespace, runs_root: Path | None) -> int:
         if args.conductor_log:
             try:
                 s3 = s3_arguments_root(args).run(args.run_id)
+                if reads:
+                    access = replace(s3.access, client_factory=partial(_WatchS5Client, reads=reads))
+                    s3 = replace(s3, access=access)
             except ValueError as error:
                 raise _SourceError(f"--conductor-log: {error}") from error
             readers["conductor"] = partial(
@@ -630,7 +708,7 @@ def _watch(args: argparse.Namespace, runs_root: Path | None) -> int:
             # setup) is what --tail would cut off first.
             sources["frontend"] = ["tail", "-n", "+1", *(["-f"] if follow else []), str(frontend_log)]
         if watch_pbs:
-            pbs_jobs = _pbs_sources(args, runs_root, frontend_log, s3)
+            pbs_jobs = _pbs_sources(args, runs_root, frontend_log, s3, reads)
     except _SourceError as error:
         return fail(str(error))
 
@@ -647,6 +725,7 @@ def _watch(args: argparse.Namespace, runs_root: Path | None) -> int:
             readers=readers,
             tail=args.tail,
             follow=follow,
+            reads=reads,
         )
     except FileNotFoundError as error:
         return fail(f"required command not found: {error.filename}")
