@@ -226,7 +226,7 @@ jobs:
           PBS_TEST_STORAGE_ROOT: /storage/github-runner
           KUBERNETES_S3_TIMEOUT: 240m
           TEST_RESULT_DIR: ${{ github.workspace }}/github-test-results
-        run: ./tests/test-kubernetes-s3-minio.sh wasabi
+        run: uv run --frozen --no-dev --python 3.14 ./tests/test-kubernetes-s3-minio.sh wasabi
 
       - name: Upload S3 e2e artifacts
         if: always()
@@ -263,7 +263,7 @@ jobs:
           BITCOIN_BLOCK_ARCHIVE_S3_TIMEOUT: 35m
           BITCOIN_BLOCK_ARCHIVE_DIR: ${{ github.workspace }}/bitcoin-block-archive
           TEST_RESULT_DIR: ${{ github.workspace }}/github-test-results
-        run: ./tests/test-bitcoin-block-archive-s3-minio.sh
+        run: uv run --frozen --no-dev --python 3.14 ./tests/test-bitcoin-block-archive-s3-minio.sh
 
       - name: Upload bitcoin-block-archive S3 e2e artifacts
         if: always()
