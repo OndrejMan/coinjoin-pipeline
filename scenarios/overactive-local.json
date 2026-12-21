@@ -12,7 +12,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 1000000,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -28,7 +28,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 40,
+        "anon_score_target": null,
         "redcoin_isolation": true
       },
       "joinmarket": null
@@ -44,7 +44,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 37,
+        "anon_score_target": null,
         "redcoin_isolation": true
       },
       "joinmarket": null
@@ -57,7 +57,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -70,7 +70,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -83,7 +83,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -96,7 +96,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -111,7 +111,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -124,7 +124,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -137,7 +137,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -150,7 +150,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -166,7 +166,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -179,7 +179,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -192,7 +192,7 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
@@ -205,14 +205,14 @@
       "stop_rounds": null,
       "version": null,
       "wasabi": {
-        "anon_score_target": 5,
+        "anon_score_target": null,
         "redcoin_isolation": null
       },
       "joinmarket": null
     }
   ],
   "distributor_version": null,
-  "default_anon_score_target": 2,
+  "default_anon_score_target": null,
   "default_redcoin_isolation": null,
   "backend": {
     "MaxInputCountByRound": 100,
