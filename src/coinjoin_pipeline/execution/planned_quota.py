@@ -48,6 +48,7 @@ def personal_limits(text: str | None) -> dict[str, int]:
     if not isinstance(values, dict):
         raise ValueError("expected an object of resource percentages")
     for key, value in values.items():
-        if key not in PLANNED_QUOTA_RESOURCES or type(value) is not int or not 0 <= value <= 100:
+        valid_percentage = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100
+        if key not in PLANNED_QUOTA_RESOURCES or not valid_percentage:
             raise ValueError(f"{key} must name a supported resource with an integer percentage from 0 to 100")
     return {key: value for key, value in values.items() if value < 100}
