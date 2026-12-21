@@ -363,6 +363,28 @@ launch and every retry (`execution/quota_admission.py`). A dry run, an
 already uploaded emulation and adoption of a live Job skip this check.
 Standalone `emulate` has no conductor or retries.
 
+An `emulate` or `full-run` YAML can override individual engine pod fields for
+that experiment. For example, inside the existing Kubernetes section use
+
+```yaml
+kubernetes:
+  resources:
+    wasabi-client:
+      cpu_request: 0.1
+      memory_limit_mib: 768
+    wasabi-coordinator:
+      cpu_limit: 5
+      memory_request_mib: 1200
+```
+
+Use the active engine role names from `cjp resources --json`. CPU uses cores in
+steps of 0.001 and memory uses whole MiB. Each role inherits its scenario tier,
+including the original limit when only its request changes. The controller and
+uploader keep their own budgets. Check the peak with `cjp plan FILE.yaml --json`.
+The conductor preserves this mapping on retries. Only a run with overrides uses
+the manager's `--pod-resources` option, which requires an image supporting it.
+The manager records the effective sizes in `coinjoin_emulator_data/pod_resources.json`.
+
 - The emulator exports its resolved pod quantities and client version rules
   with `python3 -m manager.resources`. Its private multiplier stays in the
   emulator. The pipeline ships this schema 3 export in

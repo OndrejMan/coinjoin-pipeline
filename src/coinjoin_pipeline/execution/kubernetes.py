@@ -604,6 +604,11 @@ def render_emulation_resources(config: Experiment, scenario_json: str) -> str:
         _field_env("COINJOIN_OWNER_POD_NAMESPACE", "metadata.namespace"),
     ]
     rules = list(EMULATION_ROLE_RULES)
+    if kubernetes.resources:
+        # A manager image predating this option must reject it rather than silently
+        # launching a different profile from the one admitted by the queue.
+        env.append(_env("COINJOIN_POD_RESOURCES", json.dumps(kubernetes.resources, separators=(",", ":"))))
+        controller += ' --pod-resources "$COINJOIN_POD_RESOURCES"'
     if config.action == "full-run":
         env.append(_env("COINJOIN_K8S_PREALLOCATE", "1"))
         rules.append(_gate_rule(run_id, config.engine, scenario_json))

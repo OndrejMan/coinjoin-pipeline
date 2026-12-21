@@ -56,6 +56,7 @@ def _details(config: Experiment, plan: ExecutionPlan) -> dict[str, object]:
             "engine": config.engine,
             "namespace": cluster.namespace,
             "quota": json.loads(annotation(experiment_peak(config, preview=True))),
+            **({"resources": cluster.resources} if cluster.resources else {}),
             "timeout_seconds": config.emulation_timeout,
             "retries": config.emulation_retries,
             "images": [

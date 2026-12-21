@@ -16,6 +16,7 @@ from .configuration import (
     config_value,
     replace_path,
 )
+from .execution.emulation_quota import experiment_peak
 from .execution.run_manifest import ManifestPublication
 from .execution.stages import default_blocksci_workflow
 from .images import Images, resolve_images
@@ -86,6 +87,13 @@ def resolve_configuration(settings: PipelineConfiguration) -> PipelineConfigurat
         config = replace(config, scenario=str(Path(config.scenario).expanduser().resolve()))
     resolved = PipelineConfiguration(config, launch)
     resolved.validate()
+    if config.kubernetes.resources and config.scenario and not launch.resume_run:
+        # Check the resolved tier before staging anything. A Lab preview can
+        # precede the scenario upload, so the conductor checks the file again.
+        try:
+            experiment_peak(config, preview=True)
+        except ValueError as error:
+            raise ConfigurationError(f"kubernetes.resources: {error}") from error
     return resolved
 
 

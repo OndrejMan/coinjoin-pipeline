@@ -180,6 +180,10 @@ HELP = {
         "JSON object of Kubernetes resource names to maximum integer percentages of namespace "
         "quota for this owner, including pending Job reservations (0-100, default 100)"
     ),
+    "kubernetes.resources": (
+        "optional overrides by emulator pod role: cpu_request and cpu_limit in cores, "
+        "memory_request_mib and memory_limit_mib in MiB. Omitted fields keep their tier defaults"
+    ),
     "kubernetes.planned_quota": (
         "JSON object of the run's peak ResourceQuota use, e.g. "
         '\'{"requests.cpu": "21.7", "requests.memory": "68719476736"}\'; the S3 emulation Job '

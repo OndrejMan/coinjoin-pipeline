@@ -11,7 +11,6 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING
-from pathlib import Path
 from typing import TypedDict
 
 from coinjoin_pipeline.configuration import Experiment, required
@@ -25,14 +24,12 @@ from coinjoin_pipeline.execution.kubernetes import (
 )
 from coinjoin_pipeline.execution.markers import RunSetupError
 from coinjoin_pipeline.execution.planned_quota import PLANNED_QUOTA_ANNOTATION, PLANNED_QUOTA_RESOURCES, SERVICE_RESOURCES
+from coinjoin_pipeline.execution.pod_overrides import MODEL, PodOverrides, apply_overrides, parse_overrides
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
 from coinjoin_pipeline.paths import scenarios_dir
 
 Usage = Counter[str]
 MIB = 1024**2
-MODEL = json.loads(Path(__file__).with_name("emulator_resources.json").read_text(encoding="utf-8"))
-if MODEL["schema_version"] != 3:
-    raise ValueError("Unsupported emulator resource model version")
 _PERSONAL_MARGIN = Usage({"requests.cpu": 250, "limits.cpu": 250, "requests.memory": 512 * MIB, "limits.memory": 512 * MIB})
 _SHARED_MARGIN = Usage({**_PERSONAL_MARGIN, "requests.cpu": 2000, "limits.cpu": 3000})
 _ALIASES = {"cpu": "requests.cpu", "memory": "requests.memory", "count/services": "services"}
@@ -188,7 +185,7 @@ def lab_profiles() -> dict[str, object]:
     }
 
 
-def scenario_peak(engine: str, scenario: dict) -> Usage:
+def scenario_peak(engine: str, scenario: dict, resources: PodOverrides | None = None) -> Usage:
     """Count every wallet, including delayed starts, and each required service only once."""
     wallets = scenario["wallets"]
     if engine == "joinmarket":
@@ -201,9 +198,17 @@ def scenario_peak(engine: str, scenario: dict) -> Usage:
         base = sorted({role for layout in layouts.values() for role in layout["base"]})
         clients = [layouts[v]["client"] for v in versions]
     tier = "small_run" if "wasabi-coordinator" in base else "integrated_small_run"
+    overrides = parse_overrides(resources) if resources else {}
+    roles = Counter([*base, *clients])
+    inactive = overrides.keys() - roles.keys()
+    if inactive:
+        raise ValueError(f"kubernetes.resources: inactive pod roles: {', '.join(sorted(inactive))}")
     peak = Usage()
-    for role in [*base, *clients]:
-        peak += _job_pod() if role == "Job" else _engine_pod(role, client_count=len(wallets), tier=tier)
+    for role, count in roles.items():
+        cost = _job_pod() if role == "Job" else _engine_pod(role, client_count=len(wallets), tier=tier)
+        if role in overrides:
+            apply_overrides(role, cost, overrides)
+        peak.update({key: amount * count for key, amount in cost.items()})
     return peak
 
 
@@ -211,13 +216,15 @@ def experiment_peak(experiment: Experiment, *, preview: bool = False) -> Usage:
     """The launcher may reserve more, never less than the bundled scenario needs."""
     plan = plan_usage(json.loads(experiment.kubernetes.planned_quota or "{}"))
     # The Lab previews drafts before their scenario file exists on the frontend.
-    if preview and all(plan[key] for key in PLANNED_QUOTA_RESOURCES):
+    if preview and not experiment.kubernetes.resources and all(plan[key] for key in PLANNED_QUOTA_RESOURCES):
         return plan
     source = scenario_source_path(required(experiment.scenario, "scenario"), scenarios_dir())
     if preview and not source.is_file():
         return plan
     try:
-        return plan | scenario_peak(experiment.engine, json.loads(source.read_text(encoding="utf-8")))
+        return plan | scenario_peak(
+            experiment.engine, json.loads(source.read_text(encoding="utf-8")), experiment.kubernetes.resources
+        )
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         raise ValueError(f"Cannot determine the emulation peak from {source}: {error}") from error
 

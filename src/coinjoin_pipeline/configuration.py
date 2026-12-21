@@ -11,6 +11,7 @@ from types import NoneType, UnionType
 from typing import Literal, Mapping, TypeVar, Union, get_args, get_origin
 
 from coinjoin_pipeline.execution.pbs.defaults import PBSMultijob, PBSScratchType
+from coinjoin_pipeline.execution.pod_overrides import PodOverrides, parse_overrides
 from coinjoin_pipeline.execution.stages import BlockSciOperation, BlockSciTask, BlockSciWorkflow
 
 T = TypeVar("T")
@@ -74,6 +75,7 @@ class KubernetesConfiguration(ConfigurationModel):
     owner: str | None = option(None)
     # The run's peak quota as JSON, kept on the Job so any Lab reserves it before the pods exist.
     planned_quota: str | None = option(None)
+    resources: PodOverrides | None = option(None, actions=("full-run", "emulate"))
     personal_limits: str | None = option(None)
 
 
@@ -459,6 +461,11 @@ def without_none(annotation):
 
 
 def decode_value(annotation, value, location):
+    if annotation == PodOverrides:
+        try:
+            return parse_overrides(value)
+        except ValueError as error:
+            raise ConfigurationError(f"{location}: {error}") from error
     if is_dataclass(annotation):
         return decode_model(annotation, value, location)
     origin, arguments = get_origin(annotation), get_args(annotation)
@@ -534,7 +541,7 @@ def option_specs(model_type=None, prefix=""):
 def flatten_mapping(data, prefix=""):
     for key, value in data.items():
         path = f"{prefix}.{key}" if prefix else key
-        if isinstance(value, Mapping):
+        if isinstance(value, Mapping) and path != "kubernetes.resources":
             yield from flatten_mapping(value, path)
         else:
             yield path
