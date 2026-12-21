@@ -105,10 +105,10 @@ def _pod(spec: dict) -> Usage:
     return peak
 
 
-def _engine_pod(role: str, *, client_count: int | None = None) -> Usage:
+def _engine_pod(role: str, *, client_count: int | None = None, tier: str = "small_run") -> Usage:
     """Round the quantities exported by the emulator just like a live Kubernetes pod."""
     profile = MODEL["containers"][role]
-    small = profile.get("small_run")
+    small = profile.get(tier)
     use_small = small and client_count is not None and client_count <= small["max_clients"]
     cost = _container(small if use_small else profile)
     cost.update({"pods": 1, "services": 1, "services.nodeports": profile["node_ports"]})
@@ -162,20 +162,25 @@ def _lab_usage(cost: Usage) -> dict[str, float]:
     return {key: cost[key] / 1000 if key.endswith(".cpu") else cost[key] for key in PLANNED_QUOTA_RESOURCES}
 
 
+def _small_profiles(tier: str) -> dict[str, dict]:
+    return {
+        role: {
+            "max_clients": small["max_clients"],
+            "usage": _lab_usage(_engine_pod(role, client_count=small["max_clients"], tier=tier)),
+        }
+        for role, profile in MODEL["containers"].items()
+        if (small := profile.get(tier))
+    }
+
+
 def lab_profiles() -> dict[str, object]:
     """The offline Lab consumes pod costs, scenario layouts and admission margins together."""
     return {
         "schema_version": 3,
         "layouts": {"wasabi": _WASABI, "joinmarket": _JOINMARKET},
         "margins": {"personal": _lab_usage(_PERSONAL_MARGIN), "shared": _lab_usage(_SHARED_MARGIN)},
-        "small_runs": {
-            role: {
-                "max_clients": small["max_clients"],
-                "usage": _lab_usage(_engine_pod(role, client_count=small["max_clients"])),
-            }
-            for role, profile in MODEL["containers"].items()
-            if (small := profile.get("small_run"))
-        },
+        "small_runs": _small_profiles("small_run"),
+        "integrated_small_runs": _small_profiles("integrated_small_run"),
         "pods": {
             "Job": _lab_usage(_job_pod()),
             **{role: _lab_usage(_engine_pod(role)) for role in MODEL["containers"]},
@@ -195,9 +200,10 @@ def scenario_peak(engine: str, scenario: dict) -> Usage:
         layouts = {v: _layout(v) for v in {default, scenario.get("distributor_version") or default, *versions}}
         base = sorted({role for layout in layouts.values() for role in layout["base"]})
         clients = [layouts[v]["client"] for v in versions]
+    tier = "small_run" if "wasabi-coordinator" in base else "integrated_small_run"
     peak = Usage()
     for role in [*base, *clients]:
-        peak += _job_pod() if role == "Job" else _engine_pod(role, client_count=len(wallets))
+        peak += _job_pod() if role == "Job" else _engine_pod(role, client_count=len(wallets), tier=tier)
     return peak
 
 
@@ -285,6 +291,7 @@ def decide(
     *, services: list[dict] | None = None, shares: dict[str, int] | None = None,
 ) -> Decision:
     observed, pending = _committed(pods, jobs, services or [])
+    committed = Usage()
     if shares:
         if not owner:
             raise RunSetupError("Personal quota limits require an owner")

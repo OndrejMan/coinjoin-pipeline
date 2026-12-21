@@ -373,7 +373,9 @@ Standalone `emulate` has no conductor or retries.
   layouts, pod costs, small-run variants and margins feed the conductor and
   `cjp resources --json`. The Lab uses this second export offline. The
   small-run threshold counts all wallets, including delayed starts, and
-  excludes the distributor. The named release comes first in the Wasabi
+  excludes the distributor. The resolved layout selects `small_runs` when
+  a separate Wasabi coordinator is present and `integrated_small_runs` for
+  the older combined backend. JoinMarket keeps its base sizes. The named release comes first in the Wasabi
   layouts, followed by numeric version floors in descending order.
 - In a namespace with quotas, compute the peak from the bundled scenario
   even if the Lab supplied a complete `kubernetes.planned_quota`. Keep the

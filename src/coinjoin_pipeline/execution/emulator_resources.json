@@ -10,6 +10,17 @@
       "limits": {
         "cpu": 3.0,
         "memory": "768.0Mi"
+      },
+      "small_run": {
+        "max_clients": 27,
+        "requests": {
+          "cpu": 0.25,
+          "memory": "256Mi"
+        },
+        "limits": {
+          "cpu": 3.0,
+          "memory": "384.0Mi"
+        }
       }
     },
     "wasabi-backend": {
@@ -23,6 +34,17 @@
         "memory": "1536.0Mi"
       },
       "small_run": {
+        "max_clients": 27,
+        "requests": {
+          "cpu": 0.25,
+          "memory": "640Mi"
+        },
+        "limits": {
+          "cpu": 3.0,
+          "memory": "960.0Mi"
+        }
+      },
+      "integrated_small_run": {
         "max_clients": 27,
         "requests": {
           "cpu": 1.25,
@@ -47,12 +69,12 @@
       "small_run": {
         "max_clients": 27,
         "requests": {
-          "cpu": 2.0,
-          "memory": "1536Mi"
+          "cpu": 1.0,
+          "memory": "1024Mi"
         },
         "limits": {
           "cpu": 4.0,
-          "memory": "2304.0Mi"
+          "memory": "1536.0Mi"
         }
       }
     },
@@ -65,6 +87,17 @@
       "limits": {
         "cpu": 1.5,
         "memory": "1152.0Mi"
+      },
+      "small_run": {
+        "max_clients": 27,
+        "requests": {
+          "cpu": 0.15,
+          "memory": "512Mi"
+        },
+        "limits": {
+          "cpu": 1.5,
+          "memory": "768.0Mi"
+        }
       }
     },
     "wasabi-client-legacy": {
@@ -89,6 +122,17 @@
         "memory": "960.0Mi"
       },
       "small_run": {
+        "max_clients": 27,
+        "requests": {
+          "cpu": 0.075,
+          "memory": "448Mi"
+        },
+        "limits": {
+          "cpu": 0.151,
+          "memory": "672.0Mi"
+        }
+      },
+      "integrated_small_run": {
         "max_clients": 27,
         "requests": {
           "cpu": 0.1,
