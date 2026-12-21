@@ -96,7 +96,7 @@ class Cluster:
         ("wasabi", "2.6.0", 31, 8950, 19681, 36),
         ("wasabi", "2.6.0", 62, 12050, 24362, 67),
         ("wasabi", "latest", 10, 4850, 11510, 14),
-        ("wasabi", "2.0.3", 1, 4150, 9450, 5),
+        ("wasabi", "2.0.3", 1, 3400, 9450, 5),
         ("joinmarket", "joinmarket", 2, 2950, 6902, 7),
     ],
 )
@@ -109,7 +109,13 @@ def test_peak_includes_all_wallets_and_the_job(engine, version, size, requests, 
 
 @pytest.mark.parametrize(
     ("wallets", "cpu_milli", "memory_mib", "limit_cpu_milli", "limit_memory_mib"),
-    [(16, 7450, 15232, 15416, 23424), (146, 20450, 98432, 37046, 148224)],
+    [
+        (16, 6700, 12416, 15416, 19200),
+        (17, 6800, 12928, 15567, 19968),
+        (27, 7800, 18048, 17077, 27648),
+        (28, 8650, 22912, 19228, 34944),
+        (146, 20450, 98432, 37046, 148224),
+    ],
 )
 def test_wasabi_26_quota_for_long_and_large_runs(wallets, cpu_milli, memory_mib, limit_cpu_milli, limit_memory_mib):
     need = quota.scenario_peak("wasabi", scenario(wallets))
