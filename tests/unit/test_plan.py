@@ -94,10 +94,11 @@ def test_preview_computes_the_local_scenario_quota_including_services(tmp_path, 
     scenario.write_text(json.dumps({"default_version": "2.6.0", "wallets": [{}]}))
     args = ["plan", str(EXAMPLES / "metacentrum-regtest-s3.yaml"), "--json", "--set", f"scenario={scenario}"]
     assert cli.main(args) == 0
+    # Small Wasabi 2.6.0 run: Job, Bitcoin Core, backend, coordinator, distributor, wallet.
     assert json.loads(capsys.readouterr().out)["emulation"]["quota"] == {
-        "requests.cpu": "5.95", "limits.cpu": "13.151",
-        "requests.memory": str((640 + 512 + 1024 + 2048 + 768 + 640) * 2**20),
-        "limits.memory": str((1536 + (512 + 1024 + 2048 + 768 + 640) * 3 // 2) * 2**20),
+        "requests.cpu": "2.075", "limits.cpu": "13.151",
+        "requests.memory": str((640 + 256 + 640 + 1024 + 512 + 448) * 2**20),
+        "limits.memory": str((1536 + 384 + 960 + 1536 + 768 + 672) * 2**20),
         "pods": "6", "services": "5", "services.nodeports": "6",
     }
 
