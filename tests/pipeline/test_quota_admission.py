@@ -473,3 +473,15 @@ def test_foreign_configmap_is_never_modified(tmp_path):
     with pytest.raises(RunSetupError, match="another application"):
         Run(submitted=1).drive(config(tmp_path), cluster=cluster)
     assert all(verb == "get" for verb, _ in cluster.calls)
+
+
+def test_personal_share_counts_own_peak_once_and_keeps_namespace_constraint():
+    pods = [pod("2"), pod("3", owner="bob")]
+    jobs = [job("3")]
+    shares = {"requests.cpu": 50}
+    need = quota.Usage({"requests.cpu": 2000})
+    assert quota.decide([limit("10")], pods, jobs, need, "alice", shares=shares).fits
+    assert not quota.decide([limit("10")], pods, [job("3.1")], need, "alice", shares=shares).fits
+    assert not quota.decide([limit("10", "9")], pods, jobs, need, "alice", shares=shares).fits
+    with pytest.raises(RunSetupError, match="Personal limit"):
+        quota.decide([limit("3")], [], [], need, "alice", shares=shares)

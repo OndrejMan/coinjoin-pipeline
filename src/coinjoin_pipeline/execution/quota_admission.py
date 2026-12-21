@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from coinjoin_pipeline.execution.planned_quota import personal_limits
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration
 from coinjoin_pipeline.execution import emulation_quota as quota
 from coinjoin_pipeline.execution.kubernetes import (
@@ -179,7 +180,9 @@ def admission(settings: PipelineConfiguration, attempt: int, budget: QuotaBudget
             jobs = namespace.items("jobs.batch")
             pods = namespace.items("pods")
             services = namespace.items("services") if quota.has_service_quota(quotas) else []
-            decision = quota.decide(quotas, pods, jobs, need, cluster.owner, services=services)
+            decision = quota.decide(
+                quotas, pods, jobs, need, cluster.owner, services=services, shares=personal_limits(cluster.personal_limits)
+            )
             if not decision.fits:
                 raise _Wait(decision.detail)
             claim = namespace.exchange(revision, int(time.time()) + CLAIM_SECONDS)

@@ -74,6 +74,7 @@ class KubernetesConfiguration(ConfigurationModel):
     owner: str | None = option(None)
     # The run's peak quota as JSON, kept on the Job so any Lab reserves it before the pods exist.
     planned_quota: str | None = option(None)
+    personal_limits: str | None = option(None)
 
 
 @dataclass(frozen=True, slots=True)

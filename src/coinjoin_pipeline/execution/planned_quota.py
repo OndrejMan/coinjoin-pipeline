@@ -38,3 +38,16 @@ def planned_quota_annotation(text: str) -> str:
         if not isinstance(quantity, str) or not _QUANTITY.fullmatch(quantity):
             raise ValueError(f'{resource} must be a Kubernetes quantity string such as "1.5" or "2Gi"')
     return json.dumps({key: value[key] for key in PLANNED_QUOTA_RESOURCES if key in value}, separators=(",", ":"))
+
+
+def personal_limits(text: str | None) -> dict[str, int]:
+    """Only constrained resources need a separate owner budget."""
+    if text is None:
+        return {}
+    values = json.loads(text)
+    if not isinstance(values, dict):
+        raise ValueError("expected an object of resource percentages")
+    for key, value in values.items():
+        if key not in PLANNED_QUOTA_RESOURCES or type(value) is not int or not 0 <= value <= 100:
+            raise ValueError(f"{key} must name a supported resource with an integer percentage from 0 to 100")
+    return {key: value for key, value in values.items() if value < 100}

@@ -282,9 +282,18 @@ class Decision:
 
 def decide(
     quotas: list[dict], pods: list[dict], jobs: list[dict], need: Usage, owner: str | None,
-    *, services: list[dict] | None = None,
+    *, services: list[dict] | None = None, shares: dict[str, int] | None = None,
 ) -> Decision:
     observed, pending = _committed(pods, jobs, services or [])
+    if shares:
+        if not owner:
+            raise RunSetupError("Personal quota limits require an owner")
+
+        def mine(items: list[dict]) -> list[dict]:
+            return [item for item in items if (item["metadata"].get("labels") or {}).get(OWNER_LABEL) == owner]
+
+        active, reserved = _committed(mine(pods), mine(jobs), mine(services or []))
+        committed = active + reserved
     shared = not owner or any((item["metadata"].get("labels") or {}).get(OWNER_LABEL) != owner for item in pods + jobs)
     margin = _SHARED_MARGIN if shared else _PERSONAL_MARGIN
     fits = True
@@ -304,6 +313,12 @@ def decide(
             used = max(observed[key], quantity(key, status["used"][raw]))
             buffer = min(margin.get(key, 0), limit - need[key])
             free = limit - used - pending[key] - buffer
+            if shares and key in shares:
+                cap = limit * shares[key] // 100
+                if need[key] > cap:
+                    raise RunSetupError(f"Personal limit for {key} is {shares[key]}% ({cap}), need {need[key]}")
+                free = min(free, cap - committed[key])
+                details.append(f"{owner} {key} personal={cap} committed={committed[key]}")
             fits = fits and free >= need[key]
             details.append(
                 f"{key} need={need[key]} free={free} hard={limit} used={used} pending={pending[key]} margin={buffer}"

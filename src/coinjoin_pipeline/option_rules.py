@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from exporters.verify_chain import is_block_hash
 
 from .configuration import Experiment, config_value, option_specs
-from .execution.planned_quota import planned_quota_annotation
+from .execution.planned_quota import personal_limits, planned_quota_annotation
 from .execution.pbs.defaults import MAINNET_SYNC_RESOURCES
 from .execution.pbs.validation import SHARED_STORAGE_ROOTS, kept_between_jobs, multijob_location
 from .run_ids import is_valid_run_id, RUN_ID_RULE
@@ -415,6 +415,13 @@ def _run_errors(config: Experiment, stages: StageConfiguration) -> list[str]:
             planned_quota_annotation(config.kubernetes.planned_quota)
         except ValueError as error:
             errors.append(f"kubernetes.planned_quota: {error}")
+    if config.kubernetes.personal_limits is not None:
+        if not emulation or not config.kubernetes.owner:
+            errors.append("kubernetes.personal_limits requires emulation and kubernetes.owner")
+        try:
+            personal_limits(config.kubernetes.personal_limits)
+        except ValueError as error:
+            errors.append(f"kubernetes.personal_limits: {error}")
     owner = config.kubernetes.owner
     if owner is not None and not KUBERNETES_LABEL_VALUE.fullmatch(owner):
         errors.append("kubernetes.owner must be a Kubernetes label value: 1-63 letters, digits, '-', '_' or '.'")

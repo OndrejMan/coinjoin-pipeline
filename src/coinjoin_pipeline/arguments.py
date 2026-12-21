@@ -176,6 +176,10 @@ HELP = {
     "kubernetes.btc_node_image": "Bitcoin node image of the S3 emulation",
     "kubernetes.btc_node_initial_block_count": ("blocks the S3 emulation's Bitcoin node mines before the run"),
     "kubernetes.image_pull_policy": ("imagePullPolicy of the S3 emulation's pods"),
+    "kubernetes.personal_limits": (
+        "JSON object of Kubernetes resource names to maximum integer percentages of namespace "
+        "quota for this owner, including pending Job reservations (0-100, default 100)"
+    ),
     "kubernetes.planned_quota": (
         "JSON object of the run's peak ResourceQuota use, e.g. "
         '\'{"requests.cpu": "21.7", "requests.memory": "68719476736"}\'; the S3 emulation Job '
