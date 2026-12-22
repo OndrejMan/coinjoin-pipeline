@@ -87,3 +87,20 @@ def test_version_text_and_options(capsys):
     assert main(["version", "--help"]) == 0
     assert "--json" in capsys.readouterr().out
     assert main(["version", "--typo"]) == 2
+
+
+def test_deployment_pins_survive_queue_bundle_without_guessing_latest(tmp_path, monkeypatch):
+    monkeypatch.setattr(manifest, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setenv("COINJOIN_PIPELINE_GIT_COMMIT", "a" * 40)
+    frontend = "ghcr.io/ondrejman/cj-frontend:abc@sha256:" + "e" * 64
+    lab = "ghcr.io/ondrejman/scenario-lab:latest"
+    monkeypatch.setenv("COINJOIN_FRONTEND_IMAGE", frontend)
+    monkeypatch.setenv("COINJOIN_LAB_IMAGE", lab)
+    monkeypatch.setenv("COINJOIN_LAB_SOURCE", "local")
+    assert manifest.pipeline_source()["deployment_images"] == {"frontend": frontend}
+    monkeypatch.setenv("COINJOIN_LAB_SOURCE", "image")
+    source = manifest.pipeline_source()
+    assert source["deployment_images"] == {"lab": lab, "frontend": frontend}
+    monkeypatch.setenv(manifest.PIPELINE_SOURCE_ENVIRONMENT, json.dumps(source))
+    monkeypatch.delenv("COINJOIN_FRONTEND_IMAGE")
+    assert manifest.initial_manifest()["pipeline_source"] == source

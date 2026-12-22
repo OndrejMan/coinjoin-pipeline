@@ -88,9 +88,24 @@ def pipeline_source() -> dict[str, object]:
     if recorded:
         # The job that drives a full-run runs the launcher's tree from a bundle without .git.
         source = json.loads(recorded)
-        return {"origin": source.get("origin"), "commit": source.get("commit"), "dirty": source.get("dirty")}
+        return {key: source[key] for key in ("origin", "commit", "dirty", "deployment_images") if key in source}
     commit = os.environ.get("COINJOIN_PIPELINE_GIT_COMMIT") or None
-    return {"origin": "image" if commit else "unknown", "commit": commit, "dirty": False if commit else None}
+    result: dict[str, object] = {
+        "origin": "image" if commit else "unknown",
+        "commit": commit,
+        "dirty": False if commit else None,
+    }
+    # These are deployment inputs. Never resolve a live tag to guess what was pulled at startup.
+    images = {}
+    for component in ("frontend", "lab"):
+        if component == "lab" and os.environ.get("COINJOIN_LAB_SOURCE") != "image":
+            continue
+        reference = os.environ.get(f"COINJOIN_{component.upper()}_IMAGE")
+        if reference and re.fullmatch(r"ghcr\.io/[a-zA-Z0-9._/-]+:[a-zA-Z0-9._-]+(?:@sha256:[a-f0-9]{64})?", reference):
+            images[component] = reference
+    if images:
+        result["deployment_images"] = images
+    return result
 
 
 def initial_manifest(**values: object) -> dict[str, object]:
