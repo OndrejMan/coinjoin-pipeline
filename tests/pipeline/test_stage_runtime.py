@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -176,6 +177,37 @@ def upload_inputs(job: dict[str, Path], inputs: dict[str, str]) -> None:
     for relative, content in inputs.items():
         remote(job, relative).parent.mkdir(parents=True, exist_ok=True)
         remote(job, relative).write_text(content)
+
+
+def test_report_keeps_only_portable_bundle_inputs_and_staged_exporters(job):
+    from coinjoin_pipeline.execution.conductor import _add_text
+
+    upload_inputs(job, REPORT_INPUTS)
+    bundle = remote(job, ".pipeline/conductor/bundle.tar.gz")
+    bundle.parent.mkdir(parents=True)
+    experiment = {
+        "action": "full-run", "run_id": "run-1", "scenario": "scenario.json",
+        "kubernetes": {"kubeconfig": "/private/kubeconfig", "pod_images": {"btc-node": "pinned"}},
+        "artifacts": {"credentials_file": "/private/credentials", "secret_name": "secret"},
+    }
+    with tarfile.open(bundle, "w:gz") as archive:
+        _add_text(archive, "experiment.yaml", json.dumps(experiment))
+        _add_text(archive, "scenario.json", '{"name":"original"}')
+        _add_text(archive, "image-lock.json", '{"images.emulator":{}}')
+        _add_text(archive, "source.json", '{"origin":"image"}')
+        _add_text(archive, "internal.env", "private")
+    process = start(job, report_script(job))
+    output, _ = process.communicate(timeout=60)
+    assert process.returncode == 0, output
+    saved = remote(job, "coinjoinPipeline_data/reproduction")
+    assert {p.name for p in saved.iterdir()} == {
+        "experiment.yaml", "image-lock.json", "scenario.json", "source.json", "exporters",
+    }
+    assert (saved / "exporters/worker.py").is_file()
+    assert json.loads((saved / "scenario.json").read_text()) == {"name": "original"}
+    replay = json.loads((saved / "experiment.yaml").read_text())
+    assert replay["kubernetes"] == {"pod_images": {"btc-node": "pinned"}}
+    assert "artifacts" not in replay and "run_id" not in replay
 
 
 def test_report_job_publishes_the_report_and_its_done_marker(job: dict[str, Path]) -> None:

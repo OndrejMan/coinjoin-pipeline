@@ -90,6 +90,7 @@ BLOCK_ARCHIVE = NODE / "block_archive.py"
 NOTEBOOK_SERVER = NODE / "blocksci_notebook.py"
 # Only the Dumplings baseline imports it; every other job script stays smaller.
 EXPLORER_OUTPUT = NODE / "explorer_output.py"
+REPRODUCTION = NODE / "reproduction.py"
 DUMPLINGS_JOBS = NODE / "dumplings_jobs.py"
 VERSION_JOBS = NODE / "version_jobs.py"
 # A chain scan runs Core and Dumplings as the mainnet synchronization's worker does.
@@ -662,4 +663,6 @@ def render_unified_report_pbs(
         "required_files": list(artifacts.required_files),
         "outputs": list(artifacts.outputs),
     }
-    return render_python_stage("unified-report", target, resources, image, settings, pins=pins)
+    return render_python_stage(
+        "unified-report", target, resources, image, settings, pins=pins, extra_files=(REPRODUCTION,)
+    )

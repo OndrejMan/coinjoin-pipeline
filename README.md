@@ -290,6 +290,14 @@ The bundle contains the actual scenario and pinned experiment. A new emulation c
 produce different transactions. Use the saved data for analytical comparisons and
 `--resume-run` only to continue the existing run.
 
+A normal report download includes `coinjoinPipeline_data/reproduction/`.
+It contains the staged exporter code and, for new full runs, the original
+`scenario.json`, `source.json`, `image-lock.json` and a portable `experiment.yaml`.
+Supply the new run's `artifacts` section and kubeconfig and choose a new ID.
+The inputs describe the original full run even after a later reanalysis.
+The private conductor bundle and the launch environment stay outside the report.
+The analyzer outputs and emulation data are separate downloads needed for offline verification.
+
 ### Verify a local run
 
 ```bash
@@ -303,7 +311,7 @@ the directory it checks.
 
 This read-only check uses the saved `coinjoinPipeline_data/unified_report.json`.
 It checks input files, exported blocks, emulator label sources and the exporter
-code in `.pipeline/exporters/` or the supplied directory. The input hashes cover
+code in `.pipeline/exporters/`, falling back to the report copy. An explicit directory takes precedence. The input hashes cover
 `coinjoin-analysis_data/wallets_info.json` and `wallets_coins.json` whenever
 present. These files supply wallet ownership when the baseline lacks it.
 The report also records the hashes of the Wasabi coordinator logs declared

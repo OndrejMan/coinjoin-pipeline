@@ -41,6 +41,8 @@ from coinjoin_pipeline.node.stage_settings import (
 
 def unified_report(stage: Stage) -> None:
     """Join the precomputed analyzer outputs into the JSON and Markdown report."""
+    from coinjoin_pipeline.node.reproduction import include_reproduction
+
     settings = cast(UnifiedReportSettings, stage.settings)
     stage.log("downloading lightweight report inputs")
     for name in settings["downloads"]:
@@ -64,6 +66,7 @@ def unified_report(stage: Stage) -> None:
     )
     for relative in settings["outputs"]:
         stage.require_file(relative, f"Unified S3 report did not produce {relative}")
+    include_reproduction(stage)
     stage.upload(stage.work / REPORT_DIR, REPORT_DIR)
     clear_completed_warning(stage)
     stage.log("report upload complete")

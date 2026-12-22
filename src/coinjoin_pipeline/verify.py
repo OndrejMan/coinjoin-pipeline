@@ -11,6 +11,7 @@ from exporters.artifact_paths import (
     EMULATOR_DIR,
     LABEL_MANIFEST_FILE,
     REPORT_FILE,
+    REPORT_EXPORTERS_DIR,
     STAGED_EXPORTERS_DIR,
 )
 from exporters.common import load_json, nested_get, tree_sha256
@@ -70,9 +71,13 @@ def verify_run(run: Path, exporters_dir: Path | None = None, blocksci_analysis: 
             status = "MODIFIED"
         checks[f"Exported blocks ({local['count']}/{count})"] = status
 
+    if exporters_dir is None:
+        exporters_dir = run / STAGED_EXPORTERS_DIR
+        if not exporters_dir.exists():
+            exporters_dir = run / REPORT_EXPORTERS_DIR
     checks["Exporter source code"] = digest_status(
         nested_get(manifest, ("source_trees", "exporters_sha256")),
-        tree_sha256(exporters_dir or run / STAGED_EXPORTERS_DIR),
+        tree_sha256(exporters_dir),
     )
     return checks
 
@@ -81,7 +86,7 @@ def main(argv: list[str], *, runs_root: Path, explicit_runs_root: bool = False) 
     parser = argparse.ArgumentParser(prog="cjp verify", description=__doc__)
     parser.add_argument("run", help="Run ID under --runs-root or a local directory (use ./name for a local copy).")
     parser.add_argument(
-        "--exporters-dir", type=Path, help=f"Exporter source tree (default: RUN/{STAGED_EXPORTERS_DIR})."
+        "--exporters-dir", type=Path, help=f"Exporter source tree (default: RUN/{STAGED_EXPORTERS_DIR} or the report copy)."
     )
     parser.add_argument(
         "--blocksci-analysis", type=Path, help="Override the BlockSci artifact, absolute or relative to the run."

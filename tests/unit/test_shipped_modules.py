@@ -14,6 +14,7 @@ from coinjoin_pipeline.execution.pbs.renderers import (
     DUMPLINGS_JOBS,
     EXPLORER_OUTPUT,
     NOTEBOOK_SERVER,
+    REPRODUCTION,
     VERSION_JOBS,
     VERSION_SCAN,
 )
@@ -23,6 +24,7 @@ SHIPPED = (
     *STAGE_RUNTIME_MODULES,
     BLOCK_ARCHIVE,
     NOTEBOOK_SERVER,
+    REPRODUCTION,
     EXPLORER_OUTPUT,
     DUMPLINGS_JOBS,
     VERSION_JOBS,

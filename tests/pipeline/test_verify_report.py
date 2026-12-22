@@ -17,6 +17,7 @@ from exporters.artifact_paths import (
     EXPORTED_BLOCKS_DIR,
     LABEL_MANIFEST_FILE,
     REPORT_FILE,
+    REPORT_EXPORTERS_DIR,
     STAGED_EXPORTERS_DIR,
     WALLETS_COINS_FILE,
     WALLETS_INFO_FILE,
@@ -67,6 +68,16 @@ def test_local_verify_detects_replaced_and_absent_files_without_writing(run, cap
     assert "Exporter source code: MODIFIED" in output
     assert "Integrity: MODIFIED" in output
     assert (run / REPORT_FILE).read_bytes() == original
+
+
+def test_verify_uses_downloaded_exporters_and_respects_explicit_source(run):
+    copy = run / REPORT_EXPORTERS_DIR
+    copy.parent.mkdir(parents=True)
+    (run / STAGED_EXPORTERS_DIR).rename(copy)
+    assert verify_run(run)["Exporter source code"] == "OK"
+    assert verify_run(run, run / "absent")["Exporter source code"] == "MISSING"
+    (copy / "worker.py").write_text("changed")
+    assert verify_run(run)["Exporter source code"] == "MODIFIED"
 
 
 def test_explicit_runs_root_always_selects_the_requested_copy(run, monkeypatch, capsys):
