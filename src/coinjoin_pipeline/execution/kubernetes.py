@@ -604,6 +604,10 @@ def render_emulation_resources(config: Experiment, scenario_json: str) -> str:
         _field_env("COINJOIN_OWNER_POD_NAMESPACE", "metadata.namespace"),
     ]
     rules = list(EMULATION_ROLE_RULES)
+    if kubernetes.pod_images:
+        # A manager too old to honor the lock must reject the command.
+        env.append(_env("COINJOIN_POD_IMAGES", json.dumps(kubernetes.pod_images, separators=(",", ":"))))
+        controller += ' --pod-images "$COINJOIN_POD_IMAGES"'
     if kubernetes.resources:
         # A manager image predating this option must reject it rather than silently
         # launching a different profile from the one admitted by the queue.

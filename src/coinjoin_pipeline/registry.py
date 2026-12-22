@@ -111,21 +111,23 @@ class ImagePins:
     """Resolve each tag once per submission. A later invocation sees fresh registry state."""
 
     references: dict[str, str] = field(default_factory=dict)
+    strict: bool = False
+    index_name: str | None = None
 
     def resolve(self, reference: str) -> str:
         # Docker and Apptainer use the same registry but require different prefixes.
         scheme = DOCKER_SCHEME if reference.startswith(DOCKER_SCHEME) else ""
         name = reference.removeprefix(DOCKER_SCHEME)
         if name not in self.references:
-            self.references[name] = pinned_reference(reference).removeprefix(DOCKER_SCHEME)
+            self.references[name] = pinned_reference(reference, strict=self.strict).removeprefix(DOCKER_SCHEME)
         return scheme + self.references[name]
 
 
-def pinned_reference(reference: str) -> str:
+def pinned_reference(reference: str, *, strict: bool = False) -> str:
     """The reference with its tag replaced by the current digest; unchanged when that is impossible.
 
-    A failure only warns: the run still
-    starts, and the unified report flags the missing digest.
+    A strict submission cannot continue with a moving tag. Standalone renderers
+    can still preview scripts when the registry is unreachable.
     """
     parts = split_reference(reference)
     if parts is None:
@@ -133,6 +135,8 @@ def pinned_reference(reference: str) -> str:
     try:
         digest = registry_digest(reference)
     except RegistryError as error:
+        if strict:
+            raise RegistryError(f"cannot pin {reference}: {error}. Retry or supply name@sha256:<digest>") from error
         print(f"[images] warning: running {reference} unpinned, digest lookup failed: {error}", file=sys.stderr)
         return reference
     scheme = DOCKER_SCHEME if reference.startswith(DOCKER_SCHEME) else ""

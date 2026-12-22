@@ -219,7 +219,7 @@ def test_invalid_timezone_is_an_input_error_before_run_id_generation(tmp_path, c
     assert "invalid run timezone" in capsys.readouterr().err
 
 
-def test_pbs_resume_failure_does_not_rewrite_original_launcher_manifest(tmp_path):
+def test_pbs_resume_failure_does_not_rewrite_original_launcher_manifest(tmp_path, public_registry):
     run = tmp_path / "run-a"
     run.mkdir()
     manifest = run / "research_manifest.json"
@@ -233,9 +233,11 @@ def test_pbs_resume_failure_does_not_rewrite_original_launcher_manifest(tmp_path
     )
     with (
         mock.patch.object(cli, "doctor_check", return_value=[]),
-        mock.patch.object(cli, "execute", side_effect=RuntimeError("active job")),
+        mock.patch("coinjoin_pipeline.execution.image_lock.s3_json", return_value=None),
+        mock.patch.object(cli, "execute", side_effect=RuntimeError("active job")) as execute,
     ):
         assert cli.main(["run", str(experiment), "--runs-root", str(tmp_path), "--run-id", "run-a"]) == 5
+    execute.assert_called_once()
     assert manifest.read_text() == original
 
 

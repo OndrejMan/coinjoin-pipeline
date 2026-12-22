@@ -95,8 +95,8 @@ the status `handed-over`, and the conductor writes the run's outcome into the co
 into the launch that submitted it (`COINJOIN_LAUNCH_ID`). The handover occurs
 as soon as `qsub` returns the conductor ID, before persisting that ID.
 A cancelled job records the interruption there (`failed`, exit code 130) when PBS leaves
-it the time to; a job killed outright leaves its launch `prepared`. `pbs-from-s3` records
-no launch.
+it the time to. A job killed outright leaves its launch `prepared`. Standalone PBS submissions
+with images keep their own prepared plans under `.pipeline/analyses/<launch_id>.json`.
 
 The exit codes are part of the script interface: 0 success, 2 invalid
 configuration or failed preflight, 3 `clean-s3` not confirmed,
@@ -118,7 +118,7 @@ Host and configuration:
 | Host preflight: tools an action needs, runs root, images | `doctor.py` |
 | Offline verification of report inputs and exporter code | `verify.py` |
 | Image names, registry, release or local tag, the committed uploader and report references | `images.py`, `container/*.image` |
-| Pinning registry tags to digests at submission | `registry.py` |
+| Launch image selection and registry lookups | `execution/image_lock.py`, `registry.py` |
 | Checkout locations, required exporter files, default runs root | `paths.py` |
 | Subprocess boundary of the host | `process.py` |
 | Scenario lookup and host/container scenario paths | `execution/scenarios.py` |
@@ -266,8 +266,8 @@ kubeconfig or scenario missing on the node (`RunSetupError`), credentials Kubern
 rejects, RBAC that denies the run, a namespace or PBS queue that does not exist, a resource
 request the queue never grants. A quota that is full for now stays retryable.
 
-1. **Pin.** `pin_emulation_images` replaces the emulator and uploader tags with
-   their current digests. When any analyzer runs, a missing `qsub` stops the run
+1. **Pin.** Under the command lock, `lock_launch` freezes selected GHCR references
+   before writing the launch manifest. When any analyzer runs, a missing `qsub` stops the run
    here, before anything is created.
 2. **Stage** (`staging.stage_kubernetes_run`). In this order: the S3 access
    preflight, the Kubernetes permission and Secret preflight, the check that no
@@ -791,18 +791,31 @@ versioned with the others: their references are committed in
 a real transport (`docker-archive:`, `oras://`) is passed to Apptainer as it is;
 a registry reference gets the `docker://` prefix (`images.with_singularity_scheme`).
 
-On the S3 path nothing can inspect an image afterwards: the MetaCentrum frontend
-and PBS nodes have no Docker. `registry.py` therefore pins each tag to its current
-registry digest at submission, and the jobs run that `name@sha256:` reference, so
-the report reads the digest straight from it. The report names the emulator by that
-digest and carries no source commit or command of its own: the command and the pipeline
-commit of each launch are in the run's `research_manifest.json`. `full-run` also pins the emulator and
-uploader of its Kubernetes Job. A separate `pbs-from-s3` does not know what the
-emulation ran, so it keeps those tags and the report flags their digests as missing.
-Index manifests keep the configured BlockSci name (`image_name` in
-`settings.json`, `blocksci_image` in the manifest), so a rebuild under the same
-tag still reuses an existing index. A failed lookup only warns and
-runs the tag.
+For a fresh `full-run` or `emulate`, the CLI reads one snapshot of the scenario.
+The launch record includes its SHA-256 and `host_launcher.image_lock`, with the requested
+and resolved reference of every selected component. This includes the manager, uploader,
+Bitcoin Core, the Wasabi or JoinMarket services and clients, and any selected PBS images
+(including both Dumplings images, both mapping images and the report). Inactive defaults
+in `configuration.images` do not imply those stages ran.
+
+A GHCR Docker tag and the default Python report tag must resolve before submission.
+The registry client uses anonymous pull access. Supply a digest directly for an image
+that needs authentication at lookup. The executing node still needs pull access.
+Local k3d tags, archives, other registries and non-Docker transports have no such guarantee.
+A digest may identify a multi-platform index. Preserve the target architecture and keep
+the referenced manifests and layers available in the registry.
+
+The full-run bundle includes `image-lock.json`. Its `experiment.yaml` contains the exact
+references, including `kubernetes.pod_images`. The manager consumes that map through
+`--pod-images`, including for wallets started later. The same selection survives queue
+delays, conductor retries and `--resume-run`. A manager that predates the option rejects it.
+The report reads producer references from analysis artifacts. For standalone BlockSci
+detection, `pbs-from-s3` reads the original emulator and uploader digests when recorded.
+It never uses a fresh registry lookup to fill an unknown historical digest. A cached index
+from a full run requires the original BlockSci digest, selected automatically when no
+BlockSci image selection was supplied. Existing tag-based and persistent indexes continue
+to compare the configured name. Each standalone analysis plan describes a submission
+attempt. Check its job IDs and stage markers for actual completion.
 
 The pipeline itself is published as
 [the runtime image](runtime-image.md) after the tests pass on `main`.

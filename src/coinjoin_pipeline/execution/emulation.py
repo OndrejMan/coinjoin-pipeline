@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
-from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration, required
+from coinjoin_pipeline.configuration import PipelineConfiguration, required
 from coinjoin_pipeline.execution.scenarios import scenario_source_path
 from coinjoin_pipeline.execution.kubernetes import (
     apply_emulation_resources,
@@ -14,34 +12,20 @@ from coinjoin_pipeline.execution.kubernetes import (
     emulation_job_name,
 )
 from coinjoin_pipeline.execution.markers import RunSetupError
-from coinjoin_pipeline.images import resolve_uploader_image
 from coinjoin_pipeline.paths import scenarios_dir
-from coinjoin_pipeline.registry import pinned_reference
 from coinjoin_pipeline.storage.s3 import s3_key_pair
 
 
-def pin_emulation_images(args: Experiment) -> Experiment:
-    """Pin the emulator and uploader the Job runs, so the PBS analysis records their digests.
-
-    Only the process that launches the emulation knows what it ran; a later
-    pbs-from-s3 keeps the configured tags and the report flags their digests as missing.
-    """
-    images = replace(
-        args.images,
-        emulator=pinned_reference(required(args.images.emulator, "images.emulator")),
-        uploader=pinned_reference(resolve_uploader_image(args)),
-    )
-    return replace(args, images=images)
-
-
-def run_kubernetes_emulation(settings: PipelineConfiguration) -> None:
+def run_kubernetes_emulation(settings: PipelineConfiguration, *, scenario_text: str | None = None) -> None:
     """Render and submit a Kubernetes job that uploads its artifacts to S3."""
     args = settings.experiment
     if not args.scenario:
         raise RunSetupError("Kubernetes S3 emulation requires scenario")
-    scenario_path = scenario_source_path(args.scenario, scenarios_dir())
-    if not scenario_path.is_file():
-        raise RunSetupError(f"Scenario file not found: {scenario_path}")
+    if scenario_text is None:
+        scenario_path = scenario_source_path(args.scenario, scenarios_dir())
+        if not scenario_path.is_file():
+            raise RunSetupError(f"Scenario file not found: {scenario_path}")
+        scenario_text = scenario_path.read_bytes().decode("utf-8")
     kubernetes = args.kubernetes
     kubeconfig_path = resolve_kubeconfig(kubernetes.kubeconfig)
     if not settings.launch.dry_run and not kubeconfig_path.is_file():
@@ -49,7 +33,7 @@ def run_kubernetes_emulation(settings: PipelineConfiguration) -> None:
     run_id = required(args.run_id, "run_id")
     # Without a named Secret the run gets its own, made from the frontend's credentials file.
     temporary_secret = args.artifacts.secret_name is None
-    manifest = render_emulation_resources(args, scenario_path.read_text(encoding="utf-8"))
+    manifest = render_emulation_resources(args, scenario_text)
     credentials_file = required(args.artifacts.credentials_file, "artifacts.credentials_file")
     profile = required(args.artifacts.profile, "artifacts.profile")
     if settings.launch.dry_run:

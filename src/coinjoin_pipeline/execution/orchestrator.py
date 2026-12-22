@@ -51,7 +51,7 @@ def _dispatch(context: RunContext) -> None:
 
         submit_sync(args)
     elif args.experiment.action == "pbs-from-s3":
-        submit_pbs_graph(args)
+        submit_pbs_graph(args, image_lock=context.image_lock)
     elif args.experiment.action == "compare-versions":
         from coinjoin_pipeline.execution.version_comparison import compare_versions
 
@@ -60,7 +60,7 @@ def _dispatch(context: RunContext) -> None:
     elif args.experiment.action == "emulate":
         if not args.launch.dry_run:
             stage_kubernetes_run(args, context.publication)
-        run_kubernetes_emulation(args)
+        run_kubernetes_emulation(args, scenario_text=context.scenario_text)
     elif args.launch.drive:
         # What the conductor job runs: bring the run from its records to its report.
         with _pbs_credentials(args):

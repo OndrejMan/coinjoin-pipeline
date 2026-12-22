@@ -109,7 +109,10 @@ def restore_index(
     manifest_path = cache_dir / "manifest.json"
     stage.storage.copy(f"{prefix}/manifest.json", str(manifest_path))
     manifest = json.loads(manifest_path.read_text())
-    check_manifest(manifest, label, stage.settings["image_name"], run_id)
+    # A full-run records its exact digest. Older and standalone caches
+    # keep the configured name so a rebuild of a tag can reuse them.
+    pinned = "@sha256:" in str(manifest.get("blocksci_image"))
+    check_manifest(manifest, label, stage.settings["image" if pinned else "image_name"], run_id)
     if check is not None:
         check(manifest)
     run_index(stage, prefix).restore()

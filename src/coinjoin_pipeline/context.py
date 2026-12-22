@@ -143,6 +143,8 @@ class RunContext:
     run_dir: Path | None
     publication: ManifestPublication = field(default_factory=ManifestPublication)
     experiment_source: dict[str, object] | None = None
+    image_lock: dict[str, dict[str, str]] = field(default_factory=dict)
+    scenario_text: str | None = None
 
     @classmethod
     def prepare(cls, config: PipelineConfiguration) -> RunContext:

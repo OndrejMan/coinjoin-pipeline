@@ -23,6 +23,9 @@ from coinjoin_pipeline.run_ids import validate_run_id
 from s3_settings import S3_SETTINGS
 
 
+pytestmark = pytest.mark.usefixtures("public_registry")
+
+
 def run_argv(tmp_path, values, *overrides):
     """`cjp run FILE.yaml OVERRIDES` for an experiment given as YAML paths."""
     data = {}

@@ -154,11 +154,13 @@ def analysis_image_arguments(config: Experiment, pins: ImagePins | None = None) 
     receives them as options.
     """
     pins = pins or ImagePins()
+    baseline = pbs_image(config, "coinjoin_analysis")
     arguments: list[str] = []
     for flag, image in (
         # The same pinned references the jobs run, so the artifact carries their digests.
         ("--blocksci-image", pins.resolve(pbs_image(config, "blocksci"))),
-        ("--coinjoin-analysis-image", pins.resolve(pbs_image(config, "coinjoin_analysis"))),
+        # A stored baseline may have been produced before the tag moved.
+        ("--coinjoin-analysis-image", pins.resolve(baseline) if config.stages.analysis else baseline),
         ("--coinjoin-emulator-image", config.images.emulator),
         ("--uploader-image", config.images.uploader),
     ):

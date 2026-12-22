@@ -622,7 +622,8 @@ def render_python_stage(
         require_safe_image(image)
         # The job runs the digest the tag names now; index manifests keep the configured
         # name, so a rebuilt image under the same tag still reuses an existing index.
-        image_settings = {"image": (pins or ImagePins()).resolve(image), "image_name": image}
+        index_name = pins.index_name if pins and stage.startswith("blocksci") else None
+        image_settings = {"image": (pins or ImagePins()).resolve(image), "image_name": index_name or image}
     files = {
         # One flat object: the worker reads it as StageSettings and as the job's own type.
         "settings.json": json.dumps({**common, **(place or {}), **settings, **image_settings}, indent=2),

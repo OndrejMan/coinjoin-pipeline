@@ -10,7 +10,7 @@ then only follows the job, or returns at once with ``--detach``; the host it ran
 may go away.
 
 Everything the conductor needs to decide comes from the bundle: the launcher resolves
-the images, pins the emulation's digests and records its own source tree, because the
+the images, pins the run's digests and records its own source tree, because the
 node the job runs on has neither the launcher's environment nor its ``.git``. A killed
 conductor writes no terminal marker, so the run stays resumable: ``--resume-run``
 submits a new job over the same bundle. When S3, Kubernetes or PBS rather than the run
@@ -50,7 +50,6 @@ from coinjoin_pipeline.execution.pbs.validation import (
     walltime_to_seconds,
 )
 from coinjoin_pipeline.execution.pbs_settings import pbs_wait_timeout
-from coinjoin_pipeline.execution.emulation import pin_emulation_images
 from coinjoin_pipeline.execution.markers import wait_for_s3_marker
 from coinjoin_pipeline.execution.staging import (
     STAGED_EXPORTERS_COMPLETE,
@@ -86,6 +85,7 @@ BUNDLE_NAME = "bundle.tar.gz"
 LOG_NAME = "log"
 EXPERIMENT_FILE = "experiment.yaml"
 SCENARIO_FILE = "scenario.json"
+IMAGE_LOCK_FILE = "image-lock.json"
 #: PBS refuses nothing longer on MetaCentrum's oven queue, and a run that needs more has other problems.
 MAX_WALLTIME_SECONDS = 720 * 3600
 #: Bundle download, module loading and the last uploads, on top of what the run itself may take.
@@ -101,6 +101,9 @@ RESOLVED_IMAGE_PATHS = (
     "images.mappings",
     "images.sake",
     "images.unified_report",
+    "kubernetes.pod_images",
+    "dumplings.core_image",
+    "dumplings.image",
 )
 
 
@@ -149,9 +152,13 @@ def bundled_scenario(args: Experiment) -> Path:
     return scenario
 
 
-def write_bundle(args: Experiment, source: dict[str, object], directory: Path, *, walltime: str) -> Path:
+def write_bundle(
+    args: Experiment, source: dict[str, object], directory: Path, *, walltime: str,
+    scenario_text: str | None = None, image_lock: dict[str, dict[str, str]] | None = None,
+) -> Path:
     """Pack what the conductor runs: ``src/`` and ``pipeline/`` laid out as in a checkout, the experiment and the scenario."""
-    scenario = bundled_scenario(args)
+    if scenario_text is None:
+        scenario_text = bundled_scenario(args).read_text(encoding="utf-8")
     experiment = conductor_configuration(args)
     # The next launcher may have different defaults. Keep the actual job budget.
     set_mapping_path(experiment, "pbs.conductor.walltime", walltime)
@@ -162,7 +169,9 @@ def write_bundle(args: Experiment, source: dict[str, object], directory: Path, *
         archive.add(PACKAGE_ROOT.parent, arcname="src", filter=_bundled)
         archive.add(PIPELINE_ROOT, arcname="pipeline", filter=_bundled)
         _add_text(archive, EXPERIMENT_FILE, json.dumps(experiment, indent=2, sort_keys=True) + "\n")
-        _add_text(archive, SCENARIO_FILE, scenario.read_text(encoding="utf-8"))
+        _add_text(archive, SCENARIO_FILE, scenario_text)
+        if image_lock:
+            _add_text(archive, IMAGE_LOCK_FILE, json.dumps(image_lock, indent=2, sort_keys=True) + "\n")
         _add_text(archive, "source.json", json.dumps(source, sort_keys=True) + "\n")
     return bundle
 
@@ -286,7 +295,7 @@ def follow_conductor(access: S3Access, run_prefix: str, job_id: str, walltime: s
     print_full_run_completed(run_prefix)
 
 
-def _bundle_json(bundle: tarfile.TarFile, name: str) -> dict[str, object]:
+def _bundle_text(bundle: tarfile.TarFile, name: str) -> str:
     member = bundle.getmember(name)
     if not member.isfile():
         raise ValueError(f"{name} must be a regular file")
@@ -294,7 +303,11 @@ def _bundle_json(bundle: tarfile.TarFile, name: str) -> dict[str, object]:
     if stream is None:
         raise ValueError(f"cannot read {name}")
     with stream:
-        value = json.load(stream)
+        return stream.read().decode("utf-8")
+
+
+def _bundle_json(bundle: tarfile.TarFile, name: str) -> dict[str, object]:
+    value = json.loads(_bundle_text(bundle, name))
     if not isinstance(value, dict):
         raise ValueError(f"{name} must contain an object")
     return value
@@ -318,6 +331,9 @@ def prepare_resume(context: RunContext) -> RunContext:
             with tarfile.open(path, "r:gz") as bundle:
                 experiment = Experiment.from_mapping(_bundle_json(bundle, EXPERIMENT_FILE))
                 source = _bundle_json(bundle, "source.json")
+                locked = IMAGE_LOCK_FILE in bundle.getnames()
+                images = _bundle_json(bundle, IMAGE_LOCK_FILE) if locked else {}
+                scenario = _bundle_text(bundle, SCENARIO_FILE) if locked else None
         except (tarfile.TarError, OSError, EOFError, KeyError, ValueError) as error:
             raise RuntimeError(f"Invalid conductor bundle {uri}: {error}") from error
     saved = experiment.artifacts
@@ -332,7 +348,10 @@ def prepare_resume(context: RunContext) -> RunContext:
     # The frontend authenticates locally. The node still gets its own settings from the original bundle.
     artifacts = replace(saved, credentials_file=access.credentials_file, profile=access.profile)
     resumed = RunContext.prepare(PipelineConfiguration(replace(experiment, artifacts=artifacts), request.launch))
-    return replace(resumed, publication=context.publication, experiment_source=source)
+    return replace(
+        resumed, publication=context.publication, experiment_source=source,
+        scenario_text=scenario, image_lock={key: item for key, item in images.items() if isinstance(item, dict)},
+    )
 
 
 def launch_full_run(context: RunContext) -> None:
@@ -349,8 +368,8 @@ def launch_full_run(context: RunContext) -> None:
     if launch.resume_run:
         source = required(context.experiment_source, "the saved conductor source")
     else:
-        bundled_scenario(args)
-        args = pin_emulation_images(args)
+        if context.scenario_text is None:
+            bundled_scenario(args)
         source = pipeline_source()
     conductor = args.pbs.conductor
     walltime = conductor.walltime or conductor_walltime(args, plan)
@@ -388,7 +407,11 @@ def launch_full_run(context: RunContext) -> None:
             )
         stage_kubernetes_run(settings, publication)
         with tempfile.TemporaryDirectory(prefix="coinjoin-conductor-") as directory:
-            upload_s3_file(access, write_bundle(args, source, Path(directory), walltime=walltime), bundle_uri)
+            bundle = write_bundle(
+                args, source, Path(directory), walltime=walltime,
+                scenario_text=context.scenario_text, image_lock=context.image_lock,
+            )
+            upload_s3_file(access, bundle, bundle_uri)
     clear_s3_stage_markers(access, run_prefix, CONDUCTOR_STAGE)
     job_id = submit_pbs(script)
     # The job can already finish even if persisting its ID fails.

@@ -58,6 +58,11 @@ PBS_CONTAINER_NAME="${PBS_CONTAINER_NAME:-pbs-s3-itest-${RESOURCE_ID}}"
 MINIO_CONTAINER_NAME="${MINIO_CONTAINER_NAME:-minio-s3-itest-${RESOURCE_ID}}"
 HOST_KUBECONFIG="${WORK_ROOT}/kubeconfig-host.yaml"
 IMAGE_PREFIX="${IMAGE_PREFIX:-ghcr.io/ondrejman/}"
+# Locally built pods are imported into k3d. Never substitute a public
+# manifest for a local build that happens to carry the published tag.
+if [[ -z "${SKIP_LOCAL_IMAGE_BUILD:-}" && "${IMAGE_PREFIX}" == ghcr.io/* ]]; then
+  IMAGE_PREFIX="localhost/coinjoin-test/"
+fi
 UPLOADER_IMAGE="${UPLOADER_IMAGE:-}"
 COINJOIN_EMULATOR_IMAGE="${COINJOIN_EMULATOR_IMAGE:-ghcr.io/ondrejman/emulator-manager:latest}"
 # support/local-images.sh reads COINJOIN_EMULATOR_SOURCE_DIR; COINJOIN_EMULATOR_ROOT

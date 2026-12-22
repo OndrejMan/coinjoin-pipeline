@@ -169,6 +169,7 @@ HELP = {
     "stage_exporters": "always upload the exporters into the S3 run prefix, even when no PBS stage needs them",
     "kubernetes.namespace": "namespace of the run's Kubernetes resources",
     "kubernetes.kubeconfig": "kubeconfig file (default: ~/.kube/config)",
+    "kubernetes.pod_images": "exact digest references for the emulator pods, as saved in the conductor experiment",
     "kubernetes.image_prefix": "registry prefix the emulator uses for its infrastructure images",
     "kubernetes.distributor_startup_timeout": (
         "seconds the Wasabi distributor may take to start in the S3 emulation Job (default: the emulator's own)"

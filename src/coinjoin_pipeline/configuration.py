@@ -66,6 +66,7 @@ class KubernetesConfiguration(ConfigurationModel):
     namespace: str = option("coinjoin")
     kubeconfig: str | None = option(None)
     image_prefix: str = option("ghcr.io/ondrejman/")
+    pod_images: dict[str, str] | None = option(None, actions=("full-run", "emulate"))
     # Overrides the S3 emulation Job forwards to its controller; the emulator's defaults apply when unset.
     distributor_startup_timeout: int | None = option(None, minimum=1)
     btc_node_image: str | None = option(None)
@@ -461,6 +462,11 @@ def without_none(annotation):
 
 
 def decode_value(annotation, value, location):
+    if annotation == dict[str, str]:
+        mapping = require_mapping(value, location)
+        if not mapping or not all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()):
+            raise ConfigurationError(f"{location} must map image names to digest references")
+        return dict(mapping)
     if annotation == PodOverrides:
         try:
             return parse_overrides(value)
@@ -541,7 +547,7 @@ def option_specs(model_type=None, prefix=""):
 def flatten_mapping(data, prefix=""):
     for key, value in data.items():
         path = f"{prefix}.{key}" if prefix else key
-        if isinstance(value, Mapping) and path != "kubernetes.resources":
+        if isinstance(value, Mapping) and path not in {"kubernetes.resources", "kubernetes.pod_images"}:
             yield from flatten_mapping(value, path)
         else:
             yield path

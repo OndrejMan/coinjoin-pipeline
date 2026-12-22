@@ -737,10 +737,6 @@ def test_s3_emulation_forwards_timeout_to_uploader_manifest(
     )
     with (
         mock.patch(
-            "coinjoin_pipeline.execution.emulation.resolve_uploader_image",
-            return_value="uploader:test",
-        ),
-        mock.patch(
             "coinjoin_pipeline.execution.emulation.render_emulation_resources",
             return_value="{}",
         ) as render,

@@ -20,9 +20,9 @@ from exporters.artifact_paths import (
     STAGED_EXPORTERS_DIR,
 )
 
-from coinjoin_pipeline.configuration import BlockSciConfiguration, Experiment
+from coinjoin_pipeline.configuration import BlockSciConfiguration, Experiment, config_value, required
 from coinjoin_pipeline.execution.pbs.analysis_modes import MODE_OUTPUTS
-from coinjoin_pipeline.execution.pbs_settings import pbs_image, stage_pbs_resources, with_singularity_scheme
+from coinjoin_pipeline.execution.pbs_settings import stage_pbs_resources, with_singularity_scheme
 from coinjoin_pipeline.images import resolve_unified_report_image
 from coinjoin_pipeline.execution.stages import (
     BASELINE_STAGE,
@@ -104,8 +104,8 @@ def _blocksci_stages(blocksci: BlockSciConfiguration) -> tuple[StagePlan, ...]:
 
 def _consumer(name: str, kind: StageKind, files: Artifacts, upstream: list[StagePlan]) -> StagePlan:
     """Only exact files in this run create edges. Unproduced files are checked in storage."""
-    required = set(files.required_files)
-    producers = tuple(job.name for job in upstream if not required.isdisjoint(job.artifacts.outputs))
+    inputs = set(files.required_files)
+    producers = tuple(job.name for job in upstream if not inputs.isdisjoint(job.artifacts.outputs))
     return StagePlan(name, kind, "pbs", producers or (EMULATION_STAGE,), artifacts=files)
 
 
@@ -134,19 +134,28 @@ def full_run_stages(args: Experiment) -> tuple[StagePlan, ...]:
     return tuple(stages)
 
 
-def _images(args: Experiment, stage: StagePlan) -> tuple[str, ...]:
-    """The Apptainer references before the launcher pins tags."""
+def stage_image_paths(args: Experiment, stage: StagePlan) -> tuple[str, ...]:
+    """The configuration keys of exactly the images this stage runs."""
     if stage.kind is StageKind.BASELINE:
-        return (pbs_image(args, "coinjoin_analysis"),)
+        return ("images.coinjoin_analysis",)
     if stage.kind is StageKind.MAPPINGS:
-        return (pbs_image(args, "mappings"), pbs_image(args, "sake"))
+        return ("images.mappings", "images.sake")
     if stage.kind is StageKind.DUMPLINGS:
-        return tuple(with_singularity_scheme(ref) for ref in (args.dumplings.core_image, args.dumplings.image))
+        return ("dumplings.core_image", "dumplings.image")
     if stage.kind is StageKind.REPORT:
-        return (with_singularity_scheme(resolve_unified_report_image(args)),)
+        return ("images.unified_report",)
     if stage.kind is StageKind.BLOCKSCI_WORK and args.blocksci.task == "backup":
         return ()
-    return (pbs_image(args, "blocksci"),)
+    return ("images.blocksci",)
+
+
+def _images(args: Experiment, stage: StagePlan) -> tuple[str, ...]:
+    """The Apptainer references for the plan, frozen before submission."""
+    images = []
+    for path in stage_image_paths(args, stage):
+        image = resolve_unified_report_image(args) if path == "images.unified_report" else config_value(args, path)
+        images.append(with_singularity_scheme(required(image, path)))
+    return tuple(images)
 
 
 def full_run_plan_from_args(args: Experiment) -> ExecutionPlan:

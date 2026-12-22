@@ -183,7 +183,6 @@ def test_a_failed_apply_also_removes_the_temporary_secret(tmp_path: Path) -> Non
 def test_emulation_without_a_secret_name_creates_one_for_the_run(tmp_path: Path) -> None:
     args = emulation_args(tmp_path)
     with (
-        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
         mock.patch.object(emulation, "create_temporary_s3_secret") as create,
         mock.patch.object(emulation, "apply_emulation_resources") as apply,
     ):
@@ -206,7 +205,6 @@ def test_emulation_without_a_secret_name_creates_one_for_the_run(tmp_path: Path)
 def test_emulation_with_a_secret_name_uses_the_existing_secret(tmp_path: Path) -> None:
     args = emulation_args(tmp_path, {"artifacts.secret_name": "coinjoin-s3-credentials"})
     with (
-        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
         mock.patch.object(emulation, "create_temporary_s3_secret") as create,
         mock.patch.object(emulation, "apply_emulation_resources") as apply,
     ):
@@ -221,7 +219,6 @@ def test_dry_run_names_the_temporary_secret_without_reading_the_key(
 ) -> None:
     args = emulation_args(tmp_path, {"dry_run": True})
     with (
-        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
         mock.patch.object(emulation, "s3_key_pair") as key_pair,
     ):
         emulation.run_kubernetes_emulation(args)
@@ -388,7 +385,6 @@ def test_the_job_carries_the_planned_quota_for_other_queues() -> None:
 def test_without_a_plan_the_job_has_no_annotation(tmp_path: Path) -> None:
     args = emulation_args(tmp_path)
     with (
-        mock.patch.object(emulation, "resolve_uploader_image", return_value="uploader:test"),
         mock.patch.object(emulation, "create_temporary_s3_secret"),
         mock.patch.object(emulation, "apply_emulation_resources") as apply,
     ):

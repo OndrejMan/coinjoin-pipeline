@@ -155,6 +155,24 @@ def _layout(version: str) -> _WasabiLayout:
     raise ValueError(f"Unknown Wasabi version {version!r}")
 
 
+def wasabi_images(scenario: dict) -> set[str]:
+    """The manager uses one service layout for all clients, including the distributor."""
+    default = scenario["default_version"]
+    versions = {default, scenario.get("distributor_version") or default}
+    versions.update(wallet.get("version") or default for wallet in scenario["wallets"])
+    layouts = [_layout(v) for v in versions]
+    images = {f"wasabi-client:{v}" for v in versions}
+    if any("wasabi-backend" not in layout["base"] for layout in layouts):
+        if len(versions) != 1:
+            raise ValueError("Wasabi latest cannot share a scenario with older clients")
+        images.add("wasabi-coordinator:latest")
+    elif any("wasabi-coordinator" in layout["base"] for layout in layouts):
+        images.update(("wasabi-backend:2.6.0", "wasabi-coordinator:2.6.0"))
+    else:
+        images.add("wasabi-backend:2.0.4")
+    return images
+
+
 def _lab_usage(cost: Usage) -> dict[str, float]:
     return {key: cost[key] / 1000 if key.endswith(".cpu") else cost[key] for key in PLANNED_QUOTA_RESOURCES}
 

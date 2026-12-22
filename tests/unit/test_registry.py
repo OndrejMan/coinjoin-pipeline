@@ -11,7 +11,6 @@ from coinjoin_pipeline.execution.pbs.commands import analysis_image_arguments
 from coinjoin_pipeline.execution.pbs.defaults import DEFAULT_RESOURCES
 from job_scripts import embedded_file
 from coinjoin_pipeline.execution.pbs.renderers import render_blocksci_parse_pbs
-from coinjoin_pipeline.execution.emulation import pin_emulation_images
 from coinjoin_pipeline.storage.s3 import S3Access, S3Target
 
 # The conftest fixture replaces the module attribute; this keeps the real lookup.
@@ -127,16 +126,15 @@ def test_pbs_job_runs_the_digest_but_keeps_the_index_identity(registry_digests) 
 
 
 def test_analysis_records_the_pinned_images(registry_digests) -> None:
-    config = pin_emulation_images(
-        PipelineConfiguration.from_paths(
-            {
-                "images.blocksci": "ghcr.io/x/blocksci:latest",
-                "images.coinjoin_analysis": "ghcr.io/x/analysis:latest",
-                "images.emulator": "ghcr.io/x/emulator:latest",
-                "images.uploader": "ghcr.io/x/uploader:latest",
-            }
-        ).experiment
-    )
+    config = PipelineConfiguration.from_paths(
+        {
+            "stages.analysis": True,
+            "images.blocksci": "ghcr.io/x/blocksci:latest",
+            "images.coinjoin_analysis": "ghcr.io/x/analysis:latest",
+            "images.emulator": f"ghcr.io/x/emulator@{DIGEST}",
+            "images.uploader": f"ghcr.io/x/uploader@{DIGEST}",
+        }
+    ).experiment
 
     arguments = analysis_image_arguments(config)
 

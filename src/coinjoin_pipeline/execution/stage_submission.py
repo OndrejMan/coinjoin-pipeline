@@ -14,6 +14,8 @@ from coinjoin_pipeline.execution.pbs.validation import PBSError
 from coinjoin_pipeline.execution.plan import full_run_plan_from_args
 from coinjoin_pipeline.execution.stages import ExecutionPlan, StagePlan
 from coinjoin_pipeline.execution.stage_scripts import StageScripts
+from coinjoin_pipeline.execution.run_manifest import record_analysis_submission
+from coinjoin_pipeline.images import with_singularity_scheme
 from coinjoin_pipeline.execution.staging import ensure_staged_exporters
 from coinjoin_pipeline.node.index_store import ARCHIVE as INDEX_ARCHIVE
 from coinjoin_pipeline.storage.s3 import (
@@ -142,7 +144,8 @@ def submit_prepared(
 
 
 def submit_pbs_graph(
-    args: PipelineConfiguration, resumed: ResumedGraph | None = None, *, plan: ExecutionPlan | None = None
+    args: PipelineConfiguration, resumed: ResumedGraph | None = None, *, plan: ExecutionPlan | None = None,
+    image_lock: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, str]:
     """Submit an analysis graph, optionally keeping jobs from an earlier conductor."""
     target = S3Target.from_args(args.experiment)
@@ -155,9 +158,14 @@ def submit_pbs_graph(
         _check_inputs(args, target, pending, plan.stored_inputs(kept.completed, kept.adopted))
 
     renderer = StageScripts(args.experiment, target)
+    if image_lock and "images.blocksci" in image_lock:
+        # Standalone jobs also read existing caches identified by their configured tag.
+        renderer.pins.index_name = with_singularity_scheme(image_lock["images.blocksci"]["requested"])
     scripts = [PreparedJob(stage, renderer.render(stage), target) for stage in pending]
     if not args.launch.dry_run and (
         args.experiment.stage_exporters or any(STAGED_EXPORTERS_DIR in stage.artifacts.downloads for stage in pending)
     ):
         ensure_staged_exporters(args.experiment)
+    if not args.launch.dry_run and image_lock:
+        record_analysis_submission(args, target, image_lock)
     return submit_prepared(args, scripts, kept.adopted)

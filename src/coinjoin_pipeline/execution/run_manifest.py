@@ -21,7 +21,7 @@ from pathlib import Path
 from exporters.artifact_paths import RUN_MANIFEST
 
 from coinjoin_pipeline.configuration import Experiment, PipelineConfiguration
-from coinjoin_pipeline.manifest import LAUNCH_ID_ENVIRONMENT, atomic_write, mark_finished
+from coinjoin_pipeline.manifest import LAUNCH_ID_ENVIRONMENT, atomic_write, initial_manifest, mark_finished
 from coinjoin_pipeline.runs import adopt_recorded_launches
 from coinjoin_pipeline.storage.s3 import (
     ArtifactTransportError,
@@ -89,6 +89,19 @@ class ManifestPublication:
             upload_s3_file(access, record, uri, timeout=FINAL_UPLOAD_TIMEOUT_SECONDS)
         except ArtifactTransportError as error:
             print(f"[stage] warning: {uri} still records a running launch: {error}", file=sys.stderr)
+
+
+def record_analysis_submission(
+    settings: PipelineConfiguration, target: S3Target, image_lock: dict[str, dict[str, str]]
+) -> None:
+    """Preserve each reanalysis plan separately. It cannot replace the original launch."""
+    record = initial_manifest(
+        action="pbs-from-s3", run_id=target.run_id, configuration=settings.as_mapping(), image_lock=image_lock
+    )
+    relative = f".pipeline/analyses/{record['launch_id']}.json"
+    path = settings.launch.runs_path / target.run_id / relative
+    atomic_write(path, record)
+    upload_s3_file(target.access, path, f"{target.run_prefix}/{relative}")
 
 
 def record_run_outcome(args: Experiment, exit_code: int) -> None:

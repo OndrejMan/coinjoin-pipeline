@@ -134,9 +134,8 @@ development tags. Individual images (`images.emulator`, `images.coinjoin_analysi
 `images.blocksci`, `images.mappings` and `images.sake`, or `--<component>-image`
 at launch) take precedence over the coordinated tag and over `--local-build`
 defaults. The corresponding environment overrides also apply in local mode;
-explicit images win over the environment. The in-cluster uploader and the pinned
-Python image for the PBS report step are not part of that coordinated set: they
-carry their own immutable references in `container/uploader.image` and
+explicit images win over the environment. The in-cluster uploader and the Python
+image for the PBS report step have separate defaults in `container/uploader.image` and
 `container/unified-report.image`, overridable per run with `images.uploader`
 and `images.unified_report`.
 
@@ -262,8 +261,34 @@ stay with its artifacts after the frontend's run directory is gone. The outcome 
 added by whoever sees the run end: the `emulate` command itself, and for a `full-run`
 the PBS job that drives it (the launching command's own record says `handed-over`).
 `--resume-run` first takes over the launches the S3 copy records and its run directory
-lacks, so a resume from another frontend keeps the original launch. `pbs-from-s3`
-records no launch.
+lacks, so a resume from another frontend keeps the original launch. An independent
+`pbs-from-s3` submission with images writes a separate prepared record under
+`.pipeline/analyses/<launch_id>.json`.
+
+### Repeat a full run with its original images
+
+The CLI resolves the selected GHCR Docker tags and the default Python report tag
+before submitting any work. A lookup failure stops the launch. The manager must
+support `--pod-images`. See [image selection](docs/architecture.md#images-and-their-digests)
+for local images and other registries.
+
+From the original run prefix, obtain `.pipeline/conductor/bundle.tar.gz`.
+Use a fresh directory, the same platform and the pipeline revision recorded in
+`source.json`. To review the chosen images and start **another** experiment, run
+
+```bash
+tar -xzf bundle.tar.gz experiment.yaml scenario.json image-lock.json source.json
+cat source.json image-lock.json
+cjp plan experiment.yaml --json
+cjp run experiment.yaml --run-id repeat-001
+```
+
+Choose an unused ID and update host-specific paths, storage and namespace if needed.
+The bundle contains paths to credentials. Keep it private. The launch manifest redacts
+sensitive settings. Its `user_command` may reference a changed YAML file or moving tags.
+The bundle contains the actual scenario and pinned experiment. A new emulation can
+produce different transactions. Use the saved data for analytical comparisons and
+`--resume-run` only to continue the existing run.
 
 ### Verify a local run
 

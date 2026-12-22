@@ -223,7 +223,6 @@ class Launch:
             store_host_manifest(args.launch.runs_path / "run-1" / "research_manifest.json", {"launch_id": "launch-1"})
 
         with (
-            mock.patch.object(conductor, "pin_emulation_images", side_effect=lambda value: value) as pin,
             mock.patch.object(conductor, "pipeline_source", return_value=SOURCE),
             mock.patch.object(conductor, "require_qsub"),
             mock.patch.object(conductor, "s3_access_preflight"),
@@ -253,7 +252,7 @@ class Launch:
                 ManifestPublication, "hand_over", side_effect=lambda: self.events.append("hand over record")
             ),
         ):
-            self.pin, self.follow, self.plan = pin, follow, plan
+            self.follow, self.plan = follow, plan
             context = RunContext.prepare(args)
             if args.launch.resume_run and not args.launch.dry_run:
                 context = conductor.prepare_resume(context)
@@ -284,7 +283,6 @@ def test_a_new_run_is_staged_bundled_and_handed_to_the_conductor(tmp_path: Path)
         "record conductor 77.pbs-m1.metacentrum.cz",
         "follow",
     ]
-    launch.pin.assert_called_once()
     assert "#PBS -q oven\n" in launch.script
     assert "#PBS -l select=1:ncpus=1:mem=500mb\n" in launch.script
     assert "export COINJOIN_LAUNCH_ID=launch-1\n" in launch.script
@@ -331,7 +329,6 @@ def test_resume_submits_a_new_conductor_over_the_bundle_the_run_has(tmp_path: Pa
         "hand over record",
         "record conductor 77.pbs-m1.metacentrum.cz",
     ]
-    launch.pin.assert_not_called()
 
 
 def test_resume_uses_the_bundled_experiment_and_only_the_current_launch_options(tmp_path: Path):
@@ -777,7 +774,6 @@ def test_unsafe_stage_budget_is_rejected_before_launching_the_conductor(tmp_path
     with pytest.raises(PBSError, match="Unsupported PBS memory"):
         launch.run(full_run(tmp_path, {"pbs.unified_report.mem": "invalid"}))
     assert launch.events == []
-    launch.pin.assert_not_called()
 
 
 def test_corrupt_bundle_never_reaches_submission(tmp_path: Path):

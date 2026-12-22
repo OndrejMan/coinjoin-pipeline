@@ -57,7 +57,7 @@ def test_host_run_id_matches_argparse_last_value(arguments: list[str], tmp_path:
 
 
 def test_local_build_preserves_explicit_and_environment_image_overrides(
-    tmp_path: Path,
+    tmp_path: Path, public_registry,
 ) -> None:
     with (
         mock.patch.dict("os.environ", {"BLOCKSCI_IMAGE": "blocksci:env"}, clear=True),

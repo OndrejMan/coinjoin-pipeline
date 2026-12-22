@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -187,12 +188,15 @@ def start_host_manifest(
         action=config.action,
         requested_version=config.images.version or DEFAULT_VERSION,
         effective_images=context.images.as_dict(),
+        image_lock=context.image_lock,
         user_arguments=original,
         configuration=effective,
         environment=environment_snapshot(os.environ),
         user_command=reproduction,
         working_directory=str(Path.cwd()),
     )
+    if context.scenario_text is not None:
+        manifest["scenario_sha256"] = hashlib.sha256(context.scenario_text.encode("utf-8")).hexdigest()
     if context.experiment_source is not None:
         manifest["experiment_source"] = context.experiment_source
     store_host_manifest(target, manifest)
@@ -206,6 +210,10 @@ def _execute_experiment(context: RunContext, original: list[str]) -> int:
             from .execution.conductor import prepare_resume
 
             context = prepare_resume(context)
+        elif not context.config.launch.dry_run and not context.config.launch.drive:
+            from .execution.image_lock import lock_launch
+
+            context = lock_launch(context)
         record = None
         if context.config.launch.dry_run:
             print_dry_run_context(context)
