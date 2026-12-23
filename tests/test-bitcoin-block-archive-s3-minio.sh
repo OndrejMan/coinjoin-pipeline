@@ -97,8 +97,10 @@ dump_diagnostics() {
         "${WORK_ROOT}/blocksci-parse.pbs.log" >/dev/null 2>&1 || true
       s5 cp "${ARTIFACT_URI}/${FULL_RUN_ID}/logs/blocksci-parse.pbs.log" \
         "${WORK_ROOT}/blocksci-full-parse.pbs.log" >/dev/null 2>&1 || true
+      s5 cp "${ARTIFACT_URI}/${UPDATE_RUN_ID}/logs/blocksci-update.pbs.log" \
+        "${WORK_ROOT}/blocksci-update.pbs.log" >/dev/null 2>&1 || true
     fi
-    for log in blocksci-parse.pbs.log blocksci-full-parse.pbs.log; do
+    for log in blocksci-parse.pbs.log blocksci-update.pbs.log blocksci-full-parse.pbs.log; do
       [[ ! -s "${WORK_ROOT}/${log}" ]] || { echo "----- ${log}"; tail -n 200 "${WORK_ROOT}/${log}"; }
     done
     find "${LOGS_ROOT}" -type f -name '*.pbs.log' -print -exec tail -n 200 {} \; 2>/dev/null || true
@@ -112,7 +114,7 @@ cleanup() {
   (( status == 0 )) || dump_diagnostics || true
   mkdir -p "${RESULT_DIR}"
   for artifact in blk00000.dat.json blk00001.dat.json blocksci-parse-manifest.json blocksci-update-manifest.json \
-    blocksci-full-parse-manifest.json blocksci-parse.pbs.log blocksci-full-parse.pbs.log pipeline-output.log diagnostics.txt; do
+    blocksci-full-parse-manifest.json blocksci-parse.pbs.log blocksci-update.pbs.log blocksci-full-parse.pbs.log pipeline-output.log diagnostics.txt; do
     [[ -s "${WORK_ROOT}/${artifact}" ]] && cp "${WORK_ROOT}/${artifact}" "${RESULT_DIR}/${artifact}"
   done
   docker rm -f "${PBS_CONTAINER_NAME}" "${MINIO_CONTAINER_NAME}" >/dev/null 2>&1 || true
