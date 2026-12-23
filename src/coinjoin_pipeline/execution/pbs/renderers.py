@@ -491,6 +491,7 @@ def render_blocksci_update_pbs(
     *,
     blocksci: BlockSciConfiguration,
     multijob: str | None = None,
+    pins: ImagePins | None = None,
 ) -> str:
     """Render a job that incrementally updates one S3 cache into a fresh run.
 
@@ -515,6 +516,7 @@ def render_blocksci_update_pbs(
         },
         multijob=multijob,
         extra_files=(BLOCK_ARCHIVE,) if blocksci.bitcoin_blocks_uri else (),
+        pins=pins,
     )
 
 

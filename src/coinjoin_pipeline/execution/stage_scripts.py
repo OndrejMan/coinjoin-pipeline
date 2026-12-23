@@ -112,6 +112,7 @@ class StageScripts:
 
     def _update(self, stage: StagePlan) -> str:
         return render_blocksci_update_pbs(
+            pins=self.pins,
             target=self.target,
             image=stage.images[0],
             resources=stage.resources,

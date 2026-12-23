@@ -169,3 +169,19 @@ def test_new_tags_cannot_replace_the_producers_of_stored_data(tmp_path, public_r
     current = image_lock.lock_launch(ctx)
     assert "@sha256:" not in current.config.experiment.images.emulator
     assert "@sha256:" not in current.config.experiment.images.uploader
+
+
+def test_update_compares_the_cache_with_the_configured_image_name(tmp_path, public_registry):
+    context = image_lock.lock_launch(configured(tmp_path, **{
+        "action": "pbs-from-s3", "scenario": None, "stages.blocksci": True,
+        "blocksci.workflow": "cached", "blocksci.task": "update",
+        "blocksci.cache_source_run_id": "source-run", "blocksci.max_block": 3,
+        "blocksci.bitcoin_blocks_uri": "s3://bucket/blocks", "blocksci.network": "bitcoin",
+        "blocksci.expected_block_hash": "a" * 64,
+    }))
+    args = context.config.experiment
+    scripts = StageScripts(args, S3Target.from_args(args))
+    scripts.pins.index_name = "docker://ghcr.io/ondrejman/blocksci-complete:latest"
+    job, = [j for j in full_run_plan_from_args(args).scheduled() if j.name == "blocksci-update"]
+    settings = json.loads(embedded_file(scripts.render(job), "settings.json"))
+    assert settings["image_name"] == scripts.pins.index_name
