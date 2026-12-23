@@ -544,8 +544,9 @@ not ground-truth precision/recall.
 ./runIt.sh run examples/metacentrum-mainnet-dumplings-report.yaml
 ```
 
-For the archive and external comparison pair, use the same `run_id` and
-immutable `images.version` in both files. Update the inclusive `blocksci.max_block`
+For the archive and external comparison pair, use the same `run_id` in both files.
+The example follows `latest`. See [standalone parse sizing and image selection](docs/mainnet-synchronization.md#standalone-parse)
+to pin the same BlockSci build in both files. Update the inclusive `blocksci.max_block`
 and replace the example paths. The external comparison writes a unified report
 under `coinjoinPipeline_data/`. A custom scan instead publishes its own results
 under `blocksci-custom-analysis_data/`.

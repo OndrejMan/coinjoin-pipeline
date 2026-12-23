@@ -153,6 +153,27 @@ It allows Core reindexing at 32 GiB or more, defaulting to 48 GiB. It also raise
 restore job to 8 CPUs and the producer to 32 GiB and 96 h for Dumplings. The
 multijob holds about 920 GB more (blocks and undo data) until the checkpoint prunes again.
 
+### Standalone parse
+
+The [S3 example](../examples/metacentrum-mainnet-s3-blocks-parse.yaml) starts
+at 4 CPUs, 128 GiB RAM and 72 h for height 900000. These are starting values.
+In a full parse targeting 978000, 64 GiB lasted to block 823056, 96 GiB failed
+while updating spent outputs and 128 GiB finished in 28 h 34 min of parsing.
+The job requested 900 GB of SSD scratch for unpacked blocks and wrote the
+index (about 750 GiB) separately on multijob storage. The example has no
+`blocksci.index_dir`, so its 2 TB of scratch must accommodate **both**.
+Recheck archive and index sizes at your height before submitting.
+
+The example uses `latest`, which can change between submissions. For a known
+BlockSci checkout, get its full commit with `git -C /path/to/blocksci rev-parse HEAD`.
+For a published build, run
+`docker buildx imagetools inspect ghcr.io/ondrejman/blocksci-complete:sha-<full-commit>`.
+Use the reported top-level digest in `images.blocksci` as
+`ghcr.io/ondrejman/blocksci-complete@sha256:<digest>` for the parse and every reader.
+If that commit was never published or the checkout has local edits, build and
+publish the intended revision first. A matching tag alone cannot prove that
+the contents are unchanged.
+
 ### Memory of every job
 
 Every mainnet job samples its memory every 30 s and at every progress report into

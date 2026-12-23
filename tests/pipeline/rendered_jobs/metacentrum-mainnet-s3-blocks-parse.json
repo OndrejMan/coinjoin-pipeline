@@ -2,8 +2,8 @@
   "blocksci-parse": {
     "directives": [
       "#PBS -N blocksci_parse",
-      "#PBS -l select=1:ncpus=8:mem=64gb:scratch_ssd=2tb",
-      "#PBS -l walltime=48:00:00",
+      "#PBS -l select=1:ncpus=4:mem=128gb:scratch_ssd=2tb",
+      "#PBS -l walltime=72:00:00",
       "#PBS -j oe",
       "#PBS -o localhost:/dev/null"
     ],
@@ -16,10 +16,10 @@
       "job": "blocksci-parse",
       "job_log": "blocksci-parse.pbs.log",
       "log_prefix": "s3://your-bucket/runs/mainnet-s3-archive-900000/logs",
-      "ncpus": 8,
+      "ncpus": 4,
       "pbs_resources": {
-        "mem": "64gb",
-        "ncpus": 8
+        "mem": "128gb",
+        "ncpus": 4
       },
       "persistent": null,
       "profile": "coinjoin",

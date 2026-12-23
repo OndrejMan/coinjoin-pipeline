@@ -6,7 +6,8 @@ coinjoin_type: joinmarket
 run_id: mainnet-s3-archive-900000
 
 images:
-  # Pin parse and later external analysis to the identical immutable image.
+  # latest follows new builds. For reproducible runs set images.blocksci to the
+  # same digest in the parser and reader (docs/mainnet-synchronization.md).
   version: latest
 
 artifacts:
@@ -30,8 +31,10 @@ blocksci:
   expected_block_hash: "000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968a"
 
 pbs:
+  # Starting budget for height 900000, not a measured minimum. The scratch
+  # holds both unpacked blocks and the index. See the standalone parse notes.
   blocksci:
-    ncpus: 8
-    mem: 64gb
+    ncpus: 4
+    mem: 128gb
     scratch: 2tb
-    walltime: "48:00:00"
+    walltime: "72:00:00"
