@@ -264,15 +264,13 @@ def parse_progress(worker: Worker) -> None:
     path = worker.logs / "blocksci.log"
     if not path.exists():
         return
-    with path.open("rb") as handle:
-        handle.seek(max(0, path.stat().st_size - 8192))
-        tail = handle.read().decode("utf-8", errors="replace")
-    matches = re.findall(r"(\d+(?:\.\d+)?)%([^\r\n]*)", tail)
+    progress = worker.parser.read(path)
+    percent = progress["percent"]
     worker.progress(
-        "blocksci-parse",
-        float(matches[-1][0]) if matches else None,
-        100 if matches else None,
-        detail=matches[-1][1].strip() if matches else None,
+        progress["phase"],
+        percent,
+        100 if percent is not None else None,
+        detail=progress["detail"],
     )
 
 

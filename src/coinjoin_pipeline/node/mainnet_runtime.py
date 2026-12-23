@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> None:
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
-    worker.sampler = ResourceSampler(worker)
+    worker.sampler = ResourceSampler(worker.logs / "resources.jsonl", worker.resource_context)
     worker.sampler.start()
     # Fail at once on an active notebook or index job instead of holding an allocation waiting.
     index = IndexStore(worker.c["index_dir"], None, lock_seconds=worker.c.get("index_lock_seconds", 0), poll_seconds=1)

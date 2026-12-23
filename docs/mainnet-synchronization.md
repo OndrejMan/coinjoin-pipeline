@@ -174,13 +174,37 @@ If that commit was never published or the checkout has local edits, build and
 publish the intended revision first. A matching tag alone cannot prove that
 the contents are unchanged.
 
-### Memory of every job
+### Parser progress and memory
 
-Every mainnet job samples its memory every 30 s and at every progress report into
-`logs/resources.jsonl`: the cgroup's anonymous memory and page cache, `RssAnon` and
-`RssFile` of `bitcoind` and `dotnet` (Dumplings), with the phase and height. The peaks per
-phase are in the job's progress (`memory_peaks`). PBS's `mem` counts the page cache of the
-mapped files as well and overstates the need, so size jobs by these peaks.
+The percentage belongs to the **current phase**. Read it with the phase name
+in the Lab or the progress JSON. `blocksci-blocks` tracks transactions while
+reading blocks. `blocksci-spent` updates spent outputs between batches and
+can return to block parsing many times. `blocksci-hash` and `blocksci-address`
+build the hash and address indexes. A new phase clears the old percentage
+until its first progress bar arrives. A reset alone does not indicate a restart.
+The last reported block can precede the verified height.
+
+Synchronization jobs sample every 30 s and on progress reports in their
+`resources.jsonl` log. Standalone mainnet parse and update jobs sample while
+the parser runs. Look beside `<stage>.pbs.log` in the run's `logs/` or, with
+`blocksci.index_state_uri`, in `<index_state_uri>/logs/<run-id>/`:
+
+- `<stage>.progress.json` holds the latest sample and observed per-phase
+  `memory_peaks`. The job uploads it about every five minutes and at parser exit.
+- `<stage>.resources.jsonl` contains the samples. The job uploads it when the
+  parser exits, including on parser errors. Uploads are best effort. If PBS
+  kills the entire job, only a previous progress upload may survive.
+
+For `Cgroup memsw limit exceeded`, compare samples at the same time. Values in
+`cgroup.anon`, `file`, `swap` and `limit` are bytes for the whole job. Under
+`processes`, `rss_anon` and `rss_file` are bytes for descendants named
+`blocksci_parser`, `bitcoind` or `dotnet`. Do not add process RSS to cgroup
+usage. PBS includes file cache, and individual peaks can occur at different
+times. Missing counters are unknown. On cgroup v2 check whether `oom_kill`
+increased. Check the last parser lines, the stage's `.done` or `.failed`
+marker and the final PBS `Exit_status` before changing the request. A single
+memory warning, low CPU usage or a phase reaching 100% cannot establish the
+outcome.
 
 `mainnet-producer` first checks that the dataset is complete: Core chainstate and blocks,
 `archive-state/`, the Scanner height and the index's `config.json`.

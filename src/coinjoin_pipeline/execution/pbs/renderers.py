@@ -48,6 +48,7 @@ from coinjoin_pipeline.execution.pbs.scripts import (
     NODE,
     STAGE_RUNTIME_MODULES,
     MAINNET_SHARED_MODULES,
+    PARSER_MODULES,
     directives,
     mappings_run,
     launcher,
@@ -412,6 +413,11 @@ def _index_job_settings(resources: PBSResources) -> _IndexJobSettings:
     return {"pbs_resources": pbs_resource_settings(resources), "python_command": BLOCKSCI_IMAGE_PYTHON_COMMAND}
 
 
+def _parser_files(blocksci: BlockSciConfiguration) -> tuple[Path, ...]:
+    archive = (BLOCK_ARCHIVE,) if blocksci.bitcoin_blocks_uri else ()
+    return archive + PARSER_MODULES if blocksci.network == "bitcoin" else archive
+
+
 def render_blocksci_parse_pbs(
     target: S3Target,
     image: str,
@@ -442,7 +448,7 @@ def render_blocksci_parse_pbs(
         },
         job="blocksci-parse",
         multijob=multijob,
-        extra_files=(BLOCK_ARCHIVE,) if blocksci.bitcoin_blocks_uri else (),
+        extra_files=_parser_files(blocksci),
         place=place,
         pins=pins,
     )
@@ -515,7 +521,7 @@ def render_blocksci_update_pbs(
             **_index_job_settings(resources),
         },
         multijob=multijob,
-        extra_files=(BLOCK_ARCHIVE,) if blocksci.bitcoin_blocks_uri else (),
+        extra_files=_parser_files(blocksci),
         pins=pins,
     )
 

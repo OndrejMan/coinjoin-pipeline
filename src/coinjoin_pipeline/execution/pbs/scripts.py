@@ -25,10 +25,12 @@ S5CLIENT = NODE / "s5client.py"
 INDEX_STORE = NODE / "index_store.py"
 APPTAINER = NODE / "apptainer.py"
 ARTIFACT_PATHS = EXPORTERS_ROOT / "artifact_paths.py"
+PARSER_MODULES = (NODE / "mainnet_memory.py", NODE / "parser_progress.py")
 # A chain scan and a synchronization both restore the working dataset.
 MAINNET_SHARED_MODULES = (
     NODE / "polling.py",
-    *(NODE / f"mainnet_{name}.py" for name in ("worker", "memory", "dumplings", "restore")),
+    *PARSER_MODULES,
+    *(NODE / f"mainnet_{name}.py" for name in ("worker", "dumplings", "restore")),
 )
 
 # The stage worker: its entry point and every module it imports.

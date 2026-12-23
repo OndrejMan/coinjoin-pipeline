@@ -29,6 +29,7 @@ if TYPE_CHECKING:  # TypeGuard needs Python 3.10; the PBS node never evaluates a
 from exporters.artifact_paths import INDEX_MANIFEST_COPY, pbs_marker
 
 from coinjoin_pipeline.node.mainnet_memory import ResourceSampler
+from coinjoin_pipeline.node.parser_progress import ParserProgress
 from coinjoin_pipeline.node.apptainer import MISSING_RUNTIME, alias_binds, exec_command, find_runtime
 from coinjoin_pipeline.node.index_store import MEMBERS as INDEX_MEMBERS
 from coinjoin_pipeline.node.index_store import PBS_JOB_ID, pbs_job_ended
@@ -222,6 +223,15 @@ class Worker:
         self._next_progress_upload = 0.0
         self.last_height: object = None
         self.sampler: ResourceSampler | None = None
+        self.parser = ParserProgress()
+
+    def resource_context(self) -> JsonObject:
+        record: JsonObject = {"phase": self.phase, "height": self.last_height}
+        if self.phase in self.parser.phases:
+            record.update(self.parser.read(self.logs / "blocksci.log"))
+        with suppress(OSError, ValueError):
+            record["dumplings_height"] = int((self.dumps / "Scanner/LastProcessedBlockHeight.txt").read_text())
+        return record
 
     def publish_json(self, uri: str, value: object) -> None:
         path = self.work / "publish.json"

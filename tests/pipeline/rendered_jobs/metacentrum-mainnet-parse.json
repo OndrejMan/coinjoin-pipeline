@@ -51,7 +51,9 @@
       "coinjoin_pipeline/node/blocksci_index.py",
       "coinjoin_pipeline/node/blocksci_jobs.py",
       "coinjoin_pipeline/node/blocksci_analysis_jobs.py",
-      "coinjoin_pipeline/node/stage_runtime.py"
+      "coinjoin_pipeline/node/stage_runtime.py",
+      "coinjoin_pipeline/node/mainnet_memory.py",
+      "coinjoin_pipeline/node/parser_progress.py"
     ]
   }
 }

@@ -11,7 +11,9 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
@@ -232,8 +234,57 @@ def require_persistent(settings: PersistentJobSettings) -> PersistentSettings:
     return persistent
 
 
+@contextmanager
+def parser_monitor(stage: Stage, enabled: bool) -> Iterator[None]:
+    """Keep the latest mainnet sample and peaks in S3, including on parser failure."""
+    if not enabled:
+        yield
+        return
+    # Only the mainnet parse and update scripts ship these modules.
+    from coinjoin_pipeline.node.mainnet_memory import ResourceSampler
+    from coinjoin_pipeline.node.parser_progress import ParserProgress
+
+    logs = stage.work / LOGS_DIR
+    output = logs / f"{stage.name}.resources.jsonl"
+    summary = logs / f"{stage.name}.progress.json"
+    job_log = logs / stage.settings["job_log"]
+    progress = ParserProgress()
+    next_upload = time.monotonic() + 300
+
+    def upload(path: Path) -> None:
+        try:
+            stage.storage.copy(path, f"{stage.settings['log_prefix']}/{path.name}", timeout=5)
+        except (OSError, subprocess.SubprocessError) as error:
+            stage.log(f"Could not upload {path.name}: {error}")
+
+    def checkpoint(sample: dict) -> None:
+        nonlocal next_upload
+        if time.monotonic() >= next_upload:
+            summary.write_text(json.dumps({**sample, "memory_peaks": sampler.snapshot()}), encoding="utf-8")
+            upload(summary)
+            next_upload = time.monotonic() + 300
+
+    sampler = ResourceSampler(output, lambda: progress.read(job_log), on_record=checkpoint)
+    sampler.start()
+    try:
+        yield
+    finally:
+        sampler.close()
+        next_upload = 0
+        sampler.record()
+        if output.is_file():
+            upload(output)
+
+
 def run_parser(
-    stage: Stage, command: str, datadir: Path, max_block: int, message: str, index_binds: Sequence[str] = ()
+    stage: Stage,
+    command: str,
+    datadir: Path,
+    max_block: int,
+    message: str,
+    index_binds: Sequence[str] = (),
+    *,
+    monitor: bool = False,
 ) -> None:
     """Run the job's parse command over datadir inside the BlockSci image.
 
@@ -241,17 +292,18 @@ def run_parser(
     loaded (PYTHONPATH, LD_LIBRARY_PATH) must not reach the image's Python.
     """
     stage.log(message)
-    stage.singularity(
-        f'cd "{CONTAINER_RUNS_ROOT}/$PBS_RUN_ID" && {command}',
-        binds=(
-            f"{stage.runs_root}:{CONTAINER_RUNS_ROOT}:rw",
-            f"{stage.work / STAGED_EXPORTERS_DIR}:/mnt/exporters:ro",
-            f"{datadir}:/mnt/data:ro",
-            *index_binds,
-        ),
-        environment=(f"PBS_RUN_ID={stage.run_id}", f"PBS_EXPORTED_MAX_BLOCK={max_block}"),
-        cleanenv=True,
-    )
+    with parser_monitor(stage, monitor):
+        stage.singularity(
+            f'cd "{CONTAINER_RUNS_ROOT}/$PBS_RUN_ID" && {command}',
+            binds=(
+                f"{stage.runs_root}:{CONTAINER_RUNS_ROOT}:rw",
+                f"{stage.work / STAGED_EXPORTERS_DIR}:/mnt/exporters:ro",
+                f"{datadir}:/mnt/data:ro",
+                *index_binds,
+            ),
+            environment=(f"PBS_RUN_ID={stage.run_id}", f"PBS_EXPORTED_MAX_BLOCK={max_block}"),
+            cleanenv=True,
+        )
 
 
 def verify_chain(
@@ -393,6 +445,7 @@ def blocksci_parse(stage: Stage) -> None:
             max_block,
             f"parsing {source['description']} through block {max_block}",
             index.binds,
+            monitor=source["network"] == "bitcoin",
         )
     for relative in INDEX_FILES:
         stage.require_file(relative, f"BlockSci parser did not produce {relative}")
@@ -439,6 +492,7 @@ def blocksci_update(stage: Stage) -> None:
         max_block,
         f"parsing blocks {source_max_block + 1} through {max_block}",
         index.binds,
+        monitor=network == "bitcoin",
     )
     if kind == "bitcoin-blocks-s3":
         max_block, block_hash = verify_chain(stage, settings, max_block, update=True, index_binds=index.binds)

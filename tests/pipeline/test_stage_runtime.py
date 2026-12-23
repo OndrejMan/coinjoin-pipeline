@@ -677,6 +677,35 @@ def test_blocksci_job_without_a_bitcoin_datadir_fails_before_parsing(job: dict[s
     assert not (job["scratch"].parent / "singularity.calls").exists()
 
 
+def test_mainnet_parse_keeps_diagnostics_when_the_container_fails(job, monkeypatch):
+    from coinjoin_pipeline.configuration import BlockSciConfiguration
+    from coinjoin_pipeline.execution.pbs import renderers
+
+    datadir = job["bin"].parent / "bitcoin"
+    (datadir / "blocks").mkdir(parents=True)
+    monkeypatch.setattr(renderers, "require_storage_path", lambda _path: None)
+    upload_inputs(job, {".pipeline/exporters/worker.py": ""})
+    (job["bin"] / "singularity").write_text(
+        "#!/bin/sh\nprintf 'Updating hash index\\n\\r12.50%% done'\nexit 19\n"
+    )
+    target = S3Target(
+        artifact_uri="s3://bucket/runs",
+        run_id="run-1",
+        access=S3Access(endpoint_url="https://s3.example.org", credentials_file=str(job["credentials"]), profile="test"),
+    )
+    script = renderers.render_blocksci_parse_pbs(
+        target, "docker://blocksci:1", "parse",
+        blocksci=BlockSciConfiguration(network="bitcoin", max_block=100, external_bitcoin_datadir=str(datadir)),
+    )
+    process = start(job, script)
+    output, _ = process.communicate(timeout=60)
+    assert process.returncode == 19, output
+    assert remote(job, ".pbs/blocksci-parse.failed").is_file()
+    assert remote(job, "logs/blocksci-parse.resources.jsonl").is_file()
+    progress = json.loads(remote(job, "logs/blocksci-parse.progress.json").read_text())
+    assert (progress["phase"], progress["percent"]) == ("blocksci-hash", 12.5)
+
+
 def test_blocksci_parser_and_chain_check_run_without_the_host_environment(tmp_path: Path, monkeypatch) -> None:
     from unittest import mock
 

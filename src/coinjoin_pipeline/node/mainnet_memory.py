@@ -7,20 +7,17 @@ import os
 import re
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from coinjoin_pipeline.node.index_store import utc_now
-
-if TYPE_CHECKING:
-    from coinjoin_pipeline.node.mainnet_worker import JsonObject, Worker
 
 
 # How often ResourceSampler records the job's memory besides every progress report.
 SAMPLE_SECONDS = 30
 # The processes whose own memory the sampler records, by their /proc name.
-SAMPLED_PROCESSES = ("bitcoind", "dotnet")
+SAMPLED_PROCESSES = ("bitcoind", "dotnet", "blocksci_parser")
 
 
 def memory_mb(value: str) -> int:
@@ -50,7 +47,7 @@ def cgroup_memory(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sy
                 paths[controller] = parts[2]
     if "memory" in paths:
         directory = root / "memory" / paths["memory"].lstrip("/")
-        keys, limit = {"total_rss": "anon", "total_cache": "file"}, "memory.limit_in_bytes"
+        keys, limit = {"total_rss": "anon", "total_cache": "file", "total_swap": "swap"}, "memory.limit_in_bytes"
     elif "" in paths:
         directory = root / paths[""].lstrip("/")
         keys, limit = {"anon": "anon", "file": "file"}, "memory.max"
@@ -70,6 +67,14 @@ def cgroup_memory(proc: Path = Path("/proc/self/cgroup"), root: Path = Path("/sy
             values["limit"] = int(text)
     except OSError:
         pass
+    if limit == "memory.max":
+        with suppress(OSError, ValueError):
+            values["swap"] = int((directory / "memory.swap.current").read_text())
+        with suppress(OSError, ValueError):
+            for row in (directory / "memory.events").read_text().splitlines():
+                key, value = row.split()
+                if key in ("oom", "oom_kill"):
+                    values[key] = int(value)
     return values
 
 
@@ -123,41 +128,37 @@ def process_memory(
 
 
 class ResourceSampler:
-    """Record the job's memory: the cgroup's and Core's and Dumplings' own.
+    """Append cgroup and process samples to a job log and track observed peaks by phase."""
 
-    It samples every SAMPLE_SECONDS and at every progress report, so a short phase is measured
-    too. One JSON line per sample goes to ``resources.jsonl`` beside the component logs, with
-    the job's phase and the heights it last reported; the peaks per phase go into its progress
-    (``memory_peaks``). PBS's mem counts the page cache as well and overstates the need.
-    """
-
-    def __init__(self, worker: Worker, interval: float = SAMPLE_SECONDS) -> None:
-        self.worker = worker
+    def __init__(
+        self,
+        path: Path,
+        context: Callable[[], dict],
+        interval: float = SAMPLE_SECONDS,
+        on_record: Callable[[dict], None] | None = None,
+    ) -> None:
+        self.path = path
+        self.context = context
+        self.on_record = on_record
         self.interval = interval
         self.peaks: dict[str, dict[str, int]] = {}
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.run, name="resource-sampler", daemon=True)
         self.lock = threading.Lock()
 
-    def sample(self) -> JsonObject:
-        worker = self.worker
-        record: JsonObject = {
+    def sample(self) -> dict:
+        record = {
             "t": utc_now(),
-            "phase": worker.phase,
-            "height": worker.last_height,
+            **self.context(),
             "cgroup": cgroup_memory(),
             "processes": process_memory(),
         }
-        try:
-            record["dumplings_height"] = int((worker.dumps / "Scanner/LastProcessedBlockHeight.txt").read_text())
-        except (OSError, ValueError):
-            pass
-        values = {f"cgroup_{key}": value for key, value in record["cgroup"].items() if key != "limit"}
+        values = {f"cgroup_{key}": value for key, value in record["cgroup"].items() if key in ("anon", "file", "swap")}
         for name, entry in record["processes"].items():
             values[f"{name}_rss_anon"] = entry["rss_anon"]
             values[f"{name}_rss_file"] = entry["rss_file"]
         with self.lock:
-            peaks = self.peaks.setdefault(worker.phase or "start", {})
+            peaks = self.peaks.setdefault(record["phase"] or "start", {})
             for key, value in values.items():
                 peaks[key] = max(peaks.get(key, 0), value)
         return record
@@ -167,9 +168,11 @@ class ResourceSampler:
         try:
             record = self.sample()
             with self.lock:
-                self.worker.logs.mkdir(parents=True, exist_ok=True)
-                with (self.worker.logs / "resources.jsonl").open("a", encoding="utf-8") as log:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as log:
                     log.write(json.dumps(record) + "\n")
+            if self.on_record:
+                self.on_record(record)
         except OSError as error:
             print(f"Resource sample failed: {error}", file=sys.stderr, flush=True)
 
