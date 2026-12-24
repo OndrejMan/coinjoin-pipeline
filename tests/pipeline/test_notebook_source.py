@@ -172,6 +172,13 @@ def test_notebook_source_is_archived_readonly_and_does_not_reparse():
     assert embedded_file(script, "coinjoin_pipeline/node/blocksci_notebook.py")
 
 
+def write_job(tmp_path, script):
+    """Run a rendered job from a file: it can exceed the size limit of one `bash -c` argument."""
+    job = tmp_path / "job.sh"
+    job.write_text(script)
+    return job
+
+
 def test_combined_job_reads_a_nested_datadir(tmp_path):
     # The emulator may upload the datadir under bitcoin_data/data/.
     inputs = tmp_path / "s3/bucket/runs/source"
@@ -195,7 +202,7 @@ def test_combined_job_reads_a_nested_datadir(tmp_path):
     script = render_blocksci_pbs(target, "docker://blocksci", "true")
     (tmp_path / "scratch").mkdir()
     result = subprocess.run(
-        ["bash", "-c", script],
+        ["bash", str(write_job(tmp_path, script))],
         text=True,
         capture_output=True,
         timeout=3,
@@ -238,7 +245,7 @@ def test_rendered_jobs_publish_the_same_restorable_index_format(tmp_path, workfl
         script = render_blocksci_parse_pbs(target, "docker://blocksci", "true")
     (tmp_path / "scratch").mkdir()
     result = subprocess.run(
-        ["bash", "-c", script],
+        ["bash", str(write_job(tmp_path, script))],
         text=True,
         capture_output=True,
         timeout=3,
