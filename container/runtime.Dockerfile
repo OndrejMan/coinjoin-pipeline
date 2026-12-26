@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 WORKDIR /workspace/coinjoin-pipeline
 COPY pyproject.toml uv.lock ./
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
-    UV_PROJECT_ENVIRONMENT=/usr/local uv sync --locked --no-dev --no-install-project --inexact --no-cache
+    UV_PROJECT_ENVIRONMENT=/usr/local uv sync --locked --no-dev --no-install-project --no-cache
 
 COPY README.md runIt.sh /workspace/coinjoin-pipeline/
 COPY src /workspace/coinjoin-pipeline/src
@@ -44,7 +44,7 @@ LABEL org.opencontainers.image.source=https://github.com/OndrejMan/coinjoin-pipe
 
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
     --mount=type=bind,source=tests/unit/test_imports.py,target=/tmp/test_imports.py \
-    UV_PROJECT_ENVIRONMENT=/usr/local uv sync --locked --no-dev --no-install-project --inexact --check \
+    UV_PROJECT_ENVIRONMENT=/usr/local uv sync --locked --no-dev --no-install-project --check \
     && uv pip check --system \
     && PYTHONPATH=src:pipeline python3 /tmp/test_imports.py
 
