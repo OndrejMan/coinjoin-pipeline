@@ -1,9 +1,9 @@
 # Runtime image
 
 `ghcr.io/ondrejman/coinjoin-pipeline-runtime` is one commit of this repository with what it
-needs to run: Python 3.12, the dependencies of `pyproject.toml`, and the sources in
+needs to run: Python 3.12, the runtime dependencies pinned in `uv.lock`, and the sources in
 `/workspace/coinjoin-pipeline`, run by `/usr/local/bin/coinjoin-pipeline` (and `cjp`) the way
-`runIt.sh` runs a checkout. Nothing is installed as a wheel. It is not a wrapper the
+`runIt.sh` runs a checkout. The pipeline itself runs from source. It is not a wrapper the
 pipeline runs in: the CLI still drives Docker, Kubernetes and PBS from the outside, and
 images that drive the pipeline, such as cj-frontend, start `FROM` it.
 
@@ -18,7 +18,8 @@ there opens a pull request for each new digest.
 ## A checkout over the image's copy
 
 A checkout mounted over `/workspace/coinjoin-pipeline` replaces the code and keeps the
-dependencies, so development needs no rebuild until `pyproject.toml` gains a dependency.
+dependencies. Rebuild when the locked runtime dependencies change. The image build
+checks the installed versions, dependency compatibility and imports of both packages.
 
 ## The commit in the manifest
 

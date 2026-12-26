@@ -1,6 +1,8 @@
 # Only what runtime.Dockerfile copies; runs, logs and caches stay out of the context.
 *
 !pyproject.toml
+!uv.lock
+!tests/unit/test_imports.py
 !README.md
 !runIt.sh
 !src
