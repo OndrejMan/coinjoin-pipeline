@@ -30,16 +30,19 @@ jobs:
 
       - name: Set up Python environment
         run: |
-          uv sync --frozen --extra test
-          uv run --frozen --extra test python --version
+          uv lock --check
+          uv sync --locked --extra test
+          uv pip check
+          uv run --locked --extra test python --version
+          uv run --locked --extra test deptry src pipeline/exporters
 
       - name: Run configuration unit tests
         env:
           TMPDIR: ${{ runner.temp }}
-        run: uv run --frozen --extra test pytest -q tests/unit tests/pipeline
+        run: uv run --locked --extra test pytest -q tests/unit tests/pipeline
 
       - name: Run static checks
-        run: uv run --frozen lint --check
+        run: uv run --locked lint --check
 
   pbs-apptainer-image:
     runs-on: [self-hosted, x64]
@@ -119,7 +122,7 @@ jobs:
 
       - name: Prepare pipeline and local test services
         run: |
-          uv sync --frozen --extra test
+          uv sync --locked --extra test
           test -d "$PBS_TEST_STORAGE_ROOT"
           test -w "$PBS_TEST_STORAGE_ROOT"
           PBS_IMAGE=$(./tests/support/pbs/local-pbs.sh image)
@@ -226,7 +229,7 @@ jobs:
           PBS_TEST_STORAGE_ROOT: /storage/github-runner
           KUBERNETES_S3_TIMEOUT: 240m
           TEST_RESULT_DIR: ${{ github.workspace }}/github-test-results
-        run: uv run --frozen --no-dev --python 3.14 ./tests/test-kubernetes-s3-minio.sh wasabi
+        run: uv run --locked --no-dev --python 3.14 ./tests/test-kubernetes-s3-minio.sh wasabi
 
       - name: Upload S3 e2e artifacts
         if: always()
@@ -263,7 +266,7 @@ jobs:
           BITCOIN_BLOCK_ARCHIVE_S3_TIMEOUT: 35m
           BITCOIN_BLOCK_ARCHIVE_DIR: ${{ github.workspace }}/bitcoin-block-archive
           TEST_RESULT_DIR: ${{ github.workspace }}/github-test-results
-        run: uv run --frozen --no-dev --python 3.14 ./tests/test-bitcoin-block-archive-s3-minio.sh
+        run: uv run --locked --no-dev --python 3.14 ./tests/test-bitcoin-block-archive-s3-minio.sh
 
       - name: Upload bitcoin-block-archive S3 e2e artifacts
         if: always()

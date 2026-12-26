@@ -15,7 +15,7 @@ dependencies = ["PyYAML>=6,<7"]
 test = ["pytest>=8,<9"]
 
 [dependency-groups]
-dev = ["mypy>=1.18", "pylint>=3.3", "ruff>=0.6", "types-PyYAML"]
+dev = ["deptry", "mypy>=1.18", "pylint>=3.3", "ruff>=0.6", "types-PyYAML"]
 
 [project.scripts]
 coinjoin-pipeline = "coinjoin_pipeline.cli:main"
@@ -131,3 +131,12 @@ ignore-docstrings = true
 ignore-imports = true
 ignore-signatures = true
 min-similarity-lines = 4
+
+[tool.deptry]
+known_first_party = ["exporters"]
+optional_dependencies_dev_groups = ["test"]
+
+[tool.deptry.per_rule_ignores]
+# BlockSci runs the notebook and chain checks in its own image.
+# The version exporter falls back to stdlib json when orjson is absent.
+DEP001 = ["blocksci", "ipykernel", "nbclient", "nbformat", "orjson"]
