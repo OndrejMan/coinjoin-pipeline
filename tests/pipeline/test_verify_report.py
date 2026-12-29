@@ -153,6 +153,22 @@ def test_manifest_does_not_follow_declared_logs_outside_the_run(run):
     assert file_sha256(outside) not in manifest["inputs"].values()
 
 
+def test_wallet_labels_do_not_depend_on_analyzer_detections_or_conflicting_owners(tmp_path):
+    from exporters.emulator_data import load_wallet_address_mapping
+
+    snapshots = {
+        "wallets_info": {"alice": {"a": {}, "conflict": {}}},
+        "wallets_coins": {"bob": [{"address": "b"}, {"address": "conflict"}]},
+    }
+    data = {
+        **snapshots,
+        "address_wallet_mapping": {"a": "bob", "from_mapping": "alice"},
+        "coinjoins": {"tx": {"outputs": {"0": {"address": "from_detector", "wallet_name": "bob"}}}},
+    }
+    assert load_wallet_address_mapping(tmp_path, data) == {"a": "alice", "b": "bob"}
+    assert load_wallet_address_mapping(tmp_path, snapshots) == load_wallet_address_mapping(tmp_path, data)
+
+
 @pytest.mark.parametrize("filename", [WALLETS_INFO_FILE, WALLETS_COINS_FILE])
 def test_wallet_fallback_files_are_checked_and_compared_on_reexport(run, filename):
     from exporters.emulator_data import load_wallet_address_mapping

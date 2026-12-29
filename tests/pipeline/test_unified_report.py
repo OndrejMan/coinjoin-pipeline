@@ -899,6 +899,7 @@ class UnifiedReportTest(unittest.TestCase):
                 encoding="utf-8",
             )
             data = coinjoin_analysis_fixture()
+            data["wallets_info"] = {"wallet-000": {"input-a": {}, "output-a0": {}}}
 
             emulator_data = build_emulator_data(run_dir, data, "wasabi2")
 
@@ -1479,7 +1480,9 @@ class UnifiedReportTest(unittest.TestCase):
                 },
             )
 
-            emulator_data = build_emulator_data(run_dir, coinjoin_analysis_fixture(), "joinmarket")
+            data = coinjoin_analysis_fixture()
+            data["wallets_info"] = {"wallet-000": {"input-a": {}, "output-a0": {}, "output-a1": {}}}
+            emulator_data = build_emulator_data(run_dir, data, "joinmarket")
 
         tx = emulator_data["transactions"]["txA"]
         self.assertEqual(tx["taker"], "jcs-000")

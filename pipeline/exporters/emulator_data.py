@@ -214,24 +214,21 @@ def verified_producer_label_sources(
 
 
 def load_wallet_address_mapping(run_dir: Path, coinjoin_analysis_data: JsonObject) -> dict[str, str]:
-    """Address → wallet; the analyzer's own mapping wins over the per-wallet emulator files."""
-    mapping = {
-        str(address): str(wallet)
-        for address, wallet in (coinjoin_analysis_data.get("address_wallet_mapping") or {}).items()
-        if address and wallet
-    }
+    """Use wallet snapshots only. A detector's attribution cannot establish ownership."""
+    mapping: dict[str, str] = {}
+    ambiguous: set[str] = set()
     for address, wallet in _wallet_addresses(run_dir, coinjoin_analysis_data):
-        mapping.setdefault(str(address), str(wallet))
+        if not address or not wallet or wallet == "UNKNOWN":
+            continue
+        key, owner = str(address), str(wallet)
+        if mapping.setdefault(key, owner) != owner:
+            ambiguous.add(key)
+    for address in ambiguous:
+        del mapping[address]
     return mapping
 
 
 def _wallet_addresses(run_dir: Path, coinjoin_analysis_data: JsonObject) -> Iterator[tuple[object, object]]:
-    for tx in (coinjoin_analysis_data.get("coinjoins") or {}).values():
-        for side in ("inputs", "outputs"):
-            for record in (tx.get(side) or {}).values():
-                if isinstance(record, dict) and record.get("address") and record.get("wallet_name"):
-                    yield record["address"], record["wallet_name"]
-
     wallets_info = _analysis_or_run_file(run_dir, coinjoin_analysis_data, "wallets_info")
     if isinstance(wallets_info, dict):
         for wallet, addresses in wallets_info.items():

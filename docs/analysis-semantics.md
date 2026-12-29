@@ -46,8 +46,11 @@ Emulator-mode labels are independent of `coinjoin-analysis` detector output:
   silently removing that transaction from the confusion matrix.
 
 `coinjoin_tx_info.json` remains the baseline-analyzer input to the agreement
-comparison. Its wallet/address ownership data may enrich emulator transaction
-records, but its `coinjoins` keys never determine `is_coinjoin`. Every report
+comparison. The exporter derives ownership from the per-wallet snapshots
+`wallets_info` and `wallets_coins` bundled in this file or their JSON sidecars.
+It ignores the analyzer's `address_wallet_mapping` and the wallet names on
+detected transactions. An address claimed by two wallets has no owner label.
+The `coinjoins` keys never determine `is_coinjoin`. Every report
 records `label_provenance`, including source paths and
 `baseline_used_for_labels: false`.
 
