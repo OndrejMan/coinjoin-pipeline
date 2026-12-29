@@ -135,9 +135,8 @@ that `false` is a false negative, not a finding.
 
 ## Wasabi threshold precedence
 
-The Wasabi 2 heuristic chooses an internal minimum input count when its
-optional `inputCount` argument is absent. For pre-height-850237 transactions,
-that internal minimum is 50; newer transactions use 20.
+When the optional `inputCount` argument is absent, BlockSci requires 50 inputs
+before `CoinjoinUtils::FirstPostZkSNACKsBlock` and 20 from that block onward.
 
 The pipeline and exporter leave the option unset by default, so BlockSci uses
 the height-aware production threshold. An explicit `min_input_count: N`
@@ -152,10 +151,12 @@ input threshold without running detection again. JoinMarket clustering likewise
 uses the protocol heuristic's set. This requires a BlockSci build with the new
 binding; older builds report clustering as unavailable with a rebuild hint.
 
-Small regtest Wasabi rounds generally need an explicit
-`min_input_count`. When production thresholds are used on pre-850237
-emulator blocks and BlockSci detects zero transactions, the JSON and Markdown
-reports carry a `wasabi_production_threshold_zero_detections` warning.
+Small regtest Wasabi rounds generally need an explicit `min_input_count`.
+The analysis stores `blocksci.heuristics.wasabi2_threshold_change_block`
+from the build that scanned the chain. If all observed emulator heights are
+below this boundary and the default thresholds yield no detections, the JSON
+and Markdown reports include `wasabi_production_threshold_zero_detections`.
+Reports omit this warning when the analysis lacks the boundary.
 
 ## BlockSci bulk detector APIs
 

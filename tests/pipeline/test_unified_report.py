@@ -1701,7 +1701,11 @@ class UnifiedReportTest(unittest.TestCase):
         for transaction in emulator_data["transactions"].values():
             transaction["block_height"] = 100
         report = build_report(
-            ReportInputs(ReportSource.read(Path("/tmp/run")), {}, {}, emulator_data=emulator_data),
+            ReportInputs(
+                ReportSource.read(Path("/tmp/run")), {}, {},
+                emulator_data=emulator_data,
+                wasabi2_threshold_change_block=101,
+            ),
             ReportOptions(Detector("wasabi2")),
         )
 

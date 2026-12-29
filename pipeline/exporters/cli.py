@@ -180,6 +180,7 @@ def load_report_inputs(args: argparse.Namespace, run_dir: Path) -> tuple[ReportI
         blocksci_records=analysis["records"],
         heuristic_explanations=analysis.get("heuristic_explanations"),
         wasabi2_denominations=denominations,
+        wasabi2_threshold_change_block=analysis.get("wasabi2_threshold_change_block"),
         scenario=scenario,
         emulator_data=emulator_data,
         predicted_address_clusters=predicted_address_clusters,

@@ -401,7 +401,11 @@ def test_joinmarket_analysis_keeps_the_deprecated_subset_scan(tmp_path: Path) ->
     }
 
 
-def test_report_cli_consumes_artifact_without_blocksci(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "metadata, should_warn",
+    [({}, False), ({"wasabi2_threshold_change_block": 100}, False), ({"wasabi2_threshold_change_block": 101}, True)],
+)
+def test_report_cli_consumes_artifact_without_blocksci(tmp_path: Path, metadata, should_warn) -> None:
     run_dir = tmp_path / "run-1"
     baseline_dir = run_dir / "coinjoin-analysis_data"
     baseline_dir.mkdir(parents=True)
@@ -419,6 +423,7 @@ def test_report_cli_consumes_artifact_without_blocksci(tmp_path: Path) -> None:
                 "run_id": "run-1",
                 "parameters": parameters(),
                 "first_wasabi2_block": 0,
+                **metadata,
                 "records": {},
                 "subset_matching": None,
                 "integration_diagnostics": {"status": "ok"},
@@ -434,7 +439,9 @@ def test_report_cli_consumes_artifact_without_blocksci(tmp_path: Path) -> None:
             "exporters.blocksci_export.detector.export_blocksci_records",
             side_effect=AssertionError("BlockSci must not be queried"),
         ),
-        mock.patch.object(report_cli, "build_emulator_data", return_value=None),
+        mock.patch.object(
+            report_cli, "build_emulator_data", return_value={"transactions": {"tx": {"block_height": 100}}}
+        ),
     ):
         code = report_cli.main(
             [
@@ -453,6 +460,8 @@ def test_report_cli_consumes_artifact_without_blocksci(tmp_path: Path) -> None:
     report = json.loads((run_dir / "coinjoinPipeline_data" / "unified_report.json").read_text(encoding="utf-8"))
     assert report["summary"]["txid_jaccard"] is None
     assert report["summary"]["blocksci_agreement_rate"] == 1.0
+    codes = {warning["code"] for warning in report["warnings"]}
+    assert ("wasabi_production_threshold_zero_detections" in codes) is should_warn
 
 
 def test_assert_real_blocksci_accepts_the_real_bindings() -> None:

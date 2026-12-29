@@ -7,7 +7,6 @@ from dataclasses import dataclass
 
 from exporters.common import (
     SCHEMA_VERSION,
-    WASABI2_THRESHOLD_CHANGE_BLOCK,
     JsonObject,
     compute_optional_rate,
     compute_rate,
@@ -129,7 +128,10 @@ def build_warnings(
     min_input_count: int | None,
     blocksci_records: dict[str, TransactionRecord],
     emulator_data: JsonObject | None,
+    wasabi2_threshold_change_block: int | None,
 ) -> list[JsonObject]:
+    if wasabi2_threshold_change_block is None:
+        return []
     warnings: list[JsonObject] = []
     emulator_block_heights = [
         int(record["block_height"])
@@ -142,7 +144,7 @@ def build_warnings(
         and min_input_count is None
         and not blocksci_records
         and emulator_block_heights
-        and max(emulator_block_heights) < WASABI2_THRESHOLD_CHANGE_BLOCK
+        and max(emulator_block_heights) < wasabi2_threshold_change_block
     ):
         warnings.append(
             {
@@ -277,6 +279,7 @@ class ReportInputs:
     liquidity_dataset: JsonObject | None = None
     heuristic_explanations: dict[str, JsonObject] | None = None
     wasabi2_denominations: frozenset[int] | None = None
+    wasabi2_threshold_change_block: int | None = None
 
 
 @dataclass(frozen=True)
@@ -344,7 +347,12 @@ def build_report(inputs: ReportInputs, options: ReportOptions) -> JsonObject:
     apply_mapping_provenance(run_manifest, inputs.coinjoin_mappings)
     completion = None
     warnings = build_warnings(
-        options.mode, coinjoin_type, min_input_count, inputs.blocksci_records, inputs.emulator_data
+        options.mode,
+        coinjoin_type,
+        min_input_count,
+        inputs.blocksci_records,
+        inputs.emulator_data,
+        inputs.wasabi2_threshold_change_block,
     )
     if options.mode == "emulator":
         observed = summary.get("emulator_data_coinjoins") if independent_emulator_labels else None
