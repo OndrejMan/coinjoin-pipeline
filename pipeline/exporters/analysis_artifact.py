@@ -31,6 +31,11 @@ def _valid_violation(item: object, failed: set[str]) -> bool:
 
 def validate_detector_metadata(artifact: BlockSciAnalysisArtifact) -> None:
     """Native diagnostics are optional, but must agree with the independent bulk scan."""
+    change_block = artifact.get("wasabi2_threshold_change_block")
+    if change_block is not None and (
+        not isinstance(change_block, int) or isinstance(change_block, bool) or change_block < 0
+    ):
+        raise ValueError("BlockSci analysis artifact has invalid wasabi2_threshold_change_block")
     amounts = artifact.get("wasabi2_denominations")
     if amounts is not None and not (
         isinstance(amounts, list)

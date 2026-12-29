@@ -158,6 +158,24 @@ def test_analysis_refuses_fabricated_or_inconsistent_diagnostics(tmp_path, corru
         load_analysis(path, run_id="test", expected_parameters=detector.artifact_parameters())
 
 
+@pytest.mark.parametrize("height", [True, -1, 1.5, "100"])
+def test_analysis_rejects_invalid_wasabi_threshold_height(tmp_path, height):
+    data = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": "test",
+        "mode": "emulator",
+        "parameters": parameters(),
+        "records": {},
+        "integration_diagnostics": {},
+        "first_wasabi2_block": 0,
+        "wasabi2_threshold_change_block": height,
+    }
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="wasabi2_threshold_change_block"):
+        load_analysis(path, run_id="test", expected_parameters=parameters())
+
+
 def test_spend_links_use_positions_in_referenced_transactions() -> None:
     tx = types.SimpleNamespace(
         inputs=[
