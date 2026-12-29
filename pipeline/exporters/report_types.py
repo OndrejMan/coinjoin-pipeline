@@ -214,6 +214,7 @@ class BlockSciAnalysisArtifact(TypedDict):
     # Optional on builds without native detector diagnostics.
     heuristic_explanations: dict[str, JsonObject] | None
     wasabi2_denominations: list[int] | None
+    wasabi2_threshold_change_block: int | None
     # JoinMarket emulator runs only; None otherwise.
     subset_matching: SubsetMatchingAnalysis | None
     integration_diagnostics: JsonObject | None

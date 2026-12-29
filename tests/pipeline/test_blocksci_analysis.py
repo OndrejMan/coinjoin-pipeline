@@ -65,7 +65,7 @@ def test_external_analysis_explains_only_scanned_targets_and_round_trips(tmp_pat
     if minimum is not None:
         args += ["--min-input-count", str(minimum)]
     explain = mock.Mock(return_value=rejected_decision(protocol))
-    binding = types.SimpleNamespace(wasabi2_denominations=lambda: [5000, 10000])
+    binding = types.SimpleNamespace(wasabi2_denominations=lambda: [5000, 10000], wasabi2_threshold_change_block=11)
     setattr(binding, f"explain_{protocol}", explain)
     chain = mock.MagicMock()
     chain.__len__.return_value = 15
@@ -86,6 +86,7 @@ def test_external_analysis_explains_only_scanned_targets_and_round_trips(tmp_pat
     )
     assert artifact["heuristic_explanations"] == {"b": rejected_decision(protocol)}
     assert artifact["wasabi2_denominations"] == [5000, 10000]
+    assert artifact["wasabi2_threshold_change_block"] == 11
     assert artifact["records"] == {}
 
 
@@ -323,13 +324,14 @@ def test_write_analysis_persists_all_heavy_results(tmp_path: Path) -> None:
         ) as export_mix_events,
         mock.patch(
             "exporters.blocksci_export.analysis.load_first_wasabi2_block",
-            return_value=850237,
+            return_value=0,
         ),
     ):
         output = write_analysis(args)
 
     artifact = json.loads(output.read_text(encoding="utf-8"))
     assert artifact["records"] == {"tx": {"txid": "tx"}}
+    assert artifact["wasabi2_threshold_change_block"] is None
     assert artifact["predicted_address_clusters"] == {"bcrt1-address": "7"}
     assert artifact["integration_diagnostics"] == {"status": "ok"}
     assert list(export_cluster_assignments.call_args.args[2]) == ["tx"]
@@ -370,7 +372,7 @@ def test_joinmarket_analysis_keeps_the_deprecated_subset_scan(tmp_path: Path) ->
             return_value={"status": "ok"},
         ),
         mock.patch("exporters.blocksci_export.analysis.export_blocksci_mix_events", return_value=({}, None)),
-        mock.patch("exporters.blocksci_export.analysis.load_first_wasabi2_block", return_value=850237),
+        mock.patch("exporters.blocksci_export.analysis.load_first_wasabi2_block", return_value=0),
     ):
         artifact = json.loads(write_analysis(args).read_text(encoding="utf-8"))
 

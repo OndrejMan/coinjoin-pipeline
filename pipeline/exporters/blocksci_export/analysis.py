@@ -187,6 +187,7 @@ def write_analysis(args: argparse.Namespace) -> Path:
         "records": records,
         "heuristic_explanations": explanations,
         "wasabi2_denominations": denominations() if denominations is not None else None,
+        "wasabi2_threshold_change_block": getattr(blocksci.heuristics, "wasabi2_threshold_change_block", None),
         "subset_matching": subset_matching,
         "integration_diagnostics": diagnostics,
         "predicted_address_clusters": clusters,
