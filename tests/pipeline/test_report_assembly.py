@@ -181,7 +181,12 @@ def test_report_distinguishes_repetition_from_known_wasabi_values(tmp_path):
     coins["0"]["is_standard_denom"] = False
     data = {"coinjoins": {"a": {"outputs": coins}}}
     report = build_report(
-        ReportInputs(ReportSource.read(tmp_path), normalize_coinjoin_analysis(data), normalize_coinjoin_analysis(data)),
+        ReportInputs(
+            ReportSource.read(tmp_path),
+            normalize_coinjoin_analysis(data),
+            normalize_coinjoin_analysis(data),
+            wasabi2_denominations=frozenset({1_062_882, 50_000}),
+        ),
         ReportOptions(Detector()),
     )
     for analyzer in ("blocksci", "coinjoin_analysis"):
@@ -280,5 +285,6 @@ def test_build_report_uses_only_loaded_data_and_does_not_mutate_records(tmp_path
         second = build_report(inputs, options)
     assert first == second
     assert inputs == before
-    assert "blocksci_heuristic_explanation" in first["transactions"][TXID]["coinjoin_analysis"]
+    assert "blocksci_heuristic_explanation" not in first["transactions"][TXID]["coinjoin_analysis"]
+    assert first["transactions"][TXID]["blocksci"]["outputs"][0]["is_wasabi2_denomination"] is None
     assert first["transactions"][TXID]["blocksci"]["outputs"][0]["output_value_frequency"] == 1

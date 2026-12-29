@@ -21,7 +21,7 @@ JsonValue = object
 # are typed in exporters.report_types instead.
 JsonObject = dict
 
-SCHEMA_VERSION = "3.3"
+SCHEMA_VERSION = "3.4"
 EMULATOR_DATA_SCHEMA_VERSION = "1.0"
 SATS_IN_BTC = 100_000_000
 DEFAULT_FIRST_WASABI2_BLOCK = 0
@@ -33,16 +33,6 @@ DEFAULT_JOINMARKET_MIN_BASE_FEE = 5000
 DEFAULT_JOINMARKET_PERCENTAGE_FEE = 0.00004
 DEFAULT_JOINMARKET_MAX_DEPTH = 200000
 WASABI2_THRESHOLD_CHANGE_BLOCK = 850_237
-WASABI2_MAX_SATOSHIS = 134_375_000_000
-WASABI2_MIN_SATOSHIS = 5_000
-WASABI2_ALLOWED_ADDRESS_TYPES = {
-    "WITNESS_PUBKEYHASH",
-    "WITNESS_TAPROOT",
-    "WITNESS_UNKNOWN",
-    "witness_pubkeyhash",
-    "witness_taproot",
-    "witness_unknown",
-}
 
 
 def load_json(path: Path) -> JsonObject:
@@ -205,21 +195,6 @@ def transaction_metrics(inputs: list[IORecord], outputs: list[IORecord]) -> Tran
         "total_output_sats": sum(item["value"] or 0 for item in outputs),
         "repeated_output_denominations": repeated_denominations(outputs),
     }
-
-
-def rule_result(name: str, passed: bool | None, observed: JsonValue, expected: JsonValue) -> JsonObject:
-    return {
-        "name": name,
-        "passed": passed,
-        "observed": observed,
-        "expected": expected,
-    }
-
-
-def coerce_int(value: JsonValue) -> int | None:
-    if value is None:
-        return None
-    return int(str(value))
 
 
 def safe_attr(obj: object, name: str, default: object = None) -> object:

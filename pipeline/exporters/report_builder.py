@@ -19,7 +19,7 @@ from exporters.comparison import (
     compare_records,
     evaluate_cluster_assignments,
 )
-from exporters.heuristics import add_blocksci_heuristic_explanation, add_output_denominations
+from exporters.heuristics import add_output_denominations
 from exporters.manifest import ReportSource, apply_mapping_provenance, build_run_manifest, compare_run_manifests
 from exporters.normalization import baseline_filter_summary
 from exporters.parameters import Detector, ReportImages
@@ -81,29 +81,32 @@ def mapping_summaries(coinjoin_mappings: JsonObject | None) -> tuple[JsonObject,
     )
 
 
-def _report_record(record: TransactionRecord | None) -> TransactionRecord | None:
+def _report_record(
+    record: TransactionRecord | None, denominations: frozenset[int] | None
+) -> TransactionRecord | None:
     """Only the transaction and its outputs receive additional report fields."""
     if record is None:
         return None
     annotated = record.copy()
     if "outputs" in record:
         annotated["outputs"] = [output.copy() for output in record["outputs"]]
-        add_output_denominations(annotated["outputs"])
+        add_output_denominations(annotated["outputs"], denominations)
     return annotated
 
 
 def compare_transactions(
     coinjoin_analysis: dict[str, TransactionRecord],
     blocksci_records: dict[str, TransactionRecord],
-    detector: Detector,
+    explanations: dict[str, JsonObject] | None,
+    denominations: frozenset[int] | None,
 ) -> JsonObject:
     """Both analyzers' record of every txid either reported, with the comparison status."""
     transactions: JsonObject = {}
     for txid in sorted(set(coinjoin_analysis) | set(blocksci_records)):
-        coinjoin_analysis_record = _report_record(coinjoin_analysis.get(txid))
-        blocksci_record = _report_record(blocksci_records.get(txid))
-        if coinjoin_analysis_record is not None:
-            add_blocksci_heuristic_explanation(coinjoin_analysis_record, detector)
+        coinjoin_analysis_record = _report_record(coinjoin_analysis.get(txid), denominations)
+        blocksci_record = _report_record(blocksci_records.get(txid), denominations)
+        if coinjoin_analysis_record is not None and explanations and txid in explanations:
+            coinjoin_analysis_record["blocksci_heuristic_explanation"] = explanations[txid]
         field_mismatches: list[str] = []
         if coinjoin_analysis_record is not None and blocksci_record is not None:
             status = MATCHED
@@ -272,6 +275,8 @@ class ReportInputs:
     baseline_filter: JsonObject | None = None
     liquidity_evaluation: JsonObject | None = None
     liquidity_dataset: JsonObject | None = None
+    heuristic_explanations: dict[str, JsonObject] | None = None
+    wasabi2_denominations: frozenset[int] | None = None
 
 
 @dataclass(frozen=True)
@@ -289,7 +294,9 @@ class ReportOptions:
 def build_report(inputs: ReportInputs, options: ReportOptions) -> JsonObject:
     """Compute a report from the loaded snapshot without file access or changing either analyzer’s records."""
     coinjoin_type, min_input_count = options.detector.coinjoin_type, options.detector.min_input_count
-    transactions = compare_transactions(inputs.coinjoin_analysis, inputs.blocksci_records, options.detector)
+    transactions = compare_transactions(
+        inputs.coinjoin_analysis, inputs.blocksci_records, inputs.heuristic_explanations, inputs.wasabi2_denominations
+    )
 
     independent_emulator_labels = bool(
         inputs.emulator_data and (inputs.emulator_data.get("label_provenance") or {}).get("independent")

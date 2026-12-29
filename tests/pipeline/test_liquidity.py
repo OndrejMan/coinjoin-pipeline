@@ -134,7 +134,7 @@ def blocksci_mix_events():
 
 
 def build(run_dir, mix_events=None, error=None, groups=None):
-    return build_liquidity(run_dir, emulator_data(), coinjoin_analysis_data(), mix_events, error, groups)
+    return build_liquidity(run_dir, emulator_data(), coinjoin_analysis_data(), mix_events, error, groups, frozenset({5000}))
 
 
 def events(dataset, txid, side):

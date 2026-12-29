@@ -37,11 +37,12 @@ class IORecord(_IORecordFields, total=False):
     prev_txid: str | None
     spending_tx: str | None
     spend_by_tx: str | None
+    # Native BlockSci enum name, only on the BlockSci side.
+    address_type: str
     # Added from the exported blocks by script_metadata.apply_script_metadata.
     script_type: str
     script_asm: str
     script_hex: str
-    address_type: str
 
 
 class TransactionMetrics(TypedDict):
@@ -210,6 +211,9 @@ class BlockSciAnalysisArtifact(TypedDict):
     parameters: DetectorParameters
     first_wasabi2_block: int
     records: dict[str, TransactionRecord]
+    # Optional on builds without native detector diagnostics.
+    heuristic_explanations: dict[str, JsonObject] | None
+    wasabi2_denominations: list[int] | None
     # JoinMarket emulator runs only; None otherwise.
     subset_matching: SubsetMatchingAnalysis | None
     integration_diagnostics: JsonObject | None

@@ -208,7 +208,7 @@ Exporters (`pipeline/exporters/`, a standalone tree that never imports the host 
 | Comparison of several versions of an analyzer; one comparable line per CoinJoin of a version | `version_comparison.py`, `version_rows.py`, `version_blocksci.py` |
 | Report manifest: input hashes, images, reproducibility diff | `manifest.py` |
 | Report assembly and presentation | `cli.py`, `report_builder.py`, `markdown_report.py`, `report_types.py` |
-| Python explanations of the BlockSci detector rules | `heuristics.py` |
+| Output frequency and membership in the exported Wasabi denomination set | `heuristics.py` |
 
 ## A Kubernetes → S3 → PBS run, step by step
 
@@ -726,7 +726,10 @@ need a new BlockSci analysis (`pbs-from-s3` with `stages.blocksci`).
 emulator mode `emulator_data.py` builds the ground truth from the exported blocks
 and the verified producer-label manifest; a label source that fails verification
 makes the labels unavailable for the whole run instead of partly trusted. The
-BlockSci artifact supplies the detector records, clustering and mix events.
+BlockSci artifact supplies detector records with native address types, clustering,
+mix events and, when supported, the detector's decision traces and Wasabi 2
+denomination set. Missing traces stay unavailable. Wallet ownership uses only
+the snapshots of wallet addresses and coins.
 `load_report_inputs` reads the block script metadata, early completion evidence and
 file fingerprints into `ReportInputs` and resolves `ReportOptions`. The function
 `report_builder.build_report` computes agreement, diagnostics and the manifest from

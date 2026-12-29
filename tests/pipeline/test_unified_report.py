@@ -32,12 +32,6 @@ from exporters.cli import parse_args
 from exporters.common import SCHEMA_VERSION, save_json, sha256_json
 from exporters.comparison import evaluate_cluster_assignments
 from exporters.emulator_data import build_emulator_data, load_wasabi_round_labels, wallet_address_labels
-from exporters.heuristics import (
-    WASABI2_BLOCKSCI_DENOMINATIONS,
-    address_type_rule,
-    explain_joinmarket_heuristic,
-    explain_wasabi2_heuristic,
-)
 from exporters.integration_diagnostics import (
     build_integration_diagnostics,
     exported_block_targets,
@@ -55,7 +49,7 @@ from exporters.normalization import (
 from exporters.parameters import parse_min_input_count
 from exporters.report_builder import ReportInputs, ReportOptions, build_report
 from exporters.scenario import build_scenario_checks, load_early_end, load_scenario, normalize_scenario
-from exporters.script_metadata import blocksci_address_type_from_script_type, enrich_analyzer_records
+from exporters.script_metadata import enrich_analyzer_records
 
 
 def coinjoin_analysis_fixture():
@@ -97,71 +91,6 @@ def coinjoin_analysis_fixture_with_block_height(height):
     fixture = coinjoin_analysis_fixture()
     fixture["coinjoins"]["txA"]["block_height"] = height
     return fixture
-
-
-def wasabi2_passing_coinjoin_fixture():
-    return {
-        "coinjoins": {
-            "txA": {
-                "txid": "txA",
-                "block_height": 226,
-                "inputs": {
-                    "0": {
-                        "value": 5000,
-                        "address": "input-a0",
-                        "wallet_name": "wallet-000",
-                    },
-                    "1": {
-                        "value": 4000,
-                        "address": "input-a1",
-                        "wallet_name": "wallet-001",
-                    },
-                    "2": {
-                        "value": 3000,
-                        "address": "input-a2",
-                        "wallet_name": "wallet-002",
-                    },
-                    "3": {
-                        "value": 2000,
-                        "address": "input-a3",
-                        "wallet_name": "wallet-003",
-                    },
-                    "4": {
-                        "value": 1000,
-                        "address": "input-a4",
-                        "wallet_name": "wallet-004",
-                    },
-                },
-                "outputs": {
-                    "0": {
-                        "value": 5000,
-                        "address": "output-a0",
-                        "wallet_name": "wallet-000",
-                    },
-                    "1": {
-                        "value": 5000,
-                        "address": "output-a1",
-                        "wallet_name": "wallet-001",
-                    },
-                    "2": {
-                        "value": 5000,
-                        "address": "output-a2",
-                        "wallet_name": "wallet-002",
-                    },
-                    "3": {
-                        "value": 5000,
-                        "address": "output-a3",
-                        "wallet_name": "wallet-003",
-                    },
-                    "4": {
-                        "value": 5000,
-                        "address": "output-a4",
-                        "wallet_name": "wallet-004",
-                    },
-                },
-            }
-        }
-    }
 
 
 def joinmarket_passing_coinjoin_fixture():
@@ -1402,6 +1331,27 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertEqual(diagnostics["target_txids"]["missing"], 1)
         self.assertIn("missing from BlockSci", " ".join(diagnostics["problems"]))
 
+    def test_native_targets_include_confirmed_rounds_missed_by_the_bulk_filter(self):
+        from exporters.blocksci_export.analysis import emulator_targets
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run = Path(tmpdir)
+            raw = run / "coinjoin_emulator_data"
+            (raw / "data").mkdir(parents=True)
+            events = raw / "data" / "joinmarket_round_events.json"
+            save_json(events, [{"status": "confirmed", "destination_matches": [{"txid": "txA", "block_height": 1}]}])
+            write_producer_label_manifest(raw, "joinmarket", [events.name], positive_count=1)
+            details = [
+                {"txid": txid, "blocksci_block_height": 1, "present_in_blocksci": True, "detected_by_bulk_filter": False}
+                for txid in ("txA", "txB")
+            ]
+            diagnostics = {"target_txids": {"details": details}}
+            self.assertEqual(emulator_targets(run, "joinmarket", diagnostics), {"txA": 1})
+            write_producer_label_manifest(raw, "joinmarket", [events.name], positive_count=2)
+            self.assertEqual(emulator_targets(run, "joinmarket", diagnostics), {})
+            save_json(events, [])
+            self.assertEqual(emulator_targets(run, "joinmarket", diagnostics), {})
+
     def test_build_emulator_data_adds_joinmarket_round_labels(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             run_dir = Path(tmpdir)
@@ -2042,145 +1992,7 @@ class UnifiedReportTest(unittest.TestCase):
         )
         self.assertEqual(report["divergences"]["blocksci_only"][0]["txid"], "txB")
         self.assertIsNone(report["divergences"]["blocksci_only"][0]["coinjoin_analysis"])
-        explanation = report["transactions"]["txA"]["coinjoin_analysis"]["blocksci_heuristic_explanation"]
-        self.assertEqual(explanation["heuristic"], "wasabi2")
-        self.assertFalse(explanation["would_pass_python_rules"])
-        self.assertIn("unique_input_addresses", explanation["failed_rules"])
-
-    def test_wasabi2_default_threshold_fails_small_current_missed_shape(self):
-        records = normalize_coinjoin_analysis(coinjoin_analysis_fixture_with_block_height(226))
-        explanation = explain_wasabi2_heuristic(records["txA"], min_input_count=None)
-
-        input_count_rule = next(rule for rule in explanation["rules"] if rule["name"] == "input_count")
-        self.assertFalse(input_count_rule["passed"])
-        self.assertIn("input_count", explanation["failed_rules"])
-
-    def test_wasabi2_low_min_input_count_can_pass_input_count_rule(self):
-        records = normalize_coinjoin_analysis(coinjoin_analysis_fixture_with_block_height(226))
-        explanation = explain_wasabi2_heuristic(records["txA"], min_input_count=1)
-
-        input_count_rule = next(rule for rule in explanation["rules"] if rule["name"] == "input_count")
-        self.assertTrue(input_count_rule["passed"])
-        self.assertNotIn("input_count", explanation["failed_rules"])
-
-    def test_wasabi2_mirror_includes_powers_of_ten_times_five_denominations(self):
-        record = {
-            "txid": "txA",
-            "block_height": 226,
-            "inputs": [
-                {
-                    "value": 10_000 - index,
-                    "address": f"input-{index}",
-                    "address_type": "WITNESS_PUBKEYHASH",
-                }
-                for index in range(5)
-            ],
-            "outputs": [
-                {
-                    "value": value,
-                    "address": f"output-{index}",
-                    "address_type": "WITNESS_PUBKEYHASH",
-                    "is_standard_denom": True,
-                }
-                for index, value in enumerate(([5_000_000] * 7) + ([20_000] * 47) + ([17_781] * 7))
-            ],
-        }
-
-        explanation = explain_wasabi2_heuristic(record, min_input_count=1)
-
-        denom_rule = next(rule for rule in explanation["rules"] if rule["name"] == "wasabi2_denominations")
-        self.assertIn(5_000_000, WASABI2_BLOCKSCI_DENOMINATIONS)
-        self.assertTrue(denom_rule["passed"])
-        self.assertEqual(denom_rule["observed"], "54/61 outputs")
-        self.assertNotIn("wasabi2_denominations", explanation["failed_rules"])
-
-    def test_wasabi2_non_descending_values_fail_matching_rules(self):
-        records = normalize_coinjoin_analysis(wasabi2_passing_coinjoin_fixture())
-        record = records["txA"]
-        record["inputs"][1]["value"] = 6000
-        record["outputs"][1]["value"] = 2000
-
-        explanation = explain_wasabi2_heuristic(record, min_input_count=1)
-
-        self.assertIn("input_values_descending", explanation["failed_rules"])
-        self.assertIn("output_values_descending", explanation["failed_rules"])
-
-    def test_wasabi2_fewer_than_five_unique_addresses_fail(self):
-        records = normalize_coinjoin_analysis(coinjoin_analysis_fixture_with_block_height(226))
-        explanation = explain_wasabi2_heuristic(records["txA"], min_input_count=1)
-
-        self.assertIn("unique_input_addresses", explanation["failed_rules"])
-        self.assertIn("unique_output_addresses", explanation["failed_rules"])
-
-    def test_joinmarket_explanation_mirrors_the_protocol_heuristic(self):
-        records = normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture())
-        explanation = explain_joinmarket_heuristic(records["txA"])
-
-        self.assertEqual(explanation["heuristic"], "joinmarket")
-        self.assertTrue(explanation["would_pass_python_rules"])
-        self.assertEqual(explanation["failed_rules"], [])
-
-    def test_joinmarket_explanation_rejects_fewer_than_five_mix_outputs(self):
-        fixture = joinmarket_passing_coinjoin_fixture()
-        tx = fixture["coinjoins"]["txA"]
-        del tx["inputs"]["4"]
-        del tx["outputs"]["4"]
-        del tx["outputs"]["9"]
-        records = normalize_coinjoin_analysis(fixture)
-
-        explanation = explain_joinmarket_heuristic(records["txA"])
-
-        self.assertEqual(explanation["failed_rules"], ["mix_output_count"])
-
-    def test_joinmarket_explanation_accepts_repeated_change(self):
-        fixture = joinmarket_passing_coinjoin_fixture()
-        tx = fixture["coinjoins"]["txA"]
-        for index in range(5, 9):
-            tx["outputs"][str(index)]["value"] = 460_002
-        records = normalize_coinjoin_analysis(fixture)
-
-        explanation = explain_joinmarket_heuristic(records["txA"])
-
-        self.assertTrue(explanation["would_pass_python_rules"])
-        self.assertEqual(explanation["failed_rules"], [])
-
-    def test_joinmarket_explanation_rejects_tied_mix_denominations(self):
-        fixture = joinmarket_passing_coinjoin_fixture()
-        tx = fixture["coinjoins"]["txA"]
-        for index in range(5, 10):
-            tx["outputs"][str(index)]["value"] = 460_002
-        records = normalize_coinjoin_analysis(fixture)
-
-        explanation = explain_joinmarket_heuristic(records["txA"])
-
-        self.assertFalse(explanation["would_pass_python_rules"])
-        self.assertIn("unique_mix_value", explanation["failed_rules"])
-
-    def test_joinmarket_explanation_rejects_address_reuse_and_small_change(self):
-        fixture = joinmarket_passing_coinjoin_fixture()
-        tx = fixture["coinjoins"]["txA"]
-        tx["outputs"]["5"]["address"] = "input-a0"
-        tx["outputs"]["7"]["value"] = 4_999
-        records = normalize_coinjoin_analysis(fixture)
-
-        explanation = explain_joinmarket_heuristic(records["txA"])
-
-        self.assertEqual(explanation["failed_rules"], ["no_address_reuse", "change_values"])
-
-    def test_build_report_adds_joinmarket_explanation(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run"
-            run_dir.mkdir()
-
-            coinjoin_analysis = normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture())
-            report = build_report(
-                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, {}),
-                ReportOptions(Detector("joinmarket")),
-            )
-
-        explanation = report["transactions"]["txA"]["coinjoin_analysis"]["blocksci_heuristic_explanation"]
-        self.assertEqual(explanation["heuristic"], "joinmarket")
-        self.assertIn("mix_output_count", [rule["name"] for rule in explanation["rules"]])
+        self.assertNotIn("blocksci_heuristic_explanation", report["transactions"]["txA"]["coinjoin_analysis"])
 
     def test_fill_missing_block_height_from_exported_blocks(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2256,19 +2068,7 @@ class UnifiedReportTest(unittest.TestCase):
         )
         self.assertNotIn("| _12 |", markdown)
 
-    def test_wasabi_accepts_unknown_witness_programs_alongside_taproot(self):
-        self.assertEqual(blocksci_address_type_from_script_type("witness_unknown"), "WITNESS_UNKNOWN")
-        self.assertEqual(blocksci_address_type_from_script_type("anchor"), "WITNESS_UNKNOWN")
-        for field in ("input_address_types", "output_address_types"):
-            for kind in ("WITNESS_PUBKEYHASH", "WITNESS_TAPROOT", "WITNESS_UNKNOWN", "WITNESS_SCRIPTHASH"):
-                for spelling in (kind, kind.lower()):
-                    with self.subTest(field=field, address_type=spelling):
-                        rule = address_type_rule(
-                            field, [{"index": "0", "value": 50000, "address": None, "address_type": spelling}]
-                        )
-                        self.assertIs(rule["passed"], kind != "WITNESS_SCRIPTHASH")
-
-    def test_exported_block_script_metadata_identifies_taproot(self):
+    def test_exported_script_metadata_cannot_supply_a_blocksci_address_type(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             run_dir = Path(tmpdir) / "run"
             block_dir = run_dir / "coinjoin_emulator_data" / "data" / "btc-node"
@@ -2330,39 +2130,18 @@ class UnifiedReportTest(unittest.TestCase):
             )
 
             coinjoin_analysis = normalize_coinjoin_analysis(coinjoin_analysis_fixture_with_block_height(226))
-            blocksci = blocksci_fixture("txB")
+            blocksci = blocksci_fixture("txA")
+            # Deliberately disagree with Core. The exporter must retain the actual binding's value.
+            blocksci["txA"]["outputs"][1]["address_type"] = "WITNESS_UNKNOWN"
             enrich_analyzer_records(run_dir, coinjoin_analysis, blocksci)
-            report = build_report(
-                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci),
-                ReportOptions(Detector("wasabi2", min_input_count=1)),
-            )
 
-        tx_record = report["transactions"]["txA"]["coinjoin_analysis"]
-        self.assertEqual(tx_record["inputs"][0]["script_type"], "witness_v0_keyhash")
-        self.assertEqual(tx_record["inputs"][0]["address_type"], "WITNESS_PUBKEYHASH")
-        self.assertEqual(tx_record["outputs"][0]["address_type"], "WITNESS_PUBKEYHASH")
-        self.assertEqual(tx_record["outputs"][1]["script_type"], "witness_v1_taproot")
-        self.assertEqual(tx_record["outputs"][1]["address_type"], "WITNESS_TAPROOT")
-
-        explanation = tx_record["blocksci_heuristic_explanation"]
-        output_type_rule = next(rule for rule in explanation["rules"] if rule["name"] == "output_address_types")
-        self.assertTrue(output_type_rule["passed"])
-        self.assertEqual(
-            output_type_rule["observed"],
-            "WITNESS_PUBKEYHASH, WITNESS_TAPROOT",
-        )
-
-        markdown = render_report(report)
-        self.assertIn(
-            "| output_address_types | yes | WITNESS_PUBKEYHASH, WITNESS_TAPROOT | "
-            "WITNESS_PUBKEYHASH, WITNESS_TAPROOT or WITNESS_UNKNOWN |",
-            markdown,
-        )
-        self.assertNotIn("witness_v1_taproot | WITNESS_UNKNOWN", markdown)
-        self.assertIn(
-            "| 1 | 50,000 | output-a1 | witness_v1_taproot | WITNESS_TAPROOT |",
-            markdown,
-        )
+        for record in (blocksci["txA"], coinjoin_analysis["txA"]):
+            self.assertEqual(record["inputs"][0]["script_type"], "witness_v0_keyhash")
+            self.assertEqual(record["outputs"][1]["script_type"], "witness_v1_taproot")
+            self.assertNotIn("address_type", record["inputs"][0])
+            self.assertNotIn("address_type", record["outputs"][0])
+        self.assertNotIn("address_type", coinjoin_analysis["txA"]["outputs"][1])
+        self.assertEqual(blocksci["txA"]["outputs"][1]["address_type"], "WITNESS_UNKNOWN")
 
     def test_build_report_field_mismatch(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2407,9 +2186,9 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertIn("| blocksci_only | [txB](http://localhost:3002/tx/txB) |", markdown)
         self.assertIn("## Missed By BlockSci", markdown)
         self.assertIn("## Missed By BlockSci Details", markdown)
-        self.assertIn("#### BlockSci Heuristic Explanation", markdown)
-        self.assertIn("Python mirror result: fail", markdown)
-        self.assertIn("unique_input_addresses", markdown)
+        self.assertIn("Native BlockSci explanation unavailable", markdown)
+        self.assertNotIn("Python mirror", markdown)
+        self.assertNotIn("unique_input_addresses", markdown)
         self.assertIn("#### Inputs", markdown)
         self.assertIn("#### Outputs", markdown)
         self.assertIn("wallet-000", markdown)
@@ -2498,46 +2277,55 @@ class UnifiedReportTest(unittest.TestCase):
             markdown,
         )
 
-    def test_render_markdown_pass_but_missed_heuristic_message(self):
+    def test_report_uses_native_explanation_without_guessing_from_the_baseline(self):
+        for protocol, name in (("joinmarket", "repeated_change"), ("wasabi2", "input_count")):
+            with self.subTest(protocol=protocol), tempfile.TemporaryDirectory() as tmpdir:
+                trace = {
+                    "heuristic": protocol,
+                    "is_coinjoin": False,
+                    "rules": [{"name": name, "passed": False, "observed": 4, "expected": "<= 1"}],
+                    "failed_rules": [name],
+                }
+                baseline = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
+                source = ReportSource.read(Path(tmpdir))
+                options = ReportOptions(Detector(protocol))
+                without_trace = build_report(ReportInputs(source, baseline, {}), options)
+                report = build_report(ReportInputs(source, baseline, {}, heuristic_explanations={"txA": trace}), options)
+                self.assertEqual(report["summary"], without_trace["summary"])
+                self.assertEqual(report["transactions"]["txA"]["coinjoin_analysis"]["blocksci_heuristic_explanation"], trace)
+                self.assertNotIn("blocksci_heuristic_explanation", baseline["txA"])
+                markdown = render_report(report)
+                self.assertIn("Native BlockSci decision: fail", markdown)
+                self.assertIn(f"Failed rules: {name}", markdown)
+                self.assertIn(f"| {name} | no | 4 | <= 1 |", markdown)
+                self.assertNotIn("image/cache mismatch", markdown)
+
+    def test_report_lists_all_failed_rules_and_individual_change_outputs(self):
+        trace = {
+            "heuristic": "joinmarket",
+            "is_coinjoin": False,
+            "rules": [
+                {"name": "repeated_change", "passed": False, "observed": 2, "expected": "<= 1"},
+                {"name": "change_values", "passed": False, "observed": 1000, "expected": ">= 5000"},
+            ],
+            "failed_rules": ["repeated_change", "change_values"],
+            "violations": [
+                {"rule": "repeated_change", "side": "output", "index": 5, "value": 4000, "occurrences": 2},
+                {"rule": "repeated_change", "side": "output", "index": 6, "value": 4000, "occurrences": 2},
+                {"rule": "change_values", "side": "output", "index": 5, "value": 4000},
+                {"rule": "change_values", "side": "output", "index": 6, "value": 4000},
+                {"rule": "change_values", "side": "output", "index": 7, "value": 1000},
+            ],
+        }
         with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run"
-            run_dir.mkdir()
-
-            coinjoin_analysis = normalize_coinjoin_analysis(wasabi2_passing_coinjoin_fixture())
-            report = build_report(
-                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, blocksci_fixture("txB")),
-                ReportOptions(Detector("wasabi2", min_input_count=1)),
-            )
-
-        markdown = render_report(report)
-
-        self.assertIn("Python mirror result: pass", markdown)
-        self.assertIn("Failed rules: -", markdown)
-        self.assertIn(
-            "Python mirror passes; likely difference is unavailable address-type data, "
-            "denomination set mismatch, or BlockSci configuration/threshold behavior.",
-            markdown,
-        )
-
-    def test_render_markdown_joinmarket_heuristic_table(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run"
-            run_dir.mkdir()
-
-            coinjoin_analysis = normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture())
-            report = build_report(
-                ReportInputs(ReportSource.read(run_dir), coinjoin_analysis, {}),
-                ReportOptions(Detector("joinmarket")),
-            )
-
-        markdown = render_report(report)
-
-        self.assertIn("#### BlockSci Heuristic Explanation", markdown)
-        self.assertIn("mix_output_count", markdown)
-        self.assertIn(
-            "Python mirror passes; likely difference is runtime BlockSci image/cache mismatch",
-            markdown,
-        )
+            baseline = normalize_coinjoin_analysis(coinjoin_analysis_fixture())
+            inputs = ReportInputs(ReportSource.read(Path(tmpdir)), baseline, {}, heuristic_explanations={"txA": trace})
+            markdown = render_report(build_report(inputs, ReportOptions(Detector("joinmarket"))))
+        self.assertIn("Failed rules: repeated_change, change_values", markdown)
+        for i in (5, 6):
+            self.assertIn(f"| repeated_change | output | {i} | 4,000 | 2 |", markdown)
+            self.assertIn(f"| change_values | output | {i} | 4,000 | - |", markdown)
+        self.assertIn("| change_values | output | 7 | 1,000 | - |", markdown)
 
     def test_report_compares_the_deprecated_subset_matching_scan(self):
         with tempfile.TemporaryDirectory() as tmpdir:

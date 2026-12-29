@@ -13,6 +13,78 @@ SCHEMA_VERSION = "1.3"
 WASABI_PARAMETER_KEYS = ("coinjoin_type", "min_input_count")
 
 
+def _nonnegative_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _valid_violation(item: object, failed: set[str]) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return (
+        isinstance(item.get("rule"), str)
+        and item["rule"] in failed
+        and item.get("side") in ("input", "output")
+        and all(_nonnegative_integer(item.get(key)) for key in ("index", "value"))
+        and ("occurrences" not in item or (_nonnegative_integer(item["occurrences"]) and item["occurrences"] > 0))
+    )
+
+
+def validate_detector_metadata(artifact: BlockSciAnalysisArtifact) -> None:
+    """Native diagnostics are optional, but must agree with the independent bulk scan."""
+    amounts = artifact.get("wasabi2_denominations")
+    if amounts is not None and not (
+        isinstance(amounts, list)
+        and amounts
+        and all(isinstance(amount, int) and not isinstance(amount, bool) and amount > 0 for amount in amounts)
+        and amounts == sorted(set(amounts))
+    ):
+        raise ValueError("BlockSci analysis artifact has invalid wasabi2_denominations")
+    traces = artifact.get("heuristic_explanations")
+    if traces is None:
+        return
+    protocol = artifact["parameters"]["coinjoin_type"]
+    if not isinstance(traces, dict) or protocol not in {"wasabi2", "joinmarket"}:
+        raise ValueError("BlockSci analysis artifact has invalid heuristic_explanations")
+    for txid, trace in traces.items():
+        rules = trace.get("rules") if isinstance(trace, dict) else None
+        if not (
+            isinstance(rules, list)
+            and rules
+            and all(
+                isinstance(rule, dict)
+                and isinstance(rule.get("name"), str)
+                and rule["name"]
+                and isinstance(rule.get("passed"), bool)
+                and "observed" in rule
+                and "expected" in rule
+                for rule in rules
+            )
+        ):
+            raise ValueError(f"Invalid BlockSci rule trace for {txid}")
+        accepted = txid in artifact["records"]
+        names = {rule["name"] for rule in rules}
+        failed = [rule["name"] for rule in rules if not rule["passed"]]
+        if (
+            trace.get("heuristic") != protocol
+            or trace.get("is_coinjoin") is not accepted
+            or len(names) != len(rules)
+            or accepted != (not failed)
+            or trace.get("failed_rules") != failed
+        ):
+            raise ValueError(f"Inconsistent BlockSci decision for {txid}")
+        skipped = trace.get("skipped_rules", [])
+        if not (
+            isinstance(skipped, list)
+            and all(isinstance(name, str) and name and name not in names for name in skipped)
+            and len(skipped) == len(set(skipped))
+        ):
+            raise ValueError(f"Invalid skipped BlockSci rules for {txid}")
+        violations = trace.get("violations", [])
+        failed_names = set(failed)
+        if not isinstance(violations, list) or not all(_valid_violation(item, failed_names) for item in violations):
+            raise ValueError(f"Invalid BlockSci violations for {txid}")
+
+
 def load_analysis(
     path: Path,
     *,
@@ -59,4 +131,6 @@ def load_analysis(
                 for key in ("reference", "image_id", "repo_digest")
             ):
                 raise ValueError("BlockSci analysis artifact has invalid image_provenance entry")
-    return cast(BlockSciAnalysisArtifact, artifact)
+    analysis = cast(BlockSciAnalysisArtifact, artifact)
+    validate_detector_metadata(analysis)
+    return analysis

@@ -1,4 +1,4 @@
-"""Script/address metadata extraction from exported regtest blocks."""
+"""Bitcoin Core script metadata from exported regtest blocks."""
 
 from __future__ import annotations
 
@@ -10,19 +10,6 @@ from exporters.normalization import iter_exported_blocks
 from exporters.report_types import IORecord, TransactionRecord
 
 
-def blocksci_address_type_from_script_type(script_type: str | None) -> str | None:
-    if script_type == "witness_v0_keyhash":
-        return "WITNESS_PUBKEYHASH"
-    if script_type == "witness_v0_scripthash":
-        return "WITNESS_SCRIPTHASH"
-    if script_type == "witness_v1_taproot":
-        return "WITNESS_TAPROOT"
-    # Bitcoin Core labels the two-byte v1 anchor separately. It is not P2TR.
-    if script_type == "anchor" or (script_type and script_type.startswith("witness_")):
-        return "WITNESS_UNKNOWN"
-    return None
-
-
 def script_metadata(script_pub_key: JsonObject | None) -> JsonObject:
     if not script_pub_key:
         return {}
@@ -32,7 +19,6 @@ def script_metadata(script_pub_key: JsonObject | None) -> JsonObject:
         "script_type": script_type,
         "script_asm": to_json_text(script_pub_key.get("asm")),
         "script_hex": to_json_text(script_pub_key.get("hex")),
-        "address_type": blocksci_address_type_from_script_type(script_type),
     }
     return {key: value for key, value in metadata.items() if value is not None}
 
@@ -70,11 +56,10 @@ def load_exported_block_script_metadata(run_dir: Path) -> ScriptMetadataIndex:
 def apply_script_metadata(record: IORecord, metadata: JsonObject | None) -> None:
     if not metadata:
         return
-    keys: tuple[Literal["script_type", "script_asm", "script_hex", "address_type"], ...] = (
+    keys: tuple[Literal["script_type", "script_asm", "script_hex"], ...] = (
         "script_type",
         "script_asm",
         "script_hex",
-        "address_type",
     )
     for key in keys:
         if key in metadata and not record.get(key):

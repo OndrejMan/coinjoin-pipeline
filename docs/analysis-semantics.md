@@ -162,10 +162,9 @@ reports carry a `wasabi_production_threshold_zero_detections` warning.
 - `filter_coinjoin_txes_raw` returns every transaction-level heuristic match
   in the requested range. The report exporter and the mainnet scan use it for
   every CoinJoin type; for JoinMarket it runs `isJoinMarketCoinJoin`, which
-  needs at least five outputs of one uniquely most frequent value. Change
-  values may repeat less often than the mix value; a tie between the most
-  frequent values is rejected. It does not exclude Whirlpool or Ashigaru
-  transactions.
+  requires at least five outputs of the mix value and rejects any other
+  repeated amount, including repeated change. It first excludes rounds
+  recognized as Wasabi 1, Wasabi 2, Whirlpool or Ashigaru.
 - `filter_coinjoin_txes` is a separate linked-transaction API. It returns both
   endpoints of connections between matched transactions and excludes isolated
   matches. It is useful for linked-chain analysis, not detector metrics.
@@ -215,6 +214,38 @@ operate only on the verified index. The standard detector remains tied to
 emulator label and exported-block inputs, so importing external chain data
 does not by itself create a unified emulator-comparison report.
 
+## Native detector evidence
+
+The analysis job records each BlockSci input and output's `address_type` from
+the binding's enum. The report adds Bitcoin Core's `script_type`, `script_hex`
+and `script_asm` from the exported blocks, keeping both sources separate.
+Missing BlockSci types stay absent. On the baseline side a missing height can
+still be filled from the exported block and marked `block_height_inferred`.
+
+After the independent bulk scan the same BlockSci build can explain a decision
+with `heuristics.explain_wasabi2(tx, min_input_count)` or
+`heuristics.explain_joinmarket(tx)`. Both use the scan's C++ predicates.
+Emulator targets are verified producer rounds present in the index, including
+misses. External targets are baseline transactions in the scan window.
+The optional `heuristic_explanations` map in analysis schema 1.3 stores all
+applicable checks. The bulk scan still stops at the first rejection.
+A trace inconsistent with the scan fails validation. A build without these
+methods still supplies detections.
+
+Report schema 3.4 exposes the native decision as
+`transactions[txid].coinjoin_analysis.blocksci_heuristic_explanation.is_coinjoin`
+alongside `rules` and `failed_rules`. Each failed rule appears once in evaluation
+order. The optional `violations` list identifies affected inputs and outputs by
+zero-based index, value in satoshis and, for repeated amounts or addresses,
+occurrence count. A single output can violate several rules. For example, a
+repeated change amount below the minimum appears under both rules.
+The optional `skipped_rules` list identifies checks whose prerequisites were
+missing, such as change checks when several amounts tie for the mix.
+Older traces may contain only the first failure. Without a trace the explanation is absent
+and the Markdown flags the missing evidence on missed rounds. The Python
+approximation in older reports could accept repeated JoinMarket change.
+Detection counts and metrics always use the bulk results.
+
 ## PBS template inputs
 
 Before rendering a PBS script, the pipeline validates shared-storage paths,
@@ -232,7 +263,7 @@ Every key is present in every report; one that does not apply is `null`.
 
 | Key | Content |
 |---|---|
-| `schema_version` | Report schema (`exporters/common.py` `SCHEMA_VERSION`). Schema 3.3 dropped `run_manifest.execution.reproduction_command` and `run_manifest.source_commits`, which no PBS job could fill: the launch's command and pipeline commit are in `research_manifest.json`, the emulator is named by its image digest. |
+| `schema_version` | Report schema (`exporters/common.py` `SCHEMA_VERSION`). Schema 3.4 uses native BlockSci diagnostics. Schema 3.3 dropped `run_manifest.execution.reproduction_command` and `run_manifest.source_commits`, which no PBS job could fill: the launch's command and pipeline commit are in `research_manifest.json`, the emulator is named by its image digest. |
 | `run` | Run ID, start time, scenario, CoinJoin type, BlockSci minimum input count, mode and network; the other detector parameters are in `run_manifest.detector`. |
 | `run_manifest`, `run_manifest_comparison` | The report compares scenario hash, mode, network, engine, detector, mapping options, images and digests, exporter tree, individual inputs (including the declared coordinator logs), exported blocks, label availability (`independent_emulator_labels`) and the report option `skip_clustering` with the previous report. `matches` is null without a previous manifest. |
 | `run_manifest.exported_blocks` | Count and SHA-256 of the compact, sorted JSON map from each exported `block_*.json` filename to the SHA-256 of its bytes. An empty set hashes `{}`. Older reports without this field cannot establish block integrity. |
@@ -322,7 +353,8 @@ Both normalized analyzer records and the JSON and CSV liquidity exports
 describe output values in satoshis. `output_value_frequency` counts outputs
 of that value in the same transaction. `is_repeated_output_value` is true
 for frequencies of at least two. `is_wasabi2_denomination` tests membership
-in BlockSci's Wasabi 2 amount set, independent of repetition or the detected
-protocol. All three are null for missing amounts and blank on CSV input rows.
+in the analysis artifact's optional `wasabi2_denominations` set exported by
+BlockSci, independent of repetition or the detected protocol. Without that
+set the flag is null. All three are null for missing amounts and blank on CSV input rows.
 The liquidity dataset keeps `is_standard_denom` as its legacy repetition
 flag. The analyzer record preserves the source's flag when supplied.

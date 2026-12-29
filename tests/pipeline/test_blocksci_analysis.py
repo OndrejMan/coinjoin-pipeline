@@ -40,6 +40,123 @@ def test_normalized_types_come_only_from_the_block_in_the_index():
     assert [row.get("address_type") for row in record["outputs"]] == ["WITNESS_UNKNOWN", "SCRIPTHASH", None]
 
 
+def rejected_decision(protocol="joinmarket"):
+    name = "repeated_change" if protocol == "joinmarket" else "unique_input_addresses"
+    return {
+        "heuristic": protocol,
+        "is_coinjoin": False,
+        "failed_rules": [name],
+        "rules": [{"name": name, "passed": False, "observed": 4, "expected": "<= 1" if protocol == "joinmarket" else ">= 5"}],
+    }
+
+
+@pytest.mark.parametrize("protocol,minimum", [("joinmarket", None), ("wasabi2", None), ("wasabi2", 10)])
+def test_external_analysis_explains_only_scanned_targets_and_round_trips(tmp_path, protocol, minimum):
+    from exporters.blocksci_export import analysis
+
+    run = tmp_path / "run"
+    config = run / "config.json"
+    baseline = run / "coinjoin-analysis_data" / "coinjoin_tx_info.json"
+    baseline.parent.mkdir(parents=True)
+    baseline.write_text(json.dumps({"coinjoins": {"a": {}, "b": {}, "c": {}}}))
+    config.write_text(json.dumps({"chainConfig": {"coinJoinConfiguration": {"FirstWasabi2Block": 0}}}))
+    args = ["--config", str(config), "--run-dir", str(run), "--mode", "external", "--skip-clustering",
+            "--coinjoin-type", protocol, "--scan-start-height", "10", "--scan-end-height", "12"]
+    if minimum is not None:
+        args += ["--min-input-count", str(minimum)]
+    explain = mock.Mock(return_value=rejected_decision(protocol))
+    binding = types.SimpleNamespace(wasabi2_denominations=lambda: [5000, 10000])
+    setattr(binding, f"explain_{protocol}", explain)
+    chain = mock.MagicMock()
+    chain.__len__.return_value = 15
+    txes = {txid: types.SimpleNamespace(block_height=height) for txid, height in zip("abc", (9, 10, 12))}
+    chain.tx_with_hash.side_effect = txes.__getitem__
+    with (
+        mock.patch.object(analysis, "blocksci", types.SimpleNamespace(heuristics=binding)),
+        mock.patch.object(analysis, "open_chain", return_value=chain),
+        mock.patch.object(analysis, "export_blocksci_records", return_value={}),
+    ):
+        artifact_path = write_analysis(analysis.parse_args(args))
+    if protocol == "joinmarket":
+        explain.assert_called_once_with(txes["b"])
+    else:
+        explain.assert_called_once_with(txes["b"], minimum)
+    artifact = load_analysis(
+        artifact_path, run_id=run.name, expected_parameters=Detector(protocol, minimum).artifact_parameters(), mode="external"
+    )
+    assert artifact["heuristic_explanations"] == {"b": rejected_decision(protocol)}
+    assert artifact["wasabi2_denominations"] == [5000, 10000]
+    assert artifact["records"] == {}
+
+
+@pytest.mark.parametrize("corruption", [None, "missing", "order", "passed", "skipped", "index", "duplicate"])
+def test_analysis_checks_every_failure_and_its_details(tmp_path, corruption):
+    trace = rejected_decision()
+    trace["rules"].extend([
+        {"name": "change_values", "passed": False, "observed": 1000, "expected": ">= 5000"},
+        {"name": "segwit_inputs", "passed": True, "observed": 1, "expected": ">= 0.3"},
+    ])
+    trace["failed_rules"].append("change_values")
+    trace["violations"] = [
+        {"rule": "change_values", "side": "output", "index": i, "value": amount}
+        for i, amount in enumerate((4000, 1000), 5)
+    ]
+    if corruption == "missing":
+        trace["failed_rules"].pop()
+    elif corruption == "order":
+        trace["failed_rules"].reverse()
+    elif corruption == "passed":
+        trace["violations"][0]["rule"] = "segwit_inputs"
+    elif corruption == "skipped":
+        trace["skipped_rules"] = ["change_values"]
+    elif corruption == "index":
+        trace["violations"][0]["index"] = -1
+    elif corruption == "duplicate":
+        trace["rules"].append(trace["rules"][0])
+        trace["failed_rules"].append("repeated_change")
+    detector = Detector("joinmarket")
+    data = {
+        "run_id": "test", "mode": "emulator", "parameters": detector.artifact_parameters(),
+        "schema_version": SCHEMA_VERSION, "records": {}, "first_wasabi2_block": 0,
+        "integration_diagnostics": {}, "heuristic_explanations": {"tx": trace},
+    }
+    path = tmp_path / "analysis.json"
+    path.write_text(json.dumps(data))
+    if corruption is None:
+        result = load_analysis(path, run_id="test", expected_parameters=detector.artifact_parameters())
+        assert result["heuristic_explanations"]["tx"] == trace
+    else:
+        with pytest.raises(ValueError, match="BlockSci"):
+            load_analysis(path, run_id="test", expected_parameters=detector.artifact_parameters())
+
+
+@pytest.mark.parametrize("corruption", ["decision", "failure", "protocol", "trailing", "shape", "denominations"])
+def test_analysis_refuses_fabricated_or_inconsistent_diagnostics(tmp_path, corruption):
+    detector = Detector("joinmarket")
+    trace = rejected_decision()
+    data = {
+        "run_id": "test", "mode": "emulator", "parameters": detector.artifact_parameters(),
+        "schema_version": SCHEMA_VERSION, "records": {}, "first_wasabi2_block": 0,
+        "integration_diagnostics": {}, "heuristic_explanations": {"tx": trace},
+    }
+    if corruption == "decision":
+        data["records"]["tx"] = {}
+    elif corruption == "failure":
+        trace["failed_rules"] = []
+    elif corruption == "protocol":
+        trace["heuristic"] = "wasabi2"
+    elif corruption == "trailing":
+        trace["rules"].append(trace["rules"][0])
+    elif corruption == "shape":
+        trace["rules"] = []
+    else:
+        data["wasabi2_denominations"] = [True]
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="BlockSci"):
+        load_analysis(path, run_id="test", expected_parameters=detector.artifact_parameters())
+
+
 def test_spend_links_use_positions_in_referenced_transactions() -> None:
     tx = types.SimpleNamespace(
         inputs=[
@@ -181,7 +298,7 @@ def test_write_analysis_persists_all_heavy_results(tmp_path: Path) -> None:
         uploader_image="uploader@sha256:" + "a" * 64,
         unified_report_image="python:3.12-slim-bookworm",
     )
-    fake_blocksci = mock.Mock()
+    fake_blocksci = types.SimpleNamespace(heuristics=types.SimpleNamespace())
     with (
         mock.patch("exporters.blocksci_export.analysis.blocksci", fake_blocksci),
         mock.patch(
@@ -239,7 +356,7 @@ def test_joinmarket_analysis_keeps_the_deprecated_subset_scan(tmp_path: Path) ->
         skip_clustering=True,
     )
     with (
-        mock.patch("exporters.blocksci_export.analysis.blocksci", mock.Mock()),
+        mock.patch("exporters.blocksci_export.analysis.blocksci", types.SimpleNamespace(heuristics=types.SimpleNamespace())),
         mock.patch(
             "exporters.blocksci_export.analysis.export_blocksci_records",
             return_value={"heuristic-tx": {"txid": "heuristic-tx"}},

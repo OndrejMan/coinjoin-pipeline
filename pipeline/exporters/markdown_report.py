@@ -557,12 +557,11 @@ def render_transaction_details(
 
 def render_heuristic_explanation(source: JsonObject, missed_by_blocksci: bool) -> list[str]:
     explanation = source.get("blocksci_heuristic_explanation") or {}
-    if not explanation:
-        return []
+    if "is_coinjoin" not in explanation:
+        return ["Native BlockSci explanation unavailable for this transaction.", ""] if missed_by_blocksci else []
 
-    failed_rules = explanation.get("failed_rules") or []
-    mirror_result = "pass" if explanation.get("would_pass_python_rules") else "fail"
-    failed_text = ", ".join(failed_rules) if failed_rules else "-"
+    failed_text = ", ".join(explanation["failed_rules"]) or "-"
+    decision = "pass" if explanation["is_coinjoin"] else "fail"
     rows = [
         [
             rule.get("name"),
@@ -575,31 +574,19 @@ def render_heuristic_explanation(source: JsonObject, missed_by_blocksci: bool) -
     lines = [
         "#### BlockSci Heuristic Explanation",
         "",
-        f"- Python mirror result: {mirror_result}",
+        f"- Native BlockSci decision: {decision}",
         f"- Failed rules: {failed_text}",
-        "",
-        *table(["rule", "passed", "observed", "expected"], rows),
-        "",
     ]
-    if missed_by_blocksci and explanation.get("would_pass_python_rules"):
-        heuristic = explanation.get("heuristic")
-        if heuristic == "joinmarket":
-            lines.extend(
-                [
-                    "Python mirror passes; likely difference is runtime BlockSci image/cache mismatch or "
-                    "unavailable raw BlockSci transaction state. Re-run with a pinned local BlockSci image to "
-                    "confirm.",
-                    "",
-                ]
-            )
-            return lines
-        lines.extend(
-            [
-                "Python mirror passes; likely difference is unavailable address-type data, denomination set "
-                "mismatch, or BlockSci configuration/threshold behavior.",
-                "",
-            ]
-        )
+    if explanation.get("skipped_rules"):
+        lines.append("- Skipped rules: " + ", ".join(explanation["skipped_rules"]))
+    lines.extend(["", *table(["rule", "passed", "observed", "expected"], rows), ""])
+    if explanation.get("violations"):
+        details = [
+            [item["rule"], item["side"], item["index"], sats(item["value"]), item.get("occurrences")]
+            for item in explanation["violations"]
+        ]
+        lines.extend(table(["rule", "side", "index", "value (sat)", "occurrences"], details))
+        lines.append("")
     return lines
 
 

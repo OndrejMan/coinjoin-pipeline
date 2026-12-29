@@ -10,10 +10,11 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from exporters.analysis_artifact import SCHEMA_VERSION
-from exporters.artifact_paths import ANALYSIS_ARTIFACT_NAME, BASELINE_FILE, BLOCKSCI_ANALYSIS_DIR
+from exporters.analysis_artifact import SCHEMA_VERSION, validate_detector_metadata
+from exporters.artifact_paths import ANALYSIS_ARTIFACT_NAME, BASELINE_FILE, BLOCKSCI_ANALYSIS_DIR, EMULATOR_DIR
 from exporters.blocksci_export.detector import (
     BLOCKSCI_IMPORT_ERROR,
+    BlocksciBindings,
     baseline_block_heights,
     blocksci,
     export_blocksci_cluster_assignments_for_addresses,
@@ -23,10 +24,8 @@ from exporters.blocksci_export.detector import (
     open_chain,
     scan_window,
 )
-from exporters.common import (
-    load_json,
-    save_json,
-)
+from exporters.common import JsonObject, load_json, save_json
+from exporters.emulator_data import load_producer_labels, verified_producer_label_sources
 from exporters.integration_diagnostics import build_integration_diagnostics
 from exporters.normalization import iter_exported_blocks, load_first_wasabi2_block, output_address
 from exporters.parameters import (
@@ -51,6 +50,45 @@ def exported_addresses(run_dir: Path) -> set[str]:
                 if address:
                     addresses.add(address)
     return addresses
+
+
+def emulator_targets(run_dir: Path, protocol: str, diagnostics: JsonObject) -> dict[str, int | None]:
+    """The baseline runs in parallel. Select confirmed rounds only after the independent scan."""
+    raw = run_dir / EMULATOR_DIR
+    sources, provenance = verified_producer_label_sources(raw, protocol)
+    labels = load_producer_labels(raw, protocol, sources, provenance)
+    if not provenance["independent"]:
+        return {}
+    return {
+        row["txid"]: row["blocksci_block_height"]
+        for row in diagnostics.get("target_txids", {}).get("details", [])
+        if row["present_in_blocksci"] and row["txid"] in labels
+    }
+
+
+def export_explanations(
+    module: BlocksciBindings,
+    config: Path,
+    detector: Detector,
+    heights: dict[str, int | None],
+    max_block: int | None,
+    start_height: int | None,
+    end_height: int | None,
+) -> dict[str, JsonObject] | None:
+    """Ask the same build and index as the bulk filter, never a Python approximation."""
+    explain = getattr(module.heuristics, f"explain_{detector.coinjoin_type}", None)
+    if explain is None:
+        return None
+    if not heights:
+        return {}
+    chain = open_chain(config, max_block)
+    start, end = scan_window(chain, start_height, end_height)
+    args = (detector.min_input_count,) if detector.coinjoin_type == "wasabi2" else ()
+    return {
+        txid: explain(chain.tx_with_hash(txid), *args)
+        for txid, height in heights.items()
+        if height is not None and start <= height < end
+    }
 
 
 def write_analysis(args: argparse.Namespace) -> Path:
@@ -108,6 +146,13 @@ def write_analysis(args: argparse.Namespace) -> Path:
         if getattr(args, "mode", "emulator") == "emulator"
         else None
     )
+    targets = (
+        emulator_targets(run_dir, detector.coinjoin_type, diagnostics) if diagnostics is not None else baseline_heights
+    )
+    explanations = export_explanations(
+        blocksci, config_path, detector, targets or {}, max_block, start_height, end_height
+    )
+    denominations = getattr(blocksci.heuristics, "wasabi2_denominations", None)
     cluster_dir = config_path.parent / "clustering" / f"{args.coinjoin_type}_emulator_report"
     clusters, cluster_error = (
         export_blocksci_cluster_assignments_for_addresses(
@@ -140,6 +185,8 @@ def write_analysis(args: argparse.Namespace) -> Path:
             for name in PRODUCER_IMAGE_COMPONENTS
         },
         "records": records,
+        "heuristic_explanations": explanations,
+        "wasabi2_denominations": denominations() if denominations is not None else None,
         "subset_matching": subset_matching,
         "integration_diagnostics": diagnostics,
         "predicted_address_clusters": clusters,
@@ -149,6 +196,7 @@ def write_analysis(args: argparse.Namespace) -> Path:
         "scan_window": window_record,
         "baseline_heights": baseline_heights,
     }
+    validate_detector_metadata(artifact)
     output_dir = run_dir / BLOCKSCI_ANALYSIS_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / ANALYSIS_ARTIFACT_NAME

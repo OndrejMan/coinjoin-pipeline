@@ -116,6 +116,7 @@ def classify_coinjoins(
     transactions: JsonObject,
     observed: JsonObject,
     mix_events: JsonObject | None = None,
+    denominations: frozenset[int] | None = None,
 ) -> list[JsonObject]:
     """Ground-truth, observed and BlockSci event of every coinjoin input and output."""
     positions = {txid: index for index, txid in enumerate(order)}
@@ -162,7 +163,7 @@ def classify_coinjoins(
                     "spend_distance_coinjoins": distance,
                 }
             )
-        add_output_denominations(outputs)
+        add_output_denominations(outputs, denominations)
         for output in outputs:
             output["is_standard_denom"] = bool(output["is_repeated_output_value"])
         coinjoins.append(
@@ -443,6 +444,7 @@ def build_liquidity(
     blocksci_mix_events: JsonObject | None = None,
     blocksci_error: str | None = None,
     groups: dict[str, list[str]] | None = None,
+    denominations: frozenset[int] | None = None,
 ) -> tuple[JsonObject, JsonObject | None]:
     """Return the report section and the dataset, or an unavailable section and None.
 
@@ -458,7 +460,7 @@ def build_liquidity(
     if not order:
         return unavailable("The emulator exported no labelled coinjoin."), None
 
-    coinjoins = classify_coinjoins(order, transactions, observed, blocksci_mix_events)
+    coinjoins = classify_coinjoins(order, transactions, observed, blocksci_mix_events, denominations)
     pool = liquidity_series(coinjoins, "event")
     observed_pool = liquidity_series(coinjoins, "observed_event")
     blocksci_section, blocksci_pool = blocksci_liquidity(coinjoins, pool, blocksci_mix_events, blocksci_error)

@@ -157,6 +157,8 @@ def load_report_inputs(args: argparse.Namespace, run_dir: Path) -> tuple[ReportI
         predicted_address_clusters = None
         cluster_export_error = "Clustering was explicitly skipped during report assembly."
     scenario = load_scenario(run_dir)
+    amounts = analysis.get("wasabi2_denominations")
+    denominations = frozenset(amounts) if amounts is not None else None
     liquidity_evaluation, liquidity_dataset = build_liquidity(
         run_dir,
         emulator_data,
@@ -164,6 +166,7 @@ def load_report_inputs(args: argparse.Namespace, run_dir: Path) -> tuple[ReportI
         analysis.get("mix_events"),
         analysis.get("mix_events_error"),
         (scenario or {}).get("liquidity_groups"),
+        denominations,
     )
     output_path = run_dir / REPORT_DIR / args.output_name
     previous_path = output_path
@@ -175,6 +178,8 @@ def load_report_inputs(args: argparse.Namespace, run_dir: Path) -> tuple[ReportI
         early_end=load_early_end(run_dir, scenario) if args.mode == "emulator" else None,
         coinjoin_analysis=coinjoin_analysis,
         blocksci_records=analysis["records"],
+        heuristic_explanations=analysis.get("heuristic_explanations"),
+        wasabi2_denominations=denominations,
         scenario=scenario,
         emulator_data=emulator_data,
         predicted_address_clusters=predicted_address_clusters,
