@@ -158,6 +158,17 @@ below this boundary and the default thresholds yield no detections, the JSON
 and Markdown reports include `wasabi_production_threshold_zero_detections`.
 Reports omit this warning when the analysis lacks the boundary.
 
+## Native defaults for the subset scan and clustering
+
+The four `joinmarket.*` options configure only the deprecated subset comparison.
+Omitted or null settings leave the corresponding keyword to BlockSci. An explicit
+zero fee is an override. The analysis artifact keeps the requested options in
+`parameters` and the scanning build's `Blockchain.subset_matching_defaults()` in
+`subset_matching_defaults`. The report combines them for the manifest and the
+subset comparison. An older build can still run the scan with its own defaults.
+Without that metadata the report leaves unspecified values null.
+Clustering uses the native `max_distance` default unless the caller overrides it.
+
 ## BlockSci bulk detector APIs
 
 - `filter_coinjoin_txes_raw` returns every transaction-level heuristic match

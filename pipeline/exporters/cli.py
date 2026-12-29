@@ -197,7 +197,7 @@ def load_report_inputs(args: argparse.Namespace, run_dir: Path) -> tuple[ReportI
         liquidity_dataset=liquidity_dataset,
     )
     options = ReportOptions(
-        detector=Detector.from_args(args, analysis["first_wasabi2_block"]),
+        detector=Detector.from_args(args, analysis["first_wasabi2_block"], analysis.get("subset_matching_defaults")),
         skip_clustering=args.skip_clustering,
         engine=args.engine,
         images=ReportImages.from_args(args),

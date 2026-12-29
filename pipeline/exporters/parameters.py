@@ -42,15 +42,23 @@ class Detector:
     joinmarket_max_depth: int | None = None
 
     @classmethod
-    def from_args(cls, args: argparse.Namespace, first_wasabi2_block: int = DEFAULT_FIRST_WASABI2_BLOCK) -> Detector:
+    def from_args(
+        cls,
+        args: argparse.Namespace,
+        first_wasabi2_block: int = DEFAULT_FIRST_WASABI2_BLOCK,
+        subset_defaults: dict | None = None,
+    ) -> Detector:
+        defaults = subset_defaults or {}
+        overrides = {}
+        for name in SUBSET_OPTIONS:
+            key = "joinmarket_" + name
+            value = getattr(args, key)
+            overrides[key] = defaults.get(name) if value is None else value
         return cls(
             coinjoin_type=args.coinjoin_type,
             min_input_count=args.min_input_count,
             first_wasabi2_block=first_wasabi2_block,
-            joinmarket_detector=args.joinmarket_detector,
-            joinmarket_min_base_fee=args.joinmarket_min_base_fee,
-            joinmarket_percentage_fee=args.joinmarket_percentage_fee,
-            joinmarket_max_depth=args.joinmarket_max_depth,
+            **overrides,
         )
 
     def subset_options(self) -> dict:

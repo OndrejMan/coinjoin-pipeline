@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import cast
 
 from exporters.common import load_json
+from exporters.parameters import SUBSET_OPTIONS
 from exporters.report_types import BlockSciAnalysisArtifact, DetectorParameters
 
 SCHEMA_VERSION = "1.3"
@@ -31,6 +32,20 @@ def _valid_violation(item: object, failed: set[str]) -> bool:
 
 def validate_detector_metadata(artifact: BlockSciAnalysisArtifact) -> None:
     """Native diagnostics are optional, but must agree with the independent bulk scan."""
+    defaults = artifact.get("subset_matching_defaults")
+    if defaults is not None and not (
+        isinstance(defaults, dict)
+        and defaults.keys() == set(SUBSET_OPTIONS)
+        and defaults["detector"] in ("definite", "possible")
+        and isinstance(defaults["percentage_fee"], (int, float))
+        and not isinstance(defaults["percentage_fee"], bool)
+        and 0 <= defaults["percentage_fee"] <= 1
+        and all(
+            isinstance(defaults[key], int) and not isinstance(defaults[key], bool) and defaults[key] >= 0
+            for key in ("min_base_fee", "max_depth")
+        )
+    ):
+        raise ValueError("BlockSci analysis artifact has invalid subset_matching_defaults")
     change_block = artifact.get("wasabi2_threshold_change_block")
     if change_block is not None and (
         not isinstance(change_block, int) or isinstance(change_block, bool) or change_block < 0

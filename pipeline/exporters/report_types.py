@@ -217,6 +217,7 @@ class BlockSciAnalysisArtifact(TypedDict):
     wasabi2_threshold_change_block: int | None
     # JoinMarket emulator runs only; None otherwise.
     subset_matching: SubsetMatchingAnalysis | None
+    subset_matching_defaults: JsonObject | None
     integration_diagnostics: JsonObject | None
     mode: str
     image_provenance: JsonObject

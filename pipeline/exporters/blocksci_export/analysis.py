@@ -113,7 +113,11 @@ def write_analysis(args: argparse.Namespace) -> Path:
         end_height=end_height,
     )
     subset_matching: SubsetMatchingAnalysis | None = None
+    subset_defaults = None
     if detector.coinjoin_type == "joinmarket" and getattr(args, "mode", "emulator") == "emulator":
+        native_defaults = getattr(getattr(blocksci, "Blockchain", None), "subset_matching_defaults", None)
+        if native_defaults is not None:
+            subset_defaults = native_defaults()
         subset_matching = export_subset_matching_records(
             config_path,
             detector,
@@ -189,6 +193,7 @@ def write_analysis(args: argparse.Namespace) -> Path:
         "wasabi2_denominations": denominations() if denominations is not None else None,
         "wasabi2_threshold_change_block": getattr(blocksci.heuristics, "wasabi2_threshold_change_block", None),
         "subset_matching": subset_matching,
+        "subset_matching_defaults": subset_defaults,
         "integration_diagnostics": diagnostics,
         "predicted_address_clusters": clusters,
         "cluster_export_error": cluster_error,
