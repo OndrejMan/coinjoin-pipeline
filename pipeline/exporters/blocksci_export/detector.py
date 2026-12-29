@@ -206,11 +206,16 @@ def _address_text(address: object) -> str | None:
 
 def _base_io_record(item: object, fallback_index: int) -> IORecord:
     """Build the fields shared by every input and output record."""
-    return {
+    record: IORecord = {
         "index": str(safe_attr(item, "index", fallback_index)),
         "value": coerce_sats(safe_attr(item, "value")),
         "address": _address_text(safe_attr(item, "address")),
     }
+    # Bindings expose an enum. Its display text is not the stable type name.
+    address_type = getattr(item, "address_type", None)
+    if address_type is not None:
+        record["address_type"] = address_type.name.upper()
+    return record
 
 
 def _referenced_txid(item: object, tx_attr: str) -> str | None:

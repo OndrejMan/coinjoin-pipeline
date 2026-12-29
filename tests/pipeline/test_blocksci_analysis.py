@@ -26,6 +26,20 @@ from exporters.blocksci_export.detector import (
 )
 
 
+def test_normalized_types_come_only_from_the_block_in_the_index():
+    def item(name):
+        return types.SimpleNamespace(value=10_000, address_type=types.SimpleNamespace(name=name))
+
+    record = normalize_blocksci_tx(
+        types.SimpleNamespace(
+            inputs=[item("witness_taproot"), item("pubkeyhash")],
+            outputs=[item("witness_unknown"), item("scripthash"), types.SimpleNamespace(value=5000)],
+        )
+    )
+    assert [row["address_type"] for row in record["inputs"]] == ["WITNESS_TAPROOT", "PUBKEYHASH"]
+    assert [row.get("address_type") for row in record["outputs"]] == ["WITNESS_UNKNOWN", "SCRIPTHASH", None]
+
+
 def test_spend_links_use_positions_in_referenced_transactions() -> None:
     tx = types.SimpleNamespace(
         inputs=[
