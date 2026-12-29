@@ -25,7 +25,6 @@ SCHEMA_VERSION = "3.4"
 EMULATOR_DATA_SCHEMA_VERSION = "1.0"
 SATS_IN_BTC = 100_000_000
 DEFAULT_FIRST_WASABI2_BLOCK = 0
-DEFAULT_CLUSTER_MAX_DISTANCE = 2
 # In the error of a result a BlockSci build has no binding for; a version comparison leaves it out.
 NOT_EXPOSED = "does not expose"
 DEFAULT_JOINMARKET_DETECTOR = "definite"

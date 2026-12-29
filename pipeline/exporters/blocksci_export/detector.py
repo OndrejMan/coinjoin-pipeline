@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from exporters.common import (
-    DEFAULT_CLUSTER_MAX_DISTANCE,
     NOT_EXPOSED,
     coerce_sats,
     safe_attr,
@@ -432,7 +431,7 @@ def _run_coinjoin_clustering(
     chain: BlocksciChain,
     output_dir: Path,
     coinjoin_txids: Iterable[str],
-    max_distance: int,
+    max_distance: int | None,
 ) -> CoinjoinClusterer:
     """Cluster around the CoinJoins the detection step found.
 
@@ -454,7 +453,7 @@ def _run_coinjoin_clustering(
         heuristic_func=build_default_coinjoin_clustering_heuristic(),
         output_path=str(output_dir),
         overwrite=True,
-        max_distance=max_distance,
+        **({} if max_distance is None else {"max_distance": max_distance}),
     )
 
 
@@ -474,7 +473,7 @@ def export_blocksci_cluster_assignments_for_addresses(
     addresses: Iterable[str],
     coinjoin_txids: Iterable[str],
     output_dir: Path,
-    max_distance: int = DEFAULT_CLUSTER_MAX_DISTANCE,
+    max_distance: int | None = None,
 ) -> tuple[dict[str, str] | None, str | None]:
     """Cluster the chain and return assignments for the requested addresses."""
     requested_addresses = sorted({str(address) for address in addresses if address})
