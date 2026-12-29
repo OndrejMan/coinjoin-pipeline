@@ -35,6 +35,8 @@ def replay(source: Path, destination: Path) -> None:
             shutil.copytree(source / name, destination / name)
     args = ["--run-dir", str(destination.resolve()), "--mode", analysis["mode"]]
     for key, value in analysis["parameters"].items():
+        if key.startswith("joinmarket_") and value is None:
+            continue
         args.extend(["--" + key.replace("_", "-"), "default" if value is None else str(value)])
     if export(args):
         raise RuntimeError(f"Export failed for {source}")

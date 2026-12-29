@@ -161,10 +161,10 @@ class BlockSciConfiguration(ConfigurationModel):
 
 @dataclass(frozen=True, slots=True)
 class JoinMarketConfiguration(ConfigurationModel):
-    detector: JoinMarketDetector = option("definite")
-    min_base_fee: int = option(5000, minimum=0)
-    percentage_fee: float = option(4e-05, minimum=0)
-    max_depth: int = option(200000, minimum=1)
+    detector: JoinMarketDetector | None = option(None)
+    min_base_fee: int | None = option(None, minimum=0)
+    percentage_fee: float | None = option(None, minimum=0)
+    max_depth: int | None = option(None, minimum=1)
 
 
 @dataclass(frozen=True, slots=True)

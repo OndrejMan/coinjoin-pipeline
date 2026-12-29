@@ -35,10 +35,7 @@ class BlocksciChain(Blockchain, Protocol):
         self,
         start: int,
         stop: int,
-        detector: str,
-        min_base_fee: int,
-        percentage_fee: float,
-        max_depth: int,
+        **options: object,
     ) -> tuple[Iterable[object], Iterable[object]]: ...
 
     def filter_coinjoin_txes_raw(self, start: int, stop: int, *args: object) -> Iterable[BlocksciTransaction]: ...
@@ -279,13 +276,7 @@ def _require_binding(chain: object, method: str, hint: str) -> None:
 def _scan_coinjoins_by_subset_matching(
     chain: BlocksciChain, detector: Detector, window: tuple[int, int]
 ) -> tuple[Iterable[object], list[str]]:
-    txes, skipped = chain.scan_coinjoins_by_subset_matching(
-        *window,
-        detector.joinmarket_detector,
-        detector.joinmarket_min_base_fee,
-        detector.joinmarket_percentage_fee,
-        detector.joinmarket_max_depth,
-    )
+    txes, skipped = chain.scan_coinjoins_by_subset_matching(*window, **detector.subset_options())
     skipped_txids = sorted(txid for txid in (to_json_text(safe_attr(tx, "hash")) for tx in skipped) if txid)
     return txes, skipped_txids
 

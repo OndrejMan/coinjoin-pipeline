@@ -2338,7 +2338,7 @@ class UnifiedReportTest(unittest.TestCase):
 
             report = build_report(
                 ReportInputs(ReportSource.read(run_dir), normalize_coinjoin_analysis(joinmarket_passing_coinjoin_fixture()), blocksci_fixture("txB"), subset_matching={"records": blocksci_fixture("txA"), "skipped_txids": ["skipped-tx"]}),
-                ReportOptions(Detector("joinmarket"), images=ReportImages(digests={"blocksci": "sha256:blocksci"})),
+                ReportOptions(Detector("joinmarket", joinmarket_detector="definite"), images=ReportImages(digests={"blocksci": "sha256:blocksci"})),
             )
 
         comparison = report["blocksci_subset_matching"]

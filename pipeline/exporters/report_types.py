@@ -121,10 +121,10 @@ class DetectorManifest(_DetectorManifestFields, total=False):
     """Detector parameters; only the selected CoinJoin type's keys are present."""
 
     first_wasabi2_block: int
-    joinmarket_detector: str
-    joinmarket_min_base_fee: int
-    joinmarket_percentage_fee: float
-    joinmarket_max_depth: int
+    joinmarket_detector: str | None
+    joinmarket_min_base_fee: int | None
+    joinmarket_percentage_fee: float | None
+    joinmarket_max_depth: int | None
 
 
 class ScenarioIdentity(TypedDict):
@@ -190,10 +190,10 @@ class DetectorParameters(TypedDict):
 
     coinjoin_type: str
     min_input_count: int | None
-    joinmarket_detector: str
-    joinmarket_min_base_fee: int
-    joinmarket_percentage_fee: float
-    joinmarket_max_depth: int
+    joinmarket_detector: str | None
+    joinmarket_min_base_fee: int | None
+    joinmarket_percentage_fee: float | None
+    joinmarket_max_depth: int | None
 
 
 class SubsetMatchingAnalysis(TypedDict):

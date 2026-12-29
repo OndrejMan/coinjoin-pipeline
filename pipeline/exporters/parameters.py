@@ -7,14 +7,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Literal, Tuple
 
-from exporters.common import (
-    DEFAULT_FIRST_WASABI2_BLOCK,
-    DEFAULT_JOINMARKET_DETECTOR,
-    DEFAULT_JOINMARKET_MAX_DEPTH,
-    DEFAULT_JOINMARKET_MIN_BASE_FEE,
-    DEFAULT_JOINMARKET_PERCENTAGE_FEE,
-    digest_from_reference,
-)
+from exporters.common import DEFAULT_FIRST_WASABI2_BLOCK, digest_from_reference
 from exporters.report_types import DetectorManifest, DetectorParameters, ImageFields
 
 ImageComponent = Literal["blocksci", "coinjoin_analysis", "coinjoin_emulator", "uploader", "unified_report"]
@@ -31,6 +24,8 @@ INSPECTED_IMAGE_COMPONENTS: Tuple[ImageComponent, ...] = ("blocksci", "coinjoin_
 # The producers an analysis records; the report stage resolves its own image.
 PRODUCER_IMAGE_COMPONENTS: Tuple[ImageComponent, ...] = (*INSPECTED_IMAGE_COMPONENTS, "uploader")
 
+SUBSET_OPTIONS = ("detector", "min_base_fee", "percentage_fee", "max_depth")
+
 
 @dataclass(frozen=True)
 class Detector:
@@ -41,10 +36,10 @@ class Detector:
     min_input_count: int | None = None
     # Read from the parsed index, not an option.
     first_wasabi2_block: int = DEFAULT_FIRST_WASABI2_BLOCK
-    joinmarket_detector: str = DEFAULT_JOINMARKET_DETECTOR
-    joinmarket_min_base_fee: int = DEFAULT_JOINMARKET_MIN_BASE_FEE
-    joinmarket_percentage_fee: float = DEFAULT_JOINMARKET_PERCENTAGE_FEE
-    joinmarket_max_depth: int = DEFAULT_JOINMARKET_MAX_DEPTH
+    joinmarket_detector: str | None = None
+    joinmarket_min_base_fee: int | None = None
+    joinmarket_percentage_fee: float | None = None
+    joinmarket_max_depth: int | None = None
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, first_wasabi2_block: int = DEFAULT_FIRST_WASABI2_BLOCK) -> Detector:
@@ -57,6 +52,10 @@ class Detector:
             joinmarket_percentage_fee=args.joinmarket_percentage_fee,
             joinmarket_max_depth=args.joinmarket_max_depth,
         )
+
+    def subset_options(self) -> dict:
+        """Leave omitted arguments to the native subset scan, including on older builds."""
+        return {key: value for key in SUBSET_OPTIONS if (value := getattr(self, "joinmarket_" + key)) is not None}
 
     def artifact_parameters(self) -> DetectorParameters:
         """The options an analysis artifact records; a report must request the same ones."""
@@ -151,25 +150,25 @@ def add_detector_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--joinmarket-detector",
         choices=("possible", "definite"),
-        default=os.environ.get("BLOCKSCI_JOINMARKET_DETECTOR", DEFAULT_JOINMARKET_DETECTOR),
+        default=os.environ.get("BLOCKSCI_JOINMARKET_DETECTOR"),
         help="JoinMarket detector to use for --coinjoin-type joinmarket.",
     )
     parser.add_argument(
         "--joinmarket-min-base-fee",
         type=int,
-        default=os.environ.get("BLOCKSCI_JOINMARKET_MIN_BASE_FEE", DEFAULT_JOINMARKET_MIN_BASE_FEE),
+        default=os.environ.get("BLOCKSCI_JOINMARKET_MIN_BASE_FEE"),
         help="Minimum base fee passed to the BlockSci JoinMarket detector.",
     )
     parser.add_argument(
         "--joinmarket-percentage-fee",
         type=float,
-        default=os.environ.get("BLOCKSCI_JOINMARKET_PERCENTAGE_FEE", DEFAULT_JOINMARKET_PERCENTAGE_FEE),
+        default=os.environ.get("BLOCKSCI_JOINMARKET_PERCENTAGE_FEE"),
         help="Percentage fee passed to the BlockSci JoinMarket detector.",
     )
     parser.add_argument(
         "--joinmarket-max-depth",
         type=int,
-        default=os.environ.get("BLOCKSCI_JOINMARKET_MAX_DEPTH", DEFAULT_JOINMARKET_MAX_DEPTH),
+        default=os.environ.get("BLOCKSCI_JOINMARKET_MAX_DEPTH"),
         help="Maximum subset-search depth passed to the BlockSci JoinMarket detector.",
     )
 

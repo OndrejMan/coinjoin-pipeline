@@ -23,7 +23,7 @@ from s3_settings import S3_SETTINGS
         {"joinmarket": {"percentage_fee": float("nan")}},
         {"action": ["full-run"]},
         {"engine": None},
-        {"joinmarket": {"max_depth": None}},
+        {"joinmarket": {"max_depth": 0}},
     ],
 )
 def test_rejects_invalid_values(data):
@@ -32,7 +32,10 @@ def test_rejects_invalid_values(data):
 
 
 def test_null_is_accepted_only_where_the_field_is_optional():
-    config = PipelineConfiguration.from_mapping({"scenario": None, "min_input_count": None})
+    config = PipelineConfiguration.from_mapping(
+        {"scenario": None, "min_input_count": None, "joinmarket": {"max_depth": None}}
+    )
+    assert config.experiment.joinmarket.max_depth is None
     assert (config.experiment.scenario, config.experiment.min_input_count, config.experiment.engine) == (None, None, "wasabi")
     with pytest.raises(ConfigurationError, match="runs_root is required"):
         PipelineConfiguration().launch.runs_path

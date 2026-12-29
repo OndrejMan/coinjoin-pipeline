@@ -9,7 +9,7 @@
     ],
     "settings": {
       "artifact_uri": "s3://bucket/runs",
-      "command": "ACTIVE_RUN_ID=script-persistent BLOCKSCI_CONFIG=/runs/emulation/logs/script-persistent/blocksci_data/config.json BLOCKSCI_RUN_DIR=/runs/emulation/logs/script-persistent BLOCKSCI_OUTPUT_DIR=/runs/emulation/logs/script-persistent/blocksci-custom-analysis_data COINJOIN_TYPE=wasabi2 JOINMARKET_DETECTOR=definite JOINMARKET_MIN_BASE_FEE=5000 JOINMARKET_PERCENTAGE_FEE=4e-05 JOINMARKET_MAX_DEPTH=200000 BLOCKSCI_MAX_BLOCK=850001 SCAN_START_HEIGHT=800000 SCAN_END_HEIGHT=850001 PYTHONPATH=/blocksci/.venv/lib/python3.8/site-packages:/mnt/blocksci/blockscipy /usr/bin/python3 /mnt/user-analysis.py",
+      "command": "ACTIVE_RUN_ID=script-persistent BLOCKSCI_CONFIG=/runs/emulation/logs/script-persistent/blocksci_data/config.json BLOCKSCI_RUN_DIR=/runs/emulation/logs/script-persistent BLOCKSCI_OUTPUT_DIR=/runs/emulation/logs/script-persistent/blocksci-custom-analysis_data COINJOIN_TYPE=wasabi2 BLOCKSCI_MAX_BLOCK=850001 SCAN_START_HEIGHT=800000 SCAN_END_HEIGHT=850001 PYTHONPATH=/blocksci/.venv/lib/python3.8/site-packages:/mnt/blocksci/blockscipy /usr/bin/python3 /mnt/user-analysis.py",
       "credentials": "/storage/home/user/.aws/credentials",
       "endpoint": "https://s3.example",
       "image": "docker://ghcr.io/ondrejman/blocksci-complete:latest",

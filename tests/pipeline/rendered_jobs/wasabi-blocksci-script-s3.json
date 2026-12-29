@@ -62,7 +62,7 @@
     ],
     "settings": {
       "artifact_uri": "s3://your-bucket/runs",
-      "command": "ACTIVE_RUN_ID=liquidity-large-wallet-20261015-1653 BLOCKSCI_CONFIG=/runs/emulation/logs/liquidity-large-wallet-20261015-1653/blocksci_data/config.json BLOCKSCI_RUN_DIR=/runs/emulation/logs/liquidity-large-wallet-20261015-1653 BLOCKSCI_OUTPUT_DIR=/runs/emulation/logs/liquidity-large-wallet-20261015-1653/blocksci-custom-analysis_data COINJOIN_TYPE=wasabi2 JOINMARKET_DETECTOR=definite JOINMARKET_MIN_BASE_FEE=5000 JOINMARKET_PERCENTAGE_FEE=4e-05 JOINMARKET_MAX_DEPTH=200000 MIN_INPUT_COUNT=10 PYTHONPATH=/blocksci/.venv/lib/python3.8/site-packages:/mnt/blocksci/blockscipy /usr/bin/python3 /mnt/user-analysis.py",
+      "command": "ACTIVE_RUN_ID=liquidity-large-wallet-20261015-1653 BLOCKSCI_CONFIG=/runs/emulation/logs/liquidity-large-wallet-20261015-1653/blocksci_data/config.json BLOCKSCI_RUN_DIR=/runs/emulation/logs/liquidity-large-wallet-20261015-1653 BLOCKSCI_OUTPUT_DIR=/runs/emulation/logs/liquidity-large-wallet-20261015-1653/blocksci-custom-analysis_data COINJOIN_TYPE=wasabi2 MIN_INPUT_COUNT=10 PYTHONPATH=/blocksci/.venv/lib/python3.8/site-packages:/mnt/blocksci/blockscipy /usr/bin/python3 /mnt/user-analysis.py",
       "credentials": "/storage/brno2/home/<login>/.aws/credentials",
       "endpoint": "https://s3.cl4.du.cesnet.cz",
       "image": "docker://ghcr.io/ondrejman/blocksci-complete:latest",

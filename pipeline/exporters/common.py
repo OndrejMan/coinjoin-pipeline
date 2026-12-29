@@ -27,10 +27,6 @@ SATS_IN_BTC = 100_000_000
 DEFAULT_FIRST_WASABI2_BLOCK = 0
 # In the error of a result a BlockSci build has no binding for; a version comparison leaves it out.
 NOT_EXPOSED = "does not expose"
-DEFAULT_JOINMARKET_DETECTOR = "definite"
-DEFAULT_JOINMARKET_MIN_BASE_FEE = 5000
-DEFAULT_JOINMARKET_PERCENTAGE_FEE = 0.00004
-DEFAULT_JOINMARKET_MAX_DEPTH = 200000
 
 
 def load_json(path: Path) -> JsonObject:

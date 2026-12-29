@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+from dataclasses import asdict
 from typing import Literal
 
 from exporters.artifact_paths import BLOCKSCI_CONFIG_FILE, BLOCKSCI_CUSTOM_ANALYSIS_DIR
@@ -87,10 +88,7 @@ def blocksci_script_pbs_command(
         "BLOCKSCI_RUN_DIR": run_dir,
         "BLOCKSCI_OUTPUT_DIR": output,
         "COINJOIN_TYPE": config.coinjoin_type,
-        "JOINMARKET_DETECTOR": config.joinmarket.detector,
-        "JOINMARKET_MIN_BASE_FEE": str(config.joinmarket.min_base_fee),
-        "JOINMARKET_PERCENTAGE_FEE": str(config.joinmarket.percentage_fee),
-        "JOINMARKET_MAX_DEPTH": str(config.joinmarket.max_depth),
+        **{name.upper().replace("-", "_"): value for name, value in joinmarket_overrides(config).items()},
     }
     if config.min_input_count is not None:
         environment["MIN_INPUT_COUNT"] = str(config.min_input_count)
@@ -132,18 +130,21 @@ def coinjoin_analysis_pbs_command(action: str = "collect_docker") -> str:
     return f"python -m cj_process.parse_cj_logs --action {action} --target-path {CONTAINER_SELECTED_ROOT}"
 
 
+def joinmarket_overrides(config: Experiment) -> dict[str, str]:
+    """Only explicit options override the defaults of the installed BlockSci build."""
+    return {
+        "joinmarket-" + name.replace("_", "-"): str(value)
+        for name, value in asdict(config.joinmarket).items()
+        if value is not None
+    }
+
+
 def detector_arguments(config: Experiment) -> list[str]:
     """Render detector settings once for analysis and report workers."""
-    arguments: list[str] = []
-    for name, value in (
-        ("coinjoin-type", config.coinjoin_type),
-        ("min-input-count", config.min_input_count if config.min_input_count is not None else "default"),
-        ("joinmarket-detector", config.joinmarket.detector),
-        ("joinmarket-min-base-fee", config.joinmarket.min_base_fee),
-        ("joinmarket-percentage-fee", config.joinmarket.percentage_fee),
-        ("joinmarket-max-depth", config.joinmarket.max_depth),
-    ):
-        arguments.extend(["--" + name, str(value)])
+    minimum = str(config.min_input_count) if config.min_input_count is not None else "default"
+    arguments = ["--coinjoin-type", config.coinjoin_type, "--min-input-count", minimum]
+    for name, value in joinmarket_overrides(config).items():
+        arguments.extend(["--" + name, value])
     return arguments
 
 
