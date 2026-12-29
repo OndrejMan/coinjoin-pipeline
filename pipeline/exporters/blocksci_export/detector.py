@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
 import importlib
 import os
 import sys
@@ -120,12 +119,6 @@ class BlocksciBindings(Protocol):
     def Blockchain(self, config_path: str, max_block: int = ...) -> BlocksciChain: ...
 
 
-def prepare_blocksci_import() -> None:
-    """Keep legacy pycrypto imports working in Python 3 BlockSci images."""
-    if not hasattr(builtins, "xrange"):
-        setattr(builtins, "xrange", range)
-
-
 def import_blocksci_bindings() -> BlocksciBindings:
     """Import the editable BlockSci binding without source-root shadowing.
 
@@ -137,7 +130,6 @@ def import_blocksci_bindings() -> BlocksciBindings:
     layout; restoring the original path after import keeps the rest of the
     exporter runtime unchanged.
     """
-    prepare_blocksci_import()
     original_path = sys.path[:]
 
     def is_blocksci_source_parent(entry: str) -> bool:

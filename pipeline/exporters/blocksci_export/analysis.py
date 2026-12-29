@@ -4,12 +4,8 @@
 from __future__ import annotations
 
 import argparse
-import builtins
 import sys
 from pathlib import Path
-
-if not hasattr(builtins, "xrange"):
-    setattr(builtins, "xrange", range)
 
 if __package__ in {None, ""}:
     sys.path.append(str(Path(__file__).resolve().parents[2]))
