@@ -128,6 +128,14 @@ def test_missing_or_unpinned_pod_image_refuses_replay(tmp_path, public_registry)
         image_lock.lock_launch(ctx)
 
 
+def test_pod_digest_must_use_lowercase_hex_before_launch(tmp_path, public_registry):
+    digest = "ghcr.io/test/btc@sha256:" + "aF" * 32
+    ctx = configured(tmp_path, **{"kubernetes.pod_images": {"btc-node": digest}})
+    with pytest.raises(ValueError, match="invalid container image reference"):
+        image_lock.lock_launch(ctx)
+    assert not public_registry
+
+
 def test_pbs_recovers_the_original_launch_without_rewriting_it(tmp_path, public_registry, monkeypatch):
     prior = image_lock.lock_launch(configured(tmp_path))
     original = {"action": "emulate", "configuration": prior.config.as_mapping()}
