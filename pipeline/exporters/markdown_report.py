@@ -11,7 +11,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from exporters.common import JsonObject, JsonValue, io_items, load_json, save_text, wallet_names
+from exporters.common import JsonObject, JsonValue, load_json, save_text, wallet_names
 
 
 def md_escape(value: JsonValue) -> str:
@@ -581,14 +581,6 @@ def render_heuristic_explanation(source: JsonObject, missed_by_blocksci: bool) -
         *table(["rule", "passed", "observed", "expected"], rows),
         "",
     ]
-    if record_has_taproot_witness_unknown(source):
-        lines.extend(
-            [
-                "Note: BlockSci classifies taproot / witness v1 outputs as WITNESS_UNKNOWN in this build. "
-                "This is expected and is allowed by the Wasabi2 heuristic.",
-                "",
-            ]
-        )
     if missed_by_blocksci and explanation.get("would_pass_python_rules"):
         heuristic = explanation.get("heuristic")
         if heuristic == "joinmarket":
@@ -609,13 +601,6 @@ def render_heuristic_explanation(source: JsonObject, missed_by_blocksci: bool) -
             ]
         )
     return lines
-
-
-def record_has_taproot_witness_unknown(source: JsonObject) -> bool:
-    return any(
-        item.get("script_type") == "witness_v1_taproot" and item.get("address_type") == "WITNESS_UNKNOWN"
-        for item in io_items(source)
-    )
 
 
 def render_io_details(title: str, records: list[JsonObject], explorer_base_url: str) -> list[str]:

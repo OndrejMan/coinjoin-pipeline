@@ -35,26 +35,12 @@ def unique_addresses(records: list[IORecord]) -> set[str]:
 
 def address_type_rule(name: str, records: list[IORecord]) -> JsonObject:
     address_types = [str(record["address_type"]) for record in records if record.get("address_type")]
-    expected = "WITNESS_PUBKEYHASH or WITNESS_UNKNOWN"
+    expected = "WITNESS_PUBKEYHASH, WITNESS_TAPROOT or WITNESS_UNKNOWN"
     if not address_types:
         return rule_result(name, None, "not available", expected)
-    script_types_by_address_type: dict[str, set[str]] = {}
-    for record in records:
-        address_type = record.get("address_type")
-        script_type = record.get("script_type")
-        if address_type and script_type:
-            script_types_by_address_type.setdefault(str(address_type), set()).add(str(script_type))
-    invalid = sorted(
-        {address_type for address_type in address_types if address_type not in WASABI2_ALLOWED_ADDRESS_TYPES}
-    )
-    observed = []
-    for address_type in sorted(set(address_types)):
-        script_types = script_types_by_address_type.get(str(address_type), set())
-        if address_type == "WITNESS_UNKNOWN" and "witness_v1_taproot" in script_types:
-            observed.append("WITNESS_UNKNOWN (taproot/witness_v1_taproot)")
-        else:
-            observed.append(str(address_type))
-    return rule_result(name, not invalid, ", ".join(observed), expected)
+    observed = sorted(set(address_types))
+    passed = all(address_type in WASABI2_ALLOWED_ADDRESS_TYPES for address_type in observed)
+    return rule_result(name, passed, ", ".join(observed), expected)
 
 
 def wasabi2_default_input_threshold(block_height: int | None) -> int:

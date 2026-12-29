@@ -15,7 +15,10 @@ def blocksci_address_type_from_script_type(script_type: str | None) -> str | Non
         return "WITNESS_PUBKEYHASH"
     if script_type == "witness_v0_scripthash":
         return "WITNESS_SCRIPTHASH"
-    if script_type and (script_type == "witness_v1_taproot" or script_type.startswith("witness_")):
+    if script_type == "witness_v1_taproot":
+        return "WITNESS_TAPROOT"
+    # Bitcoin Core labels the two-byte v1 anchor separately. It is not P2TR.
+    if script_type == "anchor" or (script_type and script_type.startswith("witness_")):
         return "WITNESS_UNKNOWN"
     return None
 

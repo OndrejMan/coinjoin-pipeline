@@ -375,7 +375,7 @@ def test_io_records_carry_the_bare_address_for_every_script_type() -> None:
     taproot = types.SimpleNamespace(
         index=2,
         value=2097152,
-        address=_PrettyPrintedAddress("bcrt1pguuun", "WitnessUnknownAddress"),
+        address=_PrettyPrintedAddress("bcrt1pguuun", "TaprootAddress"),
     )
     opreturn = types.SimpleNamespace(index=0, value=0, address=_AddressWithoutString())
     missing = types.SimpleNamespace(index=1, value=5, address=None)

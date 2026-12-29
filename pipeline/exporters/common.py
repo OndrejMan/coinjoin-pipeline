@@ -37,8 +37,10 @@ WASABI2_MAX_SATOSHIS = 134_375_000_000
 WASABI2_MIN_SATOSHIS = 5_000
 WASABI2_ALLOWED_ADDRESS_TYPES = {
     "WITNESS_PUBKEYHASH",
+    "WITNESS_TAPROOT",
     "WITNESS_UNKNOWN",
     "witness_pubkeyhash",
+    "witness_taproot",
     "witness_unknown",
 }
 

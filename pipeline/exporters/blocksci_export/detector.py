@@ -201,9 +201,8 @@ def _iter_attr(obj: object, name: str) -> Iterable[object]:
 def _address_text(address: object) -> str | None:
     """Plain address string of a BlockSci address object.
 
-    ``str()`` is only the bare address for the pubkey family; script-hash and
-    witness-unknown (Taproot) scripts render as ``WitnessUnknownAddress(bcrt1p…)``,
-    which would make every P2TR input and output mismatch the baseline. ``address_string`` is the bare form wherever BlockSci defines one.
+    Use ``address_string`` when available. ``str()`` may include the type name
+    (e.g. ``TaprootAddress(bcrt1p…)``), which would differ from the baseline.
     """
     if address is None:
         return None

@@ -34,6 +34,7 @@ from exporters.comparison import evaluate_cluster_assignments
 from exporters.emulator_data import build_emulator_data, load_wasabi_round_labels, wallet_address_labels
 from exporters.heuristics import (
     WASABI2_BLOCKSCI_DENOMINATIONS,
+    address_type_rule,
     explain_joinmarket_heuristic,
     explain_wasabi2_heuristic,
 )
@@ -54,7 +55,7 @@ from exporters.normalization import (
 from exporters.parameters import parse_min_input_count
 from exporters.report_builder import ReportInputs, ReportOptions, build_report
 from exporters.scenario import build_scenario_checks, load_early_end, load_scenario, normalize_scenario
-from exporters.script_metadata import enrich_analyzer_records
+from exporters.script_metadata import blocksci_address_type_from_script_type, enrich_analyzer_records
 
 
 def coinjoin_analysis_fixture():
@@ -2252,7 +2253,19 @@ class UnifiedReportTest(unittest.TestCase):
         )
         self.assertNotIn("| _12 |", markdown)
 
-    def test_exported_block_script_metadata_explains_taproot_witness_unknown(self):
+    def test_wasabi_accepts_unknown_witness_programs_alongside_taproot(self):
+        self.assertEqual(blocksci_address_type_from_script_type("witness_unknown"), "WITNESS_UNKNOWN")
+        self.assertEqual(blocksci_address_type_from_script_type("anchor"), "WITNESS_UNKNOWN")
+        for field in ("input_address_types", "output_address_types"):
+            for kind in ("WITNESS_PUBKEYHASH", "WITNESS_TAPROOT", "WITNESS_UNKNOWN", "WITNESS_SCRIPTHASH"):
+                for spelling in (kind, kind.lower()):
+                    with self.subTest(field=field, address_type=spelling):
+                        rule = address_type_rule(
+                            field, [{"index": "0", "value": 50000, "address": None, "address_type": spelling}]
+                        )
+                        self.assertIs(rule["passed"], kind != "WITNESS_SCRIPTHASH")
+
+    def test_exported_block_script_metadata_identifies_taproot(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             run_dir = Path(tmpdir) / "run"
             block_dir = run_dir / "coinjoin_emulator_data" / "data" / "btc-node"
@@ -2326,27 +2339,25 @@ class UnifiedReportTest(unittest.TestCase):
         self.assertEqual(tx_record["inputs"][0]["address_type"], "WITNESS_PUBKEYHASH")
         self.assertEqual(tx_record["outputs"][0]["address_type"], "WITNESS_PUBKEYHASH")
         self.assertEqual(tx_record["outputs"][1]["script_type"], "witness_v1_taproot")
-        self.assertEqual(tx_record["outputs"][1]["address_type"], "WITNESS_UNKNOWN")
+        self.assertEqual(tx_record["outputs"][1]["address_type"], "WITNESS_TAPROOT")
 
         explanation = tx_record["blocksci_heuristic_explanation"]
         output_type_rule = next(rule for rule in explanation["rules"] if rule["name"] == "output_address_types")
         self.assertTrue(output_type_rule["passed"])
         self.assertEqual(
             output_type_rule["observed"],
-            "WITNESS_PUBKEYHASH, WITNESS_UNKNOWN (taproot/witness_v1_taproot)",
+            "WITNESS_PUBKEYHASH, WITNESS_TAPROOT",
         )
 
         markdown = render_report(report)
         self.assertIn(
-            "| output_address_types | yes | WITNESS_PUBKEYHASH, WITNESS_UNKNOWN (taproot/witness_v1_taproot) |",
+            "| output_address_types | yes | WITNESS_PUBKEYHASH, WITNESS_TAPROOT | "
+            "WITNESS_PUBKEYHASH, WITNESS_TAPROOT or WITNESS_UNKNOWN |",
             markdown,
         )
+        self.assertNotIn("witness_v1_taproot | WITNESS_UNKNOWN", markdown)
         self.assertIn(
-            "BlockSci classifies taproot / witness v1 outputs as WITNESS_UNKNOWN in this build.",
-            markdown,
-        )
-        self.assertIn(
-            "| 1 | 50,000 | output-a1 | witness_v1_taproot | WITNESS_UNKNOWN |",
+            "| 1 | 50,000 | output-a1 | witness_v1_taproot | WITNESS_TAPROOT |",
             markdown,
         )
 
