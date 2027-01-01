@@ -148,9 +148,8 @@ def test_emulation_only_walltime_allows_all_ten_longest_quota_waits(tmp_path, mo
             gate.wait(args, 1, "busy")
 
 
-def test_the_conductor_asks_for_little_memory_on_the_shared_node(tmp_path: Path) -> None:
-    # The oven node is shared and has 8 GB; there 250 MB jobs were killed at up to 400 MB.
-    assert full_run(tmp_path).experiment.pbs.conductor.mem == "500mb"
+def test_conductor_memory_default_and_override(tmp_path: Path) -> None:
+    assert full_run(tmp_path).experiment.pbs.conductor.mem == "600mb"
     assert "#PBS -l select=1:ncpus=1:mem=150mb\n" in script(tmp_path, mem="150mb")
 
 
@@ -284,7 +283,7 @@ def test_a_new_run_is_staged_bundled_and_handed_to_the_conductor(tmp_path: Path)
         "follow",
     ]
     assert "#PBS -q oven\n" in launch.script
-    assert "#PBS -l select=1:ncpus=1:mem=500mb\n" in launch.script
+    assert "#PBS -l select=1:ncpus=1:mem=600mb\n" in launch.script
     assert "export COINJOIN_LAUNCH_ID=launch-1\n" in launch.script
     assert "CONDUCTOR_MODULES=kubectl/1.22.2\n" in launch.script
     assert (tmp_path / "runs" / "run-1" / ".pbs" / "conductor.jobid").read_text() == "77.pbs-m1.metacentrum.cz\n"

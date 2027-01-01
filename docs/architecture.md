@@ -227,7 +227,9 @@ The launching command (`conductor.launch_full_run`) runs steps 1 and 2 and then:
   has neither this host's environment nor its `.git`, so nothing is decided there again;
 - refuses a run ID whose prefix already holds a bundle;
 - submits the conductor (`conductor.sh`, queue `pbs.conductor.queue`, memory and walltime
-  `pbs.conductor.mem` and `.walltime`). It requests 500 MB by default. On MetaCentrum's
+  `pbs.conductor.mem` and `.walltime`). It requests 600 MiB (`600mb`) by default.
+  PBS killed conductors with a 500 MiB limit on 2026-12-31 and 2027-01-01.
+  Job `26760911` reached 545.92 MiB before PBS terminated it. On MetaCentrum's
   `oven` the job typically uses 120–205 MB, but PBS killed three 250 MB conductors at
   351–400 MB while they created the emulation: two with `kubectl/1.22.2` (2026-12-06) and
   one with `kubectl/1.36.7` (2026-12-10, job `26445416`). Which process took the memory is
