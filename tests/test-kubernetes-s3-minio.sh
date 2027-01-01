@@ -211,7 +211,9 @@ cleanup() {
   fi
   if [[ -n "${RESULT_DIR}" ]]; then
     mkdir -p "${RESULT_DIR}/${ENGINE}"
-    for artifact in unified_report.json coinjoin_tx_info.json liquidity_dataset.json liquidity_events.csv; do
+    # Keep the checker's inputs together so a failed comparison can be replayed after MinIO exits.
+    for artifact in unified_report.json coinjoin_tx_info.json blocksci_analysis.json emulator_data.json \
+      liquidity_dataset.json liquidity_events.csv; do
       [[ -s "${WORK_ROOT}/results/${artifact}" ]] \
         && cp "${WORK_ROOT}/results/${artifact}" "${RESULT_DIR}/${ENGINE}/"
     done
@@ -690,74 +692,18 @@ s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoinPipeline_data/unified_report.json" \
   "${WORK_ROOT}/results/unified_report.json" >/dev/null
 s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoin-analysis_data/coinjoin_tx_info.json" \
   "${WORK_ROOT}/results/coinjoin_tx_info.json" >/dev/null
-for artifact in liquidity_dataset.json liquidity_events.csv; do
+s5 cp "${ARTIFACT_URI}/${RUN_ID}/blocksci-analysis_data/blocksci_analysis.json" \
+  "${WORK_ROOT}/results/blocksci_analysis.json" >/dev/null
+for artifact in emulator_data.json liquidity_dataset.json liquidity_events.csv; do
   s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoinPipeline_data/${artifact}" "${WORK_ROOT}/results/${artifact}" >/dev/null
 done
 
-python3 - "${WORK_ROOT}/results" "${EXPECTED_SCENARIO}" "${EXPECTED_COINJOIN_TYPE}" "${DUMPLINGS_STAGE}" <<'PY'
-import json
-import math
-import sys
-from pathlib import Path
-
-results = Path(sys.argv[1])
-expected_scenario, expected_type, dumplings_stage = sys.argv[2:]
-report = json.loads((results / "unified_report.json").read_text())
-baseline = json.loads((results / "coinjoin_tx_info.json").read_text())
-run = report.get("run") or {}
-summary = report.get("summary") or {}
-if run.get("scenario_name") != expected_scenario:
-    raise SystemExit(f"FAIL: scenario {run.get('scenario_name')!r} != {expected_scenario!r}")
-if run.get("coinjoin_type") != expected_type:
-    raise SystemExit(f"FAIL: coinjoin type {run.get('coinjoin_type')!r} != {expected_type!r}")
-if report.get("evaluation_scope") != "emulator_ground_truth":
-    raise SystemExit(f"FAIL: independent emulator labels unavailable: {report.get('evaluation_scope')!r}")
-label_provenance = (report.get("emulator_data") or {}).get("label_provenance") or {}
-manifest = label_provenance.get("manifest")
-if label_provenance.get("independent") is not True or not isinstance(manifest, str) or not manifest:
-    raise SystemExit(f"FAIL: producer-label manifest was not verified: {label_provenance!r}")
-chain = (report.get("integration_diagnostics") or {}).get("chain") or {}
-if chain.get("status") != "ok":
-    raise SystemExit(f"FAIL: BlockSci chain diagnostics are not ok: {chain!r}")
-evaluations = report.get("detector_evaluations") or {}
-for detector in ("blocksci", "coinjoin_analysis"):
-    evaluation = evaluations.get(detector)
-    if not isinstance(evaluation, dict):
-        raise SystemExit(f"FAIL: {detector} has no ground-truth evaluation")
-    for metric in ("precision", "recall", "f1"):
-        value = evaluation.get(metric)
-        if (isinstance(value, bool) or not isinstance(value, (int, float))
-                or not math.isfinite(value) or not 0 <= value <= 1):
-            raise SystemExit(f"FAIL: {detector} has no valid {metric}: {value!r}")
-baseline_coinjoins = baseline.get("coinjoins") or {}
-if not baseline_coinjoins:
-    raise SystemExit("FAIL: coinjoin-analysis produced no CoinJoin transactions")
-if summary.get("coinjoin_analysis_coinjoins") != len(baseline_coinjoins):
-    raise SystemExit(
-        "FAIL: report baseline count "
-        f"{summary.get('coinjoin_analysis_coinjoins')!r} != "
-        f"{len(baseline_coinjoins)} CoinJoins in coinjoin_tx_info.json"
-    )
-if summary.get("blocksci_detected_coinjoins", 0) < 1:
-    raise SystemExit("FAIL: BlockSci detected no CoinJoin transactions")
-if "blocksci_agreement_rate" not in summary:
-    raise SystemExit("FAIL: report has no analyzer agreement metrics")
-if dumplings_stage == "1":
-    dumplings = evaluations.get("dumplings")
-    comparison = report.get("dumplings") or {}
-    if not isinstance(dumplings, dict) or not comparison:
-        raise SystemExit("FAIL: the Dumplings stage left no evaluation in the report")
-    if dumplings.get("false_positives") != 0 or dumplings.get("true_positives", 0) < 1:
-        raise SystemExit(f"FAIL: Dumplings over the exported chain: {dumplings!r}")
-    print(
-        f"PASS: Dumplings found {dumplings['true_positives']} CoinJoins, "
-        f"{comparison.get('matched_by_blocksci')} of them also BlockSci"
-    )
-print(
-    f"PASS: {expected_type} via Kubernetes→S3 (MinIO)→PBS full-run; "
-    f"baseline={len(baseline_coinjoins)}, blocksci={summary['blocksci_detected_coinjoins']}"
-)
-PY
+REPORT_CHECKS=()
+if (( DUMPLINGS_STAGE )); then
+  REPORT_CHECKS+=(--dumplings)
+fi
+python3 "${SCRIPT_DIR}/support/check_wasabi_report.py" "${WORK_ROOT}/results" "${RUN_ID}" \
+  "${PROJECT_DIR}/scenarios/${SCENARIO}" "${REPORT_CHECKS[@]}"
 
 # Analyzers exported from local images carry the checked-out liquidity
 # classification; published ones may lag behind.
