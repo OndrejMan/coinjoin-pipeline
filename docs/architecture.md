@@ -428,6 +428,13 @@ The manager records the effective sizes in `coinjoin_emulator_data/pod_resources
   failure. A crashed process leaves a claim that expires after five minutes.
   The empty coordination object remains for the next submission. It has no
   run labels or credentials. Other launchers can still consume capacity.
+- A race to create or patch the admission ConfigMap (`AlreadyExists` or
+  `Conflict`) allows five retries per `--drive` after 1, 2, 4, 8 and 16 seconds
+  with ±10% jitter. If another conductor holds the claim, check again after
+  9–11 seconds or at expiry, whichever comes first. These sleeps total at most
+  300 seconds per drive for held claims. Neither case spends a quota recheck.
+  After waiting, read the namespace again before trying to claim it. Both
+  paths respect the PBS deadline and leave the emulation attempt unchanged.
 - On a shortage or an inconclusive read, wait 270–330 seconds and take a new
   snapshot without holding the claim. The conductor log records the run,
   namespace, attempt, resource totals and decision. CPU is in millicores

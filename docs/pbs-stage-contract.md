@@ -501,8 +501,10 @@ Extra rules for the S3 chain:
   of the prefix, and waits for quota before creating the Job again under the
   same run ID, at most N times. Each attempt gets the whole `emulation_timeout`.
   The conductor checks CPU, memory and pod capacity before every submission.
-  Insufficient room, transient read failures and competing submissions wait
-  270–330 seconds before a fresh check. This wait only uses conductor walltime.
+  Insufficient room and transient read failures wait 270–330 seconds before
+  a fresh check. The admission ConfigMap has separate waits for competing
+  writes and active claims, even after the last capacity recheck. See
+  [Emulation quota](architecture.md#emulation-quota). These waits only use conductor walltime.
   An explicit quota rejection of the temporary Secret or the Job at submission
   also goes back through this check. Other apply errors propagate. The number of the attempt whose Job was applied is
   kept in `.pipeline/conductor/emulation-attempt`, so a conductor that continues

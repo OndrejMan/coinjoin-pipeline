@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -27,26 +29,37 @@ from coinjoin_pipeline.node.polling import poll_delay, poll_spread
 GATE = "coinjoin-emulation-admission-v1"
 GATE_LABEL = "coinjoin.io/emulation-admission"
 CLAIM_SECONDS = 300
+CONFLICT_DELAYS = (1, 2, 4, 8, 16)
 MAX_QUOTA_RECHECKS = 10
 QUOTA_RECHECK_SECONDS = 5 * 60
 MAX_QUOTA_WAIT_SECONDS = MAX_QUOTA_RECHECKS * (QUOTA_RECHECK_SECONDS + poll_spread(QUOTA_RECHECK_SECONDS))
 
 
+class _Contention(RuntimeError):
+    """Another conductor holds the claim or changed its revision during our probe."""
+
+    def __init__(self, reason: str, *, held_for: float = 0):
+        super().__init__(reason)
+        self.held_for = held_for
+
+
 @dataclass
 class QuotaBudget:
-    """Share one limit across capacity probes, refused submissions and rejected engine pods."""
+    """Bound quota waits and ConfigMap contention independently within one drive."""
 
     rechecks: int = 0
+    conflicts: int = 0
+    held_seconds: float = 0
 
-    def check_time(self, experiment: Experiment, delay: int = 0) -> None:
+    def check_time(self, experiment: Experiment, delay: float = 0) -> None:
         deadline = os.environ.get("COINJOIN_CONDUCTOR_DEADLINE")
         if not deadline:
             return
-        remaining = int(deadline) - int(time.time())
+        remaining = int(deadline) - time.time()
         reserve = EMULATION_JOB_START_TIMEOUT_SECONDS + experiment.emulation_timeout + RUN_RESOURCES_GONE_TIMEOUT_SECONDS
         if remaining <= reserve + delay:
             raise RunFailedError(
-                f"[quota] run={experiment.run_id} stopping quota rechecks with {remaining}s of PBS walltime left, "
+                f"[quota] run={experiment.run_id} stopping quota rechecks with {remaining:.1f}s of PBS walltime left, "
                 f"need {reserve}s for Job startup, emulation and cleanup plus {delay}s for the next wait"
             )
 
@@ -63,9 +76,29 @@ class QuotaBudget:
         )
         time.sleep(delay)
 
+    def wait_for_claim(self, experiment: Experiment, attempt: int, error: _Contention) -> None:
+        label = f"[quota] namespace={experiment.kubernetes.namespace} run={experiment.run_id} attempt={attempt}"
+        if error.held_for:
+            # A crashed conductor can hold the claim for a full lease. Bound even successive holders.
+            if self.held_seconds >= CLAIM_SECONDS:
+                raise RunFailedError(f"{label} waited {CLAIM_SECONDS}s for the ConfigMap claim: {error}")
+            delay = min(error.held_for, CLAIM_SECONDS - self.held_seconds, poll_delay(10))
+            self.check_time(experiment, delay)
+            self.held_seconds += delay
+            reason = "claim release"
+        else:
+            if self.conflicts >= len(CONFLICT_DELAYS):
+                raise RunFailedError(f"{label} exhausted {self.conflicts} ConfigMap conflict retries: {error}")
+            delay = round(CONFLICT_DELAYS[self.conflicts] * random.uniform(0.9, 1.1), 3)
+            self.check_time(experiment, delay)
+            self.conflicts += 1
+            reason = f"ConfigMap conflict retry {self.conflicts}/{len(CONFLICT_DELAYS)}"
+        print(f"{label} waiting {delay:.3f}s for {reason}: {error}", flush=True)
+        time.sleep(delay)
+
 
 class _Wait(RuntimeError):
-    """A temporary shortage, a competing submitter or an incomplete observation."""
+    """A temporary shortage or an incomplete observation."""
 
 
 def _peak(experiment: Experiment) -> quota.Usage:
@@ -99,6 +132,9 @@ class _Namespace:
                 "forbidden" in message.lower() and "exceeded quota" not in message.lower()
             ):
                 raise RunSetupError(f"Cannot check Kubernetes quota: {message}")
+            # Only writes to the admission ConfigMap use this short retry path.
+            if args[0] in ("create", "patch") and re.search(r"\b(?:AlreadyExists|Conflict)\b", message):
+                raise _Contention(message)
             raise _Wait(message)
         if not result.stdout.strip() and "--ignore-not-found" in args:
             return {}
@@ -120,8 +156,9 @@ class _Namespace:
         if (gate["metadata"].get("labels") or {}).get(GATE_LABEL) != "v1":
             raise RunSetupError(f"ConfigMap {GATE} belongs to another application")
         data = gate.get("data") or {}
-        if int(data.get("until", "0")) > time.time():
-            raise _Wait(f"another conductor is submitting a Job in {self.name}")
+        held_for = int(data.get("until", "0")) - time.time()
+        if held_for > 0:
+            raise _Contention(f"another conductor is submitting a Job in {self.name}", held_for=held_for)
         return gate["metadata"]["resourceVersion"]
 
     def exchange(self, revision: str | None, until: int) -> str:
@@ -188,10 +225,12 @@ def admission(settings: PipelineConfiguration, attempt: int, budget: QuotaBudget
             claim = namespace.exchange(revision, int(time.time()) + CLAIM_SECONDS)
             print(f"{label} admitted (CPU in m, memory in bytes): {decision.detail}", flush=True)
             break
+        except _Contention as error:
+            budget.wait_for_claim(experiment, attempt, error)
         except (_Wait, OSError, KeyError, ValueError, TypeError) as error:
             budget.wait(experiment, attempt, f"{error} (CPU in m, memory in bytes)")
     try:
-        if budget.rechecks:
+        if budget.rechecks or budget.conflicts or budget.held_seconds:
             budget.check_time(experiment)
         yield settings
     finally:

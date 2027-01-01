@@ -10,7 +10,7 @@ from test_emulation_retry import Run, full_run
 
 from coinjoin_pipeline.execution import emulation_quota as quota
 from coinjoin_pipeline.execution import kubernetes, quota_admission as gate
-from coinjoin_pipeline.execution.markers import RunSetupError
+from coinjoin_pipeline.execution.markers import RunFailedError, RunSetupError
 from coinjoin_pipeline.storage.s3 import ArtifactTransportError
 
 
@@ -79,7 +79,7 @@ class Cluster:
             assert verb == "patch" and args[0] == gate.GATE
             patch = json.loads(args[args.index("-p") + 1])
             if patch["metadata"]["resourceVersion"] != str(self.version):
-                return self.reply(None, "Conflict")
+                return self.reply(None, "Error from server (Conflict): the object has been modified")
             self.gate["data"].update(patch["data"])
         self.version += 1
         self.gate["metadata"]["resourceVersion"] = str(self.version)
@@ -367,6 +367,123 @@ def test_stale_snapshot_cannot_submit_after_another_conductor_won(tmp_path, monk
     with gate.admission(settings, 2, gate.QuotaBudget()):
         with pytest.raises(RuntimeError, match="Conflict"):
             other.exchange(revision, 100)
+
+
+def test_patch_conflict_after_ten_quota_waits_repeats_the_entire_probe(tmp_path, monkeypatch):
+    cluster = Cluster()
+    cluster.quotas = [limit(used="70"), limit("100", key="services")]
+    monkeypatch.setattr(gate, "kubectl", cluster)
+    other = gate._Namespace(tmp_path / "kubeconfig", "shared-ns")
+    other.exchange(None, 0)
+    waits = []
+
+    def advance(seconds):
+        waits.append(seconds)
+        if len(waits) == 10:
+            cluster.quotas[0] = limit()
+
+    def race(path, verb, resource, *args, **kwargs):
+        if verb == "patch" and len(waits) == 10:
+            # A different submitter took and released the claim since the last read.
+            cluster.version += 2
+            cluster.gate["metadata"]["resourceVersion"] = str(cluster.version)
+        return cluster(path, verb, resource, *args, **kwargs)
+
+    monkeypatch.setattr(gate.time, "sleep", advance)
+    run = Run(waits=[None]).drive(config(tmp_path), cluster=race)
+    assert run.started == [1] and not run.prepared
+    assert len(waits) == 11 and 0.9 <= waits[-1] <= 1.1
+    for resource in ("resourcequotas", "jobs.batch", "pods", "services"):
+        assert cluster.calls.count(("get", resource)) == 12
+    assert cluster.gate["data"]["until"] == "0"
+
+
+def test_create_race_waits_for_release_then_counts_the_winners_job(tmp_path, monkeypatch):
+    cluster = Cluster()
+    cluster.quotas = [limit("16")]
+    budget = gate.QuotaBudget()
+    waits = []
+
+    def race(path, verb, resource, *args, **kwargs):
+        if verb == "create":
+            cluster(path, verb, resource, *args, **kwargs)  # another conductor created it first
+        return cluster(path, verb, resource, *args, **kwargs)
+
+    def advance(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            cluster.jobs.append(job("8.95"))
+            cluster.gate["data"]["until"] = "0"
+        elif len(waits) == 3:
+            cluster.jobs.clear()
+
+    monkeypatch.setattr(gate, "kubectl", race)
+    monkeypatch.setattr(gate.time, "sleep", advance)
+    with gate.admission(config(tmp_path), 1, budget):
+        assert not cluster.jobs
+    assert len(waits) == 3
+    assert 0.9 <= waits[0] <= 1.1 and 9 <= waits[1] <= 11 and 270 <= waits[2] <= 330
+    assert budget.conflicts == budget.rechecks == 1
+
+
+def test_persistent_conflicts_have_five_short_retries_and_no_quota_waits(tmp_path, monkeypatch):
+    cluster = Cluster()
+    budget = gate.QuotaBudget()
+
+    def busy(path, verb, resource, *args, **kwargs):
+        if verb == "create":
+            return Cluster.reply(None, "Error from server (AlreadyExists): configmaps already exists")
+        return cluster(path, verb, resource, *args, **kwargs)
+
+    monkeypatch.setattr(gate, "kubectl", busy)
+    with mock.patch.object(gate.time, "sleep") as pause, pytest.raises(RunFailedError, match="5 ConfigMap conflict"):
+        with gate.admission(config(tmp_path), 1, budget):
+            pytest.fail("no claim was acquired")
+    for call, delay in zip(pause.call_args_list, (1, 2, 4, 8, 16), strict=True):
+        assert 0.9 * delay <= call.args[0] <= 1.1 * delay
+    assert budget.rechecks == 0 and cluster.calls.count(("get", "resourcequotas")) == 6
+
+
+def test_busy_claim_wait_is_bounded_even_if_the_holder_keeps_renewing(tmp_path, monkeypatch):
+    cluster = Cluster()
+    monkeypatch.setattr(gate, "kubectl", cluster)
+    other = gate._Namespace(tmp_path / "kubeconfig", "shared-ns")
+    other.exchange(None, int(gate.time.time()) + 2 * gate.CLAIM_SECONDS)
+    budget = gate.QuotaBudget()
+    with mock.patch.object(gate.time, "sleep") as pause, pytest.raises(RunFailedError, match="ConfigMap claim"):
+        with gate.admission(config(tmp_path), 1, budget):
+            pytest.fail("the other conductor still holds the claim")
+    assert sum(call.args[0] for call in pause.call_args_list) == gate.CLAIM_SECONDS
+    assert budget.rechecks == budget.conflicts == 0
+    assert cluster.version == 1
+
+
+@pytest.mark.parametrize("time_left", [0, 5])
+def test_conflict_respects_deadline_before_sleep_and_after_resampling(tmp_path, monkeypatch, time_left):
+    settings = config(tmp_path)
+    cluster = Cluster()
+    now = mock.Mock(return_value=1000)
+    monkeypatch.setattr(gate.time, "time", now)
+    reserve = gate.EMULATION_JOB_START_TIMEOUT_SECONDS + settings.experiment.emulation_timeout
+    reserve += gate.RUN_RESOURCES_GONE_TIMEOUT_SECONDS
+    monkeypatch.setenv("COINJOIN_CONDUCTOR_DEADLINE", str(1000 + reserve + time_left))
+
+    def race(path, verb, resource, *args, **kwargs):
+        if verb == "create" and now.return_value == 1000:
+            return Cluster.reply(None, "AlreadyExists")
+        return cluster(path, verb, resource, *args, **kwargs)
+
+    def slow_check(_seconds):
+        now.return_value += 6
+
+    run = Run()
+    with (
+        mock.patch.object(gate.time, "sleep", side_effect=slow_check) as pause,
+        pytest.raises(RunFailedError, match="PBS walltime"),
+    ):
+        run.drive(settings, cluster=race)
+    assert pause.call_count == int(time_left > 0) and not run.started
+    assert cluster.gate is None or cluster.gate["data"]["until"] == "0"
 
 
 def test_expired_claim_is_recovered_and_failed_apply_releases_it(tmp_path, monkeypatch):
