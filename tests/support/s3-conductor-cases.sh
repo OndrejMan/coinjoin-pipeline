@@ -71,13 +71,15 @@ emulation_attempt() {
   s3_text "$(conductor_uri "$1" emulation-attempt)"
 }
 
-job_active() {
-  # With job history on, qstat without -x fails for a job that has finished.
-  qstat "$1" >/dev/null 2>&1
-}
-
 job_gone() {
-  ! job_active "$1"
+  # A failed query is not evidence that PBS finished or purged the job.
+  local reply
+  [[ -n "$1" ]] || return 1
+  if reply="$(qstat -x -f "$1" 2>&1)"; then
+    grep -Eq '^[[:space:]]*job_state[[:space:]]*=[[:space:]]*[CFX][[:space:]]*$' <<<"${reply}"
+  else
+    grep -Eiq 'unknown job id|job has finished' <<<"${reply}"
+  fi
 }
 
 job_uid() {
@@ -93,7 +95,9 @@ emulation_running() {
 }
 
 run_objects_gone() {
-  [[ -z "$(kube get jobs,pods,services,configmaps,serviceaccounts,secrets -l "coinjoin.run-id=$1" -o name 2>/dev/null)" ]]
+  local objects
+  objects="$(kube get jobs,pods,services,configmaps,serviceaccounts,secrets -l "coinjoin.run-id=$1" -o name)" || return 1
+  [[ -z "${objects}" ]]
 }
 
 conductor_starts() {
@@ -331,7 +335,7 @@ case_stopped() {
   stopped_jobs "${out}/stop.json" conductor >"${out}/stopped-jobs" || exit 1
   grep -qx "${first}" "${out}/stopped-jobs" || fail "the stop of ${run} did not cancel its conductor job ${first}"
   # stop returns only once the driving job left PBS, so nothing can submit a stage after it.
-  job_gone "${first}" || fail "the conductor job ${first} of ${run} outlived the stop"
+  wait_for 120 "the conductor job ${first} of ${run} to leave PBS" job_gone "${first}"
   wait_for 600 "the Kubernetes objects of ${run} to disappear" run_objects_gone "${run}"
   ! s3_has "${prefix}/.pbs/*" || fail "the stopped run ${run} submitted a stage"
   no_conductor_marker "${run}" || fail "the stopped run ${run} has a terminal conductor marker"

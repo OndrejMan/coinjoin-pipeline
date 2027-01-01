@@ -586,7 +586,8 @@ if (( SECOND_STATUS == 0 )) \
   echo "FAIL: a second launch under run ID ${RUN_ID} was not refused by the occupied-run-ID preflight" >&2
   exit 1
 fi
-[[ -z "$(kubectl --kubeconfig "${HOST_KUBECONFIG}" -n "${NAMESPACE}" get secret -l "${OUR_SELECTOR}" -o name)" ]] || {
+leftover="$(kubectl --kubeconfig "${HOST_KUBECONFIG}" -n "${NAMESPACE}" get secret -l "${OUR_SELECTOR}" -o name)"
+[[ -z "${leftover}" ]] || {
   echo "FAIL: the refused launch still created a temporary S3 Secret" >&2
   exit 1
 }
