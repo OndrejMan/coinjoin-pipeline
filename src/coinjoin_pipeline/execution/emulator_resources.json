@@ -1,6 +1,5 @@
 {
-  "schema_version": 3,
-  "wasabi_26_memory_max_clients": 32,
+  "schema_version": 4,
   "containers": {
     "btc-node": {
       "node_ports": 2,
@@ -12,17 +11,37 @@
         "cpu": 3.0,
         "memory": "768.0Mi"
       },
-      "small_run": {
-        "max_clients": 27,
-        "requests": {
-          "cpu": 0.25,
-          "memory": "256Mi"
+      "profiles": [
+        {
+          "versions": [
+            "2.6.0",
+            "latest"
+          ],
+          "max_clients": 27,
+          "requests": {
+            "cpu": 0.25,
+            "memory": "256Mi"
+          },
+          "limits": {
+            "cpu": 3.0,
+            "memory": "384.0Mi"
+          }
         },
-        "limits": {
-          "cpu": 3.0,
-          "memory": "384.0Mi"
+        {
+          "versions": [
+            "2.6.0"
+          ],
+          "max_clients": 32,
+          "requests": {
+            "cpu": 1.0,
+            "memory": "256Mi"
+          },
+          "limits": {
+            "cpu": 3.0,
+            "memory": "384.0Mi"
+          }
         }
-      }
+      ]
     },
     "wasabi-backend": {
       "node_ports": 1,
@@ -34,28 +53,50 @@
         "cpu": 3.0,
         "memory": "1536.0Mi"
       },
-      "small_run": {
-        "max_clients": 27,
-        "requests": {
-          "cpu": 0.25,
-          "memory": "640Mi"
+      "profiles": [
+        {
+          "versions": [
+            "2.6.0"
+          ],
+          "max_clients": 27,
+          "requests": {
+            "cpu": 0.25,
+            "memory": "640Mi"
+          },
+          "limits": {
+            "cpu": 3.0,
+            "memory": "960.0Mi"
+          }
         },
-        "limits": {
-          "cpu": 3.0,
-          "memory": "960.0Mi"
-        }
-      },
-      "integrated_small_run": {
-        "max_clients": 27,
-        "requests": {
-          "cpu": 1.25,
-          "memory": "768Mi"
+        {
+          "versions": [
+            "2.6.0"
+          ],
+          "max_clients": 32,
+          "requests": {
+            "cpu": 2.0,
+            "memory": "640Mi"
+          },
+          "limits": {
+            "cpu": 3.0,
+            "memory": "960.0Mi"
+          }
         },
-        "limits": {
-          "cpu": 3.0,
-          "memory": "1152.0Mi"
+        {
+          "versions": [
+            "2.0.4"
+          ],
+          "max_clients": 27,
+          "requests": {
+            "cpu": 1.25,
+            "memory": "768Mi"
+          },
+          "limits": {
+            "cpu": 3.0,
+            "memory": "1152.0Mi"
+          }
         }
-      }
+      ]
     },
     "wasabi-coordinator": {
       "node_ports": 1,
@@ -67,17 +108,37 @@
         "cpu": 6.0,
         "memory": "3072.0Mi"
       },
-      "small_run": {
-        "max_clients": 27,
-        "requests": {
-          "cpu": 1.0,
-          "memory": "1024Mi"
+      "profiles": [
+        {
+          "versions": [
+            "2.6.0",
+            "latest"
+          ],
+          "max_clients": 27,
+          "requests": {
+            "cpu": 1.0,
+            "memory": "1024Mi"
+          },
+          "limits": {
+            "cpu": 4.0,
+            "memory": "1536.0Mi"
+          }
         },
-        "limits": {
-          "cpu": 4.0,
-          "memory": "1536.0Mi"
+        {
+          "versions": [
+            "2.6.0"
+          ],
+          "max_clients": 32,
+          "requests": {
+            "cpu": 2.0,
+            "memory": "1024Mi"
+          },
+          "limits": {
+            "cpu": 6.0,
+            "memory": "1536.0Mi"
+          }
         }
-      }
+      ]
     },
     "wasabi-client-distributor": {
       "node_ports": 1,
@@ -89,17 +150,37 @@
         "cpu": 1.5,
         "memory": "1152.0Mi"
       },
-      "small_run": {
-        "max_clients": 27,
-        "requests": {
-          "cpu": 0.15,
-          "memory": "512Mi"
+      "profiles": [
+        {
+          "versions": [
+            "2.6.0",
+            "latest"
+          ],
+          "max_clients": 27,
+          "requests": {
+            "cpu": 0.15,
+            "memory": "512Mi"
+          },
+          "limits": {
+            "cpu": 1.5,
+            "memory": "768.0Mi"
+          }
         },
-        "limits": {
-          "cpu": 1.5,
-          "memory": "768.0Mi"
+        {
+          "versions": [
+            "2.6.0"
+          ],
+          "max_clients": 32,
+          "requests": {
+            "cpu": 0.5,
+            "memory": "512Mi"
+          },
+          "limits": {
+            "cpu": 1.5,
+            "memory": "768.0Mi"
+          }
         }
-      }
+      ]
     },
     "wasabi-client-legacy": {
       "node_ports": 1,
@@ -110,7 +191,8 @@
       "limits": {
         "cpu": 0.44999999999999996,
         "memory": "1536.0Mi"
-      }
+      },
+      "profiles": []
     },
     "wasabi-client": {
       "node_ports": 1,
@@ -122,28 +204,51 @@
         "cpu": 0.151,
         "memory": "960.0Mi"
       },
-      "small_run": {
-        "max_clients": 27,
-        "requests": {
-          "cpu": 0.075,
-          "memory": "448Mi"
+      "profiles": [
+        {
+          "versions": [
+            "2.6.0",
+            "latest"
+          ],
+          "max_clients": 27,
+          "requests": {
+            "cpu": 0.075,
+            "memory": "448Mi"
+          },
+          "limits": {
+            "cpu": 0.151,
+            "memory": "672.0Mi"
+          }
         },
-        "limits": {
-          "cpu": 0.151,
-          "memory": "672.0Mi"
-        }
-      },
-      "integrated_small_run": {
-        "max_clients": 27,
-        "requests": {
-          "cpu": 0.1,
-          "memory": "512Mi"
+        {
+          "versions": [
+            "2.6.0"
+          ],
+          "max_clients": 32,
+          "requests": {
+            "cpu": 0.1,
+            "memory": "448Mi"
+          },
+          "limits": {
+            "cpu": 0.151,
+            "memory": "672.0Mi"
+          }
         },
-        "limits": {
-          "cpu": 0.151,
-          "memory": "768.0Mi"
+        {
+          "versions": [
+            "2.0.4"
+          ],
+          "max_clients": 27,
+          "requests": {
+            "cpu": 0.1,
+            "memory": "512Mi"
+          },
+          "limits": {
+            "cpu": 0.151,
+            "memory": "768.0Mi"
+          }
         }
-      }
+      ]
     },
     "irc-server": {
       "node_ports": 1,
@@ -154,7 +259,8 @@
       "limits": {
         "cpu": 0.375,
         "memory": "384.0Mi"
-      }
+      },
+      "profiles": []
     },
     "joinmarket-obwatch": {
       "node_ports": 1,
@@ -165,7 +271,8 @@
       "limits": {
         "cpu": 0.375,
         "memory": "384.0Mi"
-      }
+      },
+      "profiles": []
     },
     "joinmarket-distributor": {
       "node_ports": 1,
@@ -176,7 +283,8 @@
       "limits": {
         "cpu": 1.5,
         "memory": "1536.0Mi"
-      }
+      },
+      "profiles": []
     },
     "joinmarket-client": {
       "node_ports": 1,
@@ -187,30 +295,35 @@
       "limits": {
         "cpu": 0.07500000000000001,
         "memory": "96.0Mi"
-      }
+      },
+      "profiles": []
     }
   },
   "wasabi_versions": [
     {
       "since": "latest",
+      "service_version": "latest",
       "client": "wasabi-client",
       "backend": false,
       "coordinator": true
     },
     {
       "since": "2.6.0",
+      "service_version": "2.6.0",
       "client": "wasabi-client",
       "backend": true,
       "coordinator": true
     },
     {
       "since": "2.0.4",
+      "service_version": "2.0.4",
       "client": "wasabi-client",
       "backend": true,
       "coordinator": false
     },
     {
       "since": "0",
+      "service_version": "2.0.4",
       "client": "wasabi-client-legacy",
       "backend": true,
       "coordinator": false

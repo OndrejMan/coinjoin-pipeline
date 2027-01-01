@@ -389,21 +389,19 @@ The manager records the effective sizes in `coinjoin_emulator_data/pod_resources
 
 - The emulator exports its resolved pod quantities and client version rules
   with `python3 -m manager.resources`. Its private multiplier stays in the
-  emulator. The pipeline ships this schema 3 export in
+  emulator. The pipeline ships this schema 4 export in
   `execution/emulator_resources.json`, including in the wheel and conductor
   bundle. CI checks the snapshot against a fresh export.
 - `execution/emulation_quota.py` applies Kubernetes rounding per pod and adds
   the controller and uploader from `execution/kubernetes.py`. The same
-  layouts, pod costs, small-run variants and margins feed the conductor and
-  `cjp resources --json`. The Lab uses this second export offline. The
-  small-run threshold counts all wallets, including delayed starts, and
-  excludes the distributor. The resolved layout selects `small_runs` when
-  a separate Wasabi coordinator is present and `integrated_small_runs` for
-  the older combined backend. With both a backend and a separate coordinator
-  (Wasabi 2.6), `wasabi_26_memory_max_clients` extends the smaller memory
-  requests and limits through 32 wallets. CPU still changes at 28.
-  JoinMarket keeps its base sizes. The named release comes first in the Wasabi
-  layouts, followed by numeric version floors in descending order.
+  layouts, pod costs, ordered profiles and margins feed the conductor and
+  `cjp resources --json` (schema 4). The default, distributor and wallet versions
+  select one shared `service_version` for the run, also used to choose service
+  images. Wallet versions still select individual client roles. For each role
+  take the first profile whose `versions` contains that exact service tag and
+  whose `max_clients` includes the wallet count, or the base costs if none match.
+  The emulator exports complete quantities for every profile. Count delayed
+  wallets but exclude the distributor. JoinMarket uses the base costs.
 - In a namespace with quotas, compute the peak from the bundled scenario
   even if the Lab supplied a complete `kubernetes.planned_quota`. Keep the
   larger value per resource so an older estimate cannot shrink a reservation.

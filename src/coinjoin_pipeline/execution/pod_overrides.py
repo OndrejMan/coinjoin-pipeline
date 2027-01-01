@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 MODEL = json.loads(Path(__file__).with_name("emulator_resources.json").read_text(encoding="utf-8"))
-if MODEL["schema_version"] != 3:
+if MODEL["schema_version"] != 4:
     raise ValueError("Unsupported emulator resource model version")
 
 PodOverrides = dict[str, dict[str, int | float]]

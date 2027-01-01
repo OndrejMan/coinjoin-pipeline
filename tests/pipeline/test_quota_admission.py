@@ -138,11 +138,23 @@ def test_coordinator_limit_counts_wallets_including_delayed_starts(version, base
     assert need["limits.cpu"] == base + limit + wallets * 151
 
 
+@pytest.mark.parametrize("count", [27, 28, 32, 33])
+def test_shared_service_version_selects_profiles_for_mixed_wallets(count):
+    mixed = scenario(count, "2.0.5")
+    mixed["distributor_version"] = "2.6.0"
+    assert quota.scenario_peak("wasabi", mixed) == quota.scenario_peak("wasabi", scenario(count))
+    mixed.pop("distributor_version")
+    mixed["wallets"][-1] = {"version": "2.6.0", "delay_rounds": 2}
+    assert quota.scenario_peak("wasabi", mixed) == quota.scenario_peak("wasabi", scenario(count))
+
+
 def test_lab_profiles_export_rounded_limits_and_the_inclusive_threshold():
     model = quota.lab_profiles()
-    assert model["schema_version"] == 3
-    assert model["wasabi_26_memory_max_clients"] == 32
-    small = model["small_runs"]["wasabi-coordinator"]
+    assert model["schema_version"] == 4
+    small, medium = model["profiles"]["wasabi-coordinator"]
+    assert small["versions"] == ["2.6.0", "latest"]
+    assert medium["versions"] == ["2.6.0"] and medium["max_clients"] == 32
+    assert medium["usage"]["limits.cpu"] == 6 and medium["usage"]["requests.memory"] == 1024 * quota.MIB
     assert small["max_clients"] == 27 and small["usage"]["limits.cpu"] == 4
     assert model["pods"]["wasabi-coordinator"]["limits.cpu"] == 6
     assert model["pods"]["wasabi-client"]["limits.cpu"] == 0.151

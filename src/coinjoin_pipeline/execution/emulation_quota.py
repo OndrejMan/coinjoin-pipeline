@@ -102,19 +102,19 @@ def _pod(spec: dict) -> Usage:
     return peak
 
 
-def _engine_pod(
-    role: str, *, client_count: int | None = None, tier: str = "small_run", small_memory: bool = False
-) -> Usage:
+def _engine_pod(role: str, profile: dict) -> Usage:
     """Round the quantities exported by the emulator just like a live Kubernetes pod."""
-    profile = MODEL["containers"][role]
-    small = profile.get(tier)
-    use_small = small and client_count is not None and client_count <= small["max_clients"]
-    cost = _container(small if use_small else profile)
-    if small and small_memory and not use_small:
-        for kind in ("requests", "limits"):
-            cost[f"{kind}.memory"] = quantity(f"{kind}.memory", small[kind]["memory"])
-    cost.update({"pods": 1, "services": 1, "services.nodeports": profile["node_ports"]})
+    cost = _container(profile)
+    cost.update({"pods": 1, "services": 1, "services.nodeports": MODEL["containers"][role]["node_ports"]})
     return cost
+
+
+def _profile(role: str, version: str | None, client_count: int) -> dict:
+    base = MODEL["containers"][role]
+    for profile in base["profiles"]:
+        if version in profile["versions"] and client_count <= profile["max_clients"]:
+            return profile
+    return base
 
 
 def _job_pod() -> Usage:
@@ -131,6 +131,7 @@ class _Layout(TypedDict):
 
 class _WasabiLayout(_Layout):
     since: str
+    service_version: str
 
 
 def _wasabi_layout(rule: dict) -> _WasabiLayout:
@@ -139,7 +140,10 @@ def _wasabi_layout(rule: dict) -> _WasabiLayout:
         base.append("wasabi-backend")
     if rule["coordinator"]:
         base.append("wasabi-coordinator")
-    return {"since": rule["since"], "base": [*base, "wasabi-client-distributor"], "client": rule["client"]}
+    return {
+        "since": rule["since"], "service_version": rule["service_version"],
+        "base": [*base, "wasabi-client-distributor"], "client": rule["client"],
+    }
 
 
 _WASABI = [_wasabi_layout(rule) for rule in MODEL["wasabi_versions"]]
@@ -160,21 +164,25 @@ def _layout(version: str) -> _WasabiLayout:
     raise ValueError(f"Unknown Wasabi version {version!r}")
 
 
-def wasabi_images(scenario: dict) -> set[str]:
-    """The manager uses one service layout for all clients, including the distributor."""
+def _wasabi_layouts(scenario: dict) -> tuple[_WasabiLayout, dict[str, _WasabiLayout]]:
+    """Use the newest applicable service layout, keeping the client role of each wallet."""
     default = scenario["default_version"]
     versions = {default, scenario.get("distributor_version") or default}
     versions.update(wallet.get("version") or default for wallet in scenario["wallets"])
-    layouts = [_layout(v) for v in versions]
-    images = {f"wasabi-client:{v}" for v in versions}
-    if any("wasabi-backend" not in layout["base"] for layout in layouts):
-        if len(versions) != 1:
-            raise ValueError("Wasabi latest cannot share a scenario with older clients")
-        images.add("wasabi-coordinator:latest")
-    elif any("wasabi-coordinator" in layout["base"] for layout in layouts):
-        images.update(("wasabi-backend:2.6.0", "wasabi-coordinator:2.6.0"))
-    else:
-        images.add("wasabi-backend:2.0.4")
+    layouts = {v: _layout(v) for v in versions}
+    shared = next(rule for rule in _WASABI if rule in layouts.values())
+    if "wasabi-backend" not in shared["base"] and len(versions) != 1:
+        raise ValueError("Wasabi latest cannot share a scenario with older clients")
+    return shared, layouts
+
+
+def wasabi_images(scenario: dict) -> set[str]:
+    """The manager uses one service layout for all clients, including the distributor."""
+    shared, layouts = _wasabi_layouts(scenario)
+    images = {f"wasabi-client:{v}" for v in layouts}
+    for service in ("wasabi-backend", "wasabi-coordinator"):
+        if service in shared["base"]:
+            images.add(f"{service}:{shared['service_version']}")
     return images
 
 
@@ -182,29 +190,26 @@ def _lab_usage(cost: Usage) -> dict[str, float]:
     return {key: cost[key] / 1000 if key.endswith(".cpu") else cost[key] for key in PLANNED_QUOTA_RESOURCES}
 
 
-def _small_profiles(tier: str) -> dict[str, dict]:
-    return {
-        role: {
-            "max_clients": small["max_clients"],
-            "usage": _lab_usage(_engine_pod(role, client_count=small["max_clients"], tier=tier)),
-        }
-        for role, profile in MODEL["containers"].items()
-        if (small := profile.get(tier))
-    }
-
-
 def lab_profiles() -> dict[str, object]:
     """The offline Lab consumes pod costs, scenario layouts and admission margins together."""
     return {
-        "schema_version": 3,
-        "wasabi_26_memory_max_clients": MODEL["wasabi_26_memory_max_clients"],
+        "schema_version": 4,
         "layouts": {"wasabi": _WASABI, "joinmarket": _JOINMARKET},
         "margins": {"personal": _lab_usage(_PERSONAL_MARGIN), "shared": _lab_usage(_SHARED_MARGIN)},
-        "small_runs": _small_profiles("small_run"),
-        "integrated_small_runs": _small_profiles("integrated_small_run"),
+        "profiles": {
+            role: [
+                {
+                    "versions": profile["versions"],
+                    "max_clients": profile["max_clients"],
+                    "usage": _lab_usage(_engine_pod(role, profile)),
+                }
+                for profile in base["profiles"]
+            ]
+            for role, base in MODEL["containers"].items() if base["profiles"]
+        },
         "pods": {
             "Job": _lab_usage(_job_pod()),
-            **{role: _lab_usage(_engine_pod(role)) for role in MODEL["containers"]},
+            **{role: _lab_usage(_engine_pod(role, base)) for role, base in MODEL["containers"].items()},
         },
     }
 
@@ -213,20 +218,14 @@ def scenario_peak(engine: str, scenario: dict, resources: PodOverrides | None = 
     """Count every wallet, including delayed starts, and each required service only once."""
     wallets = scenario["wallets"]
     if engine == "joinmarket":
+        version = None
         base = _JOINMARKET["base"]
         clients = [_JOINMARKET["client"]] * len(wallets)
     else:
-        default = scenario["default_version"]
-        versions = [wallet.get("version") or default for wallet in wallets]
-        layouts = {v: _layout(v) for v in {default, scenario.get("distributor_version") or default, *versions}}
-        base = sorted({role for layout in layouts.values() for role in layout["base"]})
-        clients = [layouts[v]["client"] for v in versions]
-    tier = "small_run" if "wasabi-coordinator" in base else "integrated_small_run"
-    small_memory = (
-        "wasabi-coordinator" in base
-        and "wasabi-backend" in base
-        and len(wallets) <= MODEL["wasabi_26_memory_max_clients"]
-    )
+        shared, layouts = _wasabi_layouts(scenario)
+        version = shared["service_version"]
+        base = shared["base"]
+        clients = [layouts[wallet.get("version") or scenario["default_version"]]["client"] for wallet in wallets]
     overrides = parse_overrides(resources) if resources else {}
     roles = Counter([*base, *clients])
     inactive = overrides.keys() - roles.keys()
@@ -234,9 +233,7 @@ def scenario_peak(engine: str, scenario: dict, resources: PodOverrides | None = 
         raise ValueError(f"kubernetes.resources: inactive pod roles: {', '.join(sorted(inactive))}")
     peak = Usage()
     for role, count in roles.items():
-        cost = _job_pod() if role == "Job" else _engine_pod(
-            role, client_count=len(wallets), tier=tier, small_memory=small_memory
-        )
+        cost = _job_pod() if role == "Job" else _engine_pod(role, _profile(role, version, len(wallets)))
         if role in overrides:
             apply_overrides(role, cost, overrides)
         peak.update({key: amount * count for key, amount in cost.items()})
