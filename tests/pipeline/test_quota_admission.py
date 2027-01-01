@@ -114,7 +114,9 @@ def test_peak_includes_all_wallets_and_the_job(engine, version, size, requests, 
         (16, 3200, 10240, 15416, 15936),
         (17, 3275, 10688, 15567, 16608),
         (27, 4025, 15168, 17077, 23328),
-        (28, 8650, 22912, 19228, 34944),
+        (28, 8650, 15616, 19228, 24000),
+        (32, 9050, 17408, 19832, 26688),
+        (33, 9150, 26112, 19983, 39744),
         (146, 20450, 98432, 37046, 148224),
     ],
 )
@@ -139,6 +141,7 @@ def test_coordinator_limit_counts_wallets_including_delayed_starts(version, base
 def test_lab_profiles_export_rounded_limits_and_the_inclusive_threshold():
     model = quota.lab_profiles()
     assert model["schema_version"] == 3
+    assert model["wasabi_26_memory_max_clients"] == 32
     small = model["small_runs"]["wasabi-coordinator"]
     assert small["max_clients"] == 27 and small["usage"]["limits.cpu"] == 4
     assert model["pods"]["wasabi-coordinator"]["limits.cpu"] == 6

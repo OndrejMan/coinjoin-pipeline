@@ -399,7 +399,10 @@ The manager records the effective sizes in `coinjoin_emulator_data/pod_resources
   small-run threshold counts all wallets, including delayed starts, and
   excludes the distributor. The resolved layout selects `small_runs` when
   a separate Wasabi coordinator is present and `integrated_small_runs` for
-  the older combined backend. JoinMarket keeps its base sizes. The named release comes first in the Wasabi
+  the older combined backend. With both a backend and a separate coordinator
+  (Wasabi 2.6), `wasabi_26_memory_max_clients` extends the smaller memory
+  requests and limits through 32 wallets. CPU still changes at 28.
+  JoinMarket keeps its base sizes. The named release comes first in the Wasabi
   layouts, followed by numeric version floors in descending order.
 - In a namespace with quotas, compute the peak from the bundled scenario
   even if the Lab supplied a complete `kubernetes.planned_quota`. Keep the

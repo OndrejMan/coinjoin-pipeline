@@ -1,5 +1,6 @@
 {
   "schema_version": 3,
+  "wasabi_26_memory_max_clients": 32,
   "containers": {
     "btc-node": {
       "node_ports": 2,

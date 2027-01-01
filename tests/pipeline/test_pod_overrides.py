@@ -17,7 +17,7 @@ def scenario(count=17):
     return {"default_version": "2.6.0", "wallets": [{"funds": [10000], "delay_rounds": 1}] * count}
 
 
-@pytest.mark.parametrize("count", [17, 27, 28])
+@pytest.mark.parametrize("count", [17, 27, 28, 32, 33])
 def test_sparse_yaml_changes_only_the_selected_resources(tmp_path, count):
     data = scenario(count)
     path = tmp_path / "input.json"
@@ -35,8 +35,8 @@ def test_sparse_yaml_changes_only_the_selected_resources(tmp_path, count):
     peak = experiment_peak(args)
     assert peak["requests.cpu"] == (2000 if count <= 27 else 5850) + 51 * count
     assert peak["limits.cpu"] == plain["limits.cpu"]
-    assert peak["requests.memory"] == plain["requests.memory"] + (222 - (256 if count <= 27 else 512)) * MIB
-    assert peak["limits.memory"] == plain["limits.memory"] + count * (1234 - (672 if count <= 27 else 960)) * MIB
+    assert peak["requests.memory"] == plain["requests.memory"] + (222 - (256 if count <= 32 else 512)) * MIB
+    assert peak["limits.memory"] == plain["limits.memory"] + count * (1234 - (672 if count <= 32 else 960)) * MIB
     assert peak["services.nodeports"] == plain["services.nodeports"]
     assert peak == experiment_peak(args, preview=True)
     bundle = conductor_configuration(args)

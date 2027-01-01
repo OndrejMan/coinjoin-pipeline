@@ -102,12 +102,17 @@ def _pod(spec: dict) -> Usage:
     return peak
 
 
-def _engine_pod(role: str, *, client_count: int | None = None, tier: str = "small_run") -> Usage:
+def _engine_pod(
+    role: str, *, client_count: int | None = None, tier: str = "small_run", small_memory: bool = False
+) -> Usage:
     """Round the quantities exported by the emulator just like a live Kubernetes pod."""
     profile = MODEL["containers"][role]
     small = profile.get(tier)
     use_small = small and client_count is not None and client_count <= small["max_clients"]
     cost = _container(small if use_small else profile)
+    if small and small_memory and not use_small:
+        for kind in ("requests", "limits"):
+            cost[f"{kind}.memory"] = quantity(f"{kind}.memory", small[kind]["memory"])
     cost.update({"pods": 1, "services": 1, "services.nodeports": profile["node_ports"]})
     return cost
 
@@ -192,6 +197,7 @@ def lab_profiles() -> dict[str, object]:
     """The offline Lab consumes pod costs, scenario layouts and admission margins together."""
     return {
         "schema_version": 3,
+        "wasabi_26_memory_max_clients": MODEL["wasabi_26_memory_max_clients"],
         "layouts": {"wasabi": _WASABI, "joinmarket": _JOINMARKET},
         "margins": {"personal": _lab_usage(_PERSONAL_MARGIN), "shared": _lab_usage(_SHARED_MARGIN)},
         "small_runs": _small_profiles("small_run"),
@@ -216,6 +222,11 @@ def scenario_peak(engine: str, scenario: dict, resources: PodOverrides | None = 
         base = sorted({role for layout in layouts.values() for role in layout["base"]})
         clients = [layouts[v]["client"] for v in versions]
     tier = "small_run" if "wasabi-coordinator" in base else "integrated_small_run"
+    small_memory = (
+        "wasabi-coordinator" in base
+        and "wasabi-backend" in base
+        and len(wallets) <= MODEL["wasabi_26_memory_max_clients"]
+    )
     overrides = parse_overrides(resources) if resources else {}
     roles = Counter([*base, *clients])
     inactive = overrides.keys() - roles.keys()
@@ -223,7 +234,9 @@ def scenario_peak(engine: str, scenario: dict, resources: PodOverrides | None = 
         raise ValueError(f"kubernetes.resources: inactive pod roles: {', '.join(sorted(inactive))}")
     peak = Usage()
     for role, count in roles.items():
-        cost = _job_pod() if role == "Job" else _engine_pod(role, client_count=len(wallets), tier=tier)
+        cost = _job_pod() if role == "Job" else _engine_pod(
+            role, client_count=len(wallets), tier=tier, small_memory=small_memory
+        )
         if role in overrides:
             apply_overrides(role, cost, overrides)
         peak.update({key: amount * count for key, amount in cost.items()})
