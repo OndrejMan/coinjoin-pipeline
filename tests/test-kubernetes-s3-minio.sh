@@ -115,8 +115,7 @@ PBS_UNIFIED_REPORT_LOCAL_IMAGE="${PBS_UNIFIED_REPORT_LOCAL_IMAGE:-$(tr -d '[:spa
 PBS_IMAGE_ARGS=()
 
 SCENARIO="${SCENARIO:-overactive-local.json}"
-# The report names the run after the scenario's own "name" field.
-EXPECTED_SCENARIO="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["name"])' "${PROJECT_DIR}/scenarios/${SCENARIO}")"
+SCENARIO_PATH="${PROJECT_DIR}/scenarios/${SCENARIO}"
 EXPECTED_COINJOIN_TYPE="wasabi2"
 RUN_ID="e2e-$(TZ=Europe/Prague date +%Y%m%dt%H%M%S%Z)-$$"
 BUCKET="coinjoin-e2e"
@@ -212,7 +211,8 @@ cleanup() {
   if [[ -n "${RESULT_DIR}" ]]; then
     mkdir -p "${RESULT_DIR}/${ENGINE}"
     # Keep the checker's inputs together so a failed comparison can be replayed after MinIO exits.
-    for artifact in unified_report.json coinjoin_tx_info.json blocksci_analysis.json emulator_data.json \
+    for artifact in unified_report.json coinjoin_tx_info.json blocksci_analysis.json emulator_data.json scenario.json \
+      dumplings_detection.json \
       liquidity_dataset.json liquidity_events.csv; do
       [[ -s "${WORK_ROOT}/results/${artifact}" ]] \
         && cp "${WORK_ROOT}/results/${artifact}" "${RESULT_DIR}/${ENGINE}/"
@@ -340,7 +340,7 @@ s5 ls >/dev/null || { echo "FAIL: MinIO did not become ready" >&2; exit 1; }
 s5 mb "s3://${BUCKET}" >/dev/null
 
 echo "Creating k3d cluster ${CLUSTER_NAME} (no shared storage needed in S3 mode)..."
-local_images_build "${ENGINE}" "${PROJECT_DIR}/scenarios/${SCENARIO}"
+local_images_build "${ENGINE}" "${SCENARIO_PATH}"
 
 # The job that drives the run reaches the API server from the PBS container, through the
 # bridge gateway, so the server's certificate has to name that address too. Three agents:
@@ -661,7 +661,7 @@ done
 mkdir -p "${WORK_ROOT}/bundle"
 s5 cp "${CONDUCTOR_PREFIX}/bundle.tar.gz" "${WORK_ROOT}/bundle.tar.gz" >/dev/null
 tar -xzf "${WORK_ROOT}/bundle.tar.gz" -C "${WORK_ROOT}/bundle"
-python3 - "${WORK_ROOT}/bundle" "${RUN_ID}" "${COINJOIN_EMULATOR_IMAGE}" "${UPLOADER_IMAGE}" "${EXPECTED_SCENARIO}" <<'BUNDLE' || exit 1
+python3 - "${WORK_ROOT}/bundle" "${RUN_ID}" "${COINJOIN_EMULATOR_IMAGE}" "${UPLOADER_IMAGE}" "${SCENARIO_PATH}" <<'BUNDLE' || exit 1
 import json
 import pathlib
 import sys
@@ -674,7 +674,7 @@ problems = [
     for condition, message in (
         (experiment["run_id"] == run_id, f"run_id {experiment['run_id']!r}"),
         (experiment["scenario"] == "scenario.json", f"scenario {experiment['scenario']!r}"),
-        (json.loads((bundle / "scenario.json").read_text())["name"] == scenario, "another scenario"),
+        (json.loads((bundle / "scenario.json").read_bytes()) == json.loads(pathlib.Path(scenario).read_bytes()), "another scenario"),
         (images.get("emulator", "").startswith(emulator), f"emulator image {images.get('emulator')!r}"),
         (images.get("uploader", "").startswith(uploader), f"uploader image {images.get('uploader')!r}"),
         ((bundle / "src/coinjoin_pipeline/cli.py").is_file(), "no pipeline source"),
@@ -694,16 +694,20 @@ s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoin-analysis_data/coinjoin_tx_info.json" \
   "${WORK_ROOT}/results/coinjoin_tx_info.json" >/dev/null
 s5 cp "${ARTIFACT_URI}/${RUN_ID}/blocksci-analysis_data/blocksci_analysis.json" \
   "${WORK_ROOT}/results/blocksci_analysis.json" >/dev/null
+s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoin_emulator_data/scenario.json" \
+  "${WORK_ROOT}/results/scenario.json" >/dev/null
 for artifact in emulator_data.json liquidity_dataset.json liquidity_events.csv; do
   s5 cp "${ARTIFACT_URI}/${RUN_ID}/coinjoinPipeline_data/${artifact}" "${WORK_ROOT}/results/${artifact}" >/dev/null
 done
 
 REPORT_CHECKS=()
 if (( DUMPLINGS_STAGE )); then
+  s5 cp "${ARTIFACT_URI}/${RUN_ID}/dumplings_data/dumplings_detection.json" \
+    "${WORK_ROOT}/results/dumplings_detection.json" >/dev/null
   REPORT_CHECKS+=(--dumplings)
 fi
 python3 "${SCRIPT_DIR}/support/check_wasabi_report.py" "${WORK_ROOT}/results" "${RUN_ID}" \
-  "${PROJECT_DIR}/scenarios/${SCENARIO}" "${REPORT_CHECKS[@]}"
+  "${SCENARIO_PATH}" "${REPORT_CHECKS[@]}"
 
 # Analyzers exported from local images carry the checked-out liquidity
 # classification; published ones may lag behind.
